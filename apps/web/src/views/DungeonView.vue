@@ -33,7 +33,7 @@ import AppShell from '@/components/shell/AppShell.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import MButton from '@/components/ui/MButton.vue';
-import ElementBadge from '@/components/ElementBadge.vue';
+import CombatEncounterDetails from '@/components/CombatEncounterDetails.vue';
 import ElementIdentityPanel from '@/components/ElementIdentityPanel.vue';
 import { extractApiErrorCodeOrDefault } from '@/lib/apiError';
 
@@ -73,6 +73,10 @@ function profileOf(d: DungeonDef): DungeonElementProfile {
 }
 
 const dungeons = ref<DungeonDef[]>([]);
+const orderedDungeons = computed(() => {
+  const focus = dungeons.value.find((dungeon) => dungeon.key === route.query.dungeon);
+  return focus ? [focus, ...dungeons.value.filter((dungeon) => dungeon.key !== focus.key)] : dungeons.value;
+});
 const encounter = ref<EncounterView | null>(null);
 const submitting = ref(false);
 
@@ -115,12 +119,6 @@ const learnedActiveTalents = computed<readonly TalentDef[]>(() => {
 function realmDisplay(key: string): string {
   return realmByKey(key)?.name ?? key;
 }
-
-const monsterHpPct = computed(() => {
-  const m = encounter.value?.monster;
-  if (!m || !encounter.value) return 0;
-  return Math.max(0, Math.min(100, Math.round((encounter.value.monsterHp / m.hp) * 100)));
-});
 
 const isFighting = computed(() => encounter.value?.status === 'ACTIVE');
 
@@ -284,6 +282,12 @@ function handleErr(e: unknown): void {
         {{ t('dungeon.roleHint') }}
       </p>
       <nav class="flex flex-wrap gap-2 text-xs" data-testid="dungeon-cross-nav">
+        <RouterLink
+          v-if="route.query.map === 'son-coc'"
+          class="px-3 py-1.5 rounded-full border border-ink-300/35 text-amber-100 hover:bg-ink-700"
+          to="/explore/son-coc"
+          data-testid="dungeon-return-to-map"
+        >{{ t('exploration.returnToTrail') }}</RouterLink>
         <span class="text-ink-400">{{ t('dungeon.crossNav.label') }}:</span>
         <router-link
           to="/dungeon-run"
@@ -303,11 +307,11 @@ function handleErr(e: unknown): void {
       </nav>
     </div>
 
-    <div class="grid gap-6 lg:grid-cols-[1fr_2fr]">
+    <div class="xt-workbench">
       <!-- Dungeon list -->
       <section class="space-y-3">
         <div
-          v-for="d in dungeons"
+          v-for="d in orderedDungeons"
           :key="d.key"
           class="rounded border border-ink-300/40 bg-ink-700/30 p-4 space-y-2"
         >
@@ -337,9 +341,18 @@ function handleErr(e: unknown): void {
       </section>
 
       <!-- Encounter panel -->
+      <section v-if="encounter?.trial" class="xt-material-panel xt-combat-stage border p-4">
+        <router-link
+          to="/story-dungeons"
+          class="text-amber-200 underline hover:text-amber-100"
+          data-testid="dungeon-resume-story-trial"
+        >
+          {{ t('home.storyGuide.resume') }}
+        </router-link>
+      </section>
       <section
-        v-if="encounter"
-        class="rounded border border-ink-300/40 bg-ink-700/30 p-5 space-y-4"
+        v-else-if="encounter"
+        class="xt-material-panel xt-combat-stage border p-4 sm:p-5 space-y-4"
       >
         <header class="flex items-center justify-between">
           <h3 class="text-lg font-bold">{{ encounter.dungeon.name }}</h3>
@@ -351,38 +364,7 @@ function handleErr(e: unknown): void {
           </span>
         </header>
 
-        <div v-if="encounter.monster" class="space-y-2">
-          <div class="flex justify-between text-sm">
-            <span class="flex items-center gap-2">
-              <span>{{ encounter.monster.name }} · Lv.{{ encounter.monster.level }}</span>
-              <ElementBadge
-                :element="encounter.monster.element ?? null"
-                size="sm"
-                :data-testid="`dungeon-monster-element-${encounter.monster.key}`"
-              />
-            </span>
-            <span>{{ encounter.monsterHp }} / {{ encounter.monster.hp }}</span>
-          </div>
-          <div class="h-2 rounded bg-ink-900/60 overflow-hidden">
-            <div class="h-full bg-rose-500" :style="{ width: monsterHpPct + '%' }" />
-          </div>
-        </div>
-
-        <div
-          class="bg-ink-900/40 rounded p-3 text-xs space-y-1 max-h-48 overflow-y-auto font-mono"
-        >
-          <div
-            v-for="(line, i) in encounter.log"
-            :key="i"
-            :class="{
-              'text-emerald-300': line.side === 'player',
-              'text-rose-300': line.side === 'monster',
-              'text-amber-200': line.side === 'system',
-            }"
-          >
-            · {{ line.text }}
-          </div>
-        </div>
+        <CombatEncounterDetails :encounter="encounter" />
 
         <div v-if="isFighting" class="space-y-3">
           <div class="flex flex-wrap gap-2">

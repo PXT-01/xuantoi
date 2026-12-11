@@ -7,10 +7,12 @@ import {
   HttpStatus,
   Param,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
+import { PARTY_DUNGEON_STATIONS } from '@xuantoi/shared';
 import type {
   MyPartyDungeonRoomResponse,
   PartyDungeonRewardClaimDto,
@@ -27,6 +29,7 @@ const ACCESS_COOKIE = 'xt_access';
 
 const CreateRoomInput = z.object({
   dungeonKey: z.string().min(1).max(80),
+  fieldMode: z.literal(true).optional(),
 });
 
 const RoomIdInput = z.object({
@@ -34,6 +37,7 @@ const RoomIdInput = z.object({
 });
 
 const RunIdParam = z.string().min(1).max(80);
+const StationInput = RoomIdInput.extend({ station: z.enum(PARTY_DUNGEON_STATIONS) }).strict();
 
 function fail(code: string, status = HttpStatus.BAD_REQUEST): never {
   throw new HttpException({ ok: false, error: { code, message: code } }, status);
@@ -102,6 +106,9 @@ export class PartyDungeonController {
         return HttpStatus.BAD_REQUEST;
       case 'ROOM_ALREADY_EXISTS':
       case 'ROOM_NOT_LOBBY':
+      case 'FIELD_NOT_ACTIVE':
+      case 'FIELD_STATION_TAKEN':
+      case 'FIELD_ALREADY_ASSIGNED':
       case 'NOT_ENOUGH_MEMBERS':
       case 'NOT_ALL_READY':
       case 'RUN_NOT_COMPLETED':
@@ -138,9 +145,10 @@ export class PartyDungeonController {
   @Get('room')
   async getMyRoom(
     @Req() req: Request,
+    @Query('field') field?: string,
   ): Promise<{ ok: true; data: MyPartyDungeonRoomResponse }> {
     const userId = await this.requireUserId(req);
-    const data = await this.party.getMyRoom(userId);
+    const data = await this.party.getMyRoom(userId, field === '1');
     return { ok: true, data };
   }
 
@@ -181,10 +189,25 @@ export class PartyDungeonController {
       const data = await this.party.createRoom({
         leaderUserId: userId,
         dungeonKey: parsed.data.dungeonKey,
+        fieldMode: parsed.data.fieldMode,
       });
       return { ok: true, data };
     } catch (e) {
       this.rethrowAsHttp(e);
+    }
+  }
+
+  @Post('field/stations')
+  @HttpCode(HttpStatus.OK)
+  @RateLimitPolicy('PARTY_DUNGEON_READY')
+  async secureStation(@Req() req: Request, @Body() raw: unknown): Promise<{ ok: true; data: MyPartyDungeonRoomResponse }> {
+    const userId = await this.requireUserId(req);
+    const parsed = StationInput.safeParse(raw);
+    if (!parsed.success) fail('INVALID_INPUT');
+    try {
+      return { ok: true, data: await this.party.secureStation({ userId, ...parsed.data }) };
+    } catch (error) {
+      this.rethrowAsHttp(error);
     }
   }
 

@@ -1,6 +1,7 @@
 import { i18n } from '@/i18n';
-import type { MonsterDef } from '@xuantoi/shared';
+import type { MonsterDef, StoryCombatPreparation } from '@xuantoi/shared';
 import { apiClient } from './client';
+import type { EncounterView } from './combat';
 
 /**
  * Phase 12.8.C — Story Dungeon FE API client.
@@ -30,6 +31,7 @@ function fallbackError(): Error {
 }
 
 export type StoryDungeonAvailabilityStatus = 'locked' | 'available' | 'cleared';
+export type StoryDungeonSearchPath = 'stream' | 'tracks';
 
 export type StoryDungeonRunStatus =
   | 'ACTIVE'
@@ -77,6 +79,7 @@ export interface StoryDungeonView {
   rewardHint: StoryDungeonRewardHint | null;
   oneTime: boolean;
   status: StoryDungeonAvailabilityStatus;
+  combatTrial?: true;
 }
 
 export interface StoryDungeonRunKilledEntry {
@@ -97,6 +100,7 @@ export interface StoryDungeonRunView {
   clearedAt: string | null;
   claimedAt: string | null;
   rewardHint: StoryDungeonRewardHint | null;
+  encounter?: EncounterView | null;
 }
 
 export interface StoryDungeonListView {
@@ -119,6 +123,14 @@ export interface StoryDungeonClaimResult {
     exp: number;
     items: Array<{ itemKey: string; qty: number }>;
   };
+}
+
+export async function fetchStoryTrialPreparation(key: string): Promise<StoryCombatPreparation[]> {
+  const { data } = await apiClient.get<Envelope<{ preparations: StoryCombatPreparation[] }>>(
+    `/story/dungeons/${encodeURIComponent(key)}/preparation`,
+  );
+  if (!data.ok || !data.data) throw data.error ?? fallbackError();
+  return data.data.preparations;
 }
 
 /**
@@ -172,6 +184,17 @@ export async function advanceStoryDungeon(
   const { data } = await apiClient.post<
     Envelope<{ run: StoryDungeonRunView }>
   >(`/story/dungeons/${encodeURIComponent(runId)}/advance`, {});
+  if (!data.ok || !data.data) throw data.error ?? fallbackError();
+  return data.data.run;
+}
+
+export async function searchStoryDungeon(
+  runId: string,
+  path: StoryDungeonSearchPath,
+): Promise<StoryDungeonRunView> {
+  const { data } = await apiClient.post<Envelope<{ run: StoryDungeonRunView }>>(
+    `/story/dungeons/${encodeURIComponent(runId)}/search`, { path },
+  );
   if (!data.ok || !data.data) throw data.error ?? fallbackError();
   return data.data.run;
 }

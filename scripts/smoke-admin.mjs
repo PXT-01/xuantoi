@@ -207,6 +207,9 @@
 // Config
 // -----------------------------------------------------------------------------
 
+import realms from '../packages/shared/dist/realms.cjs';
+
+const { expCostForStage } = realms;
 const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/+$/, '');
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
 const VERBOSE = process.env.SMOKE_VERBOSE === '1';
@@ -1748,10 +1751,20 @@ async function main() {
     },
   );
 
+  await step('admin set-realm Luyện Khí for the stage advancement check', async () => {
+    const r = await http(state.adminJar, `/api/admin/users/${state.playerUserId}/set-realm`, {
+      method: 'POST',
+      body: { realmKey: 'luyenkhi', realmStage: 1, reason: 'smoke admin EXP progression' },
+    });
+    assertStatus(r, 200, 'admin set-realm Luyện Khí');
+  });
+
   await step('player /character/me — snapshot exp trước grant', async () => {
     const r = await http(state.playerJar, '/api/character/me');
     assertStatus(r, 200, 'player/character/me snapshot exp');
-    const expStr = r.body?.data?.character?.exp;
+    const ch = r.body?.data?.character;
+    assert(ch?.realmKey === 'luyenkhi' && ch.realmStage === 1, 'expected Luyện Khí stage 1 before grant');
+    const expStr = ch.exp;
     assert(typeof expStr === 'string', `character.exp phải là string BigInt-safe, got ${typeof expStr}`);
     state.playerExpSnapshot = BigInt(expStr);
   });
@@ -1791,7 +1804,7 @@ async function main() {
       ch?.realmKey === 'luyenkhi',
       `realmKey post grant-5000: expect 'luyenkhi' (chưa cross realm), got '${ch?.realmKey}'`,
     );
-    const expected = state.playerExpSnapshot + 5000n - 1600n - 2240n;
+    const expected = state.playerExpSnapshot + 5000n - expCostForStage('luyenkhi', 1) - expCostForStage('luyenkhi', 2);
     assert(
       expAfter === expected,
       `exp after grant-5000: expect ${expected} (snapshot+5000-cap1-cap2), got ${expAfter} (snapshot ${state.playerExpSnapshot})`,

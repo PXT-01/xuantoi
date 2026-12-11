@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, nextTick, onMounted, provide, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '@/stores/auth';
 import { useToastStore } from '@/stores/toast';
 import { useGameStore } from '@/stores/game';
 import { useBadgesStore } from '@/stores/badges';
 import { useStoryDungeonStore } from '@/stores/storyDungeon';
+import { useQuestStore } from '@/stores/quest';
 import { getCharacter } from '@/api/character';
 import AppShell from '@/components/shell/AppShell.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
@@ -18,33 +19,60 @@ import NextActionPanel from '@/components/NextActionPanel.vue';
 import OnboardingChecklist from '@/components/OnboardingChecklist.vue';
 import DailyLoginCard from '@/components/DailyLoginCard.vue';
 import DailyLoopPanel from '@/components/DailyLoopPanel.vue';
+import SectWarActivitySummary from '@/components/SectWarActivitySummary.vue';
+import { createDailyLogin, dailyLoginKey } from '@/composables/dailyLogin';
+import { DAILY_REWARD_HASH, useSectWarActivity } from '@/composables/sectWarActivity';
 import LiveOpsTodayPanel from '@/components/LiveOpsTodayPanel.vue';
 import LiveOpsNotice from '@/components/LiveOpsNotice.vue';
 import LiveOpsActiveEventsPanel from '@/components/LiveOpsActiveEventsPanel.vue';
 import LiveOpsAnnouncementMarquee from '@/components/LiveOpsAnnouncementMarquee.vue';
 import { extractApiErrorCode } from '@/lib/apiError';
+import { storyDungeonDestination } from '@/lib/explorationWorld';
+import { isBreakthroughReady } from '@/utils/realmProgress';
 
 const auth = useAuthStore();
 const router = useRouter();
+const route = useRoute();
 const toast = useToastStore();
 const game = useGameStore();
 const badges = useBadgesStore();
 const storyDungeonStore = useStoryDungeonStore();
-const { t } = useI18n();
+const questStore = useQuestStore();
+const { t, locale } = useI18n();
+const dailyLogin = createDailyLogin();
+const sectActivity = useSectWarActivity();
+const hasSect = computed(() => Boolean(game.character?.sectId));
+const dailyRewardClaimed = computed(() => dailyLogin.status.value?.canClaimToday === false);
+provide(dailyLoginKey, dailyLogin);
+watch(() => dailyLogin.status.value?.canClaimToday, (canClaim, previouslyClaimable) => {
+  if (previouslyClaimable && canClaim === false) {
+    void game.fetchState().catch(() => undefined);
+    void badges.refresh();
+    if (hasSect.value) void sectActivity.refresh();
+  }
+});
 
 const submitting = ref(false);
 const activeTab = ref<'overview' | 'events' | 'character'>('overview');
+watch(
+  () => [route.hash, dailyLogin.status.value !== null, Boolean(game.character)] as const,
+  async ([hash, rewardReady, hasCharacter]) => {
+    if (hash !== DAILY_REWARD_HASH || !rewardReady || !hasCharacter) return;
+    activeTab.value = 'overview';
+    await nextTick();
+    const target = document.getElementById('daily-reward');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'start' });
+  },
+  { immediate: true },
+);
 
 const expText = computed(() => {
   const c = game.character;
   if (!c) return '';
-  return `${c.exp} / ${c.expNext}`;
+  return c.expNext === '0' ? c.exp : `${c.exp} / ${c.expNext}`;
 });
-const atPeak = computed(() => {
-  const c = game.character;
-  if (!c) return false;
-  return c.realmStage === 9 && BigInt(c.exp) >= BigInt(c.expNext);
-});
+const atPeak = computed(() => isBreakthroughReady(game.character));
 
 /**
  * Phase 12.8.C — Home story dungeon CTA. Hiển thị card khi:
@@ -61,6 +89,100 @@ const storyDungeonAvailableCount = computed(
   () => storyDungeonStore.availableCount,
 );
 const storyDungeonHasActive = computed(() => storyDungeonStore.hasActiveRun);
+const starterKeys = ['phamnhan_main_01', 'phamnhan_realm_01', 'luyenkhi_main_01'];
+
+const storyGuide = computed(() => {
+  if (!questStore.loaded || !game.character) return null;
+  const local = (vi: string, en?: string) => locale.value === 'en' ? en ?? vi : vi;
+  const starters = starterKeys.map((key) => questStore.findQuest(key));
+  const [, seed, blackwood] = starters;
+  const visible = (quest: typeof seed) => quest && quest.status !== 'CLAIMED' && quest.status !== 'LOCKED';
+  const later = questStore.quests.find((quest) =>
+    quest.kind === 'main' && quest.key.startsWith('phase21_')
+      && quest.status !== 'CLAIMED' && quest.status !== 'LOCKED',
+  );
+  const quest = (blackwood?.status === 'ACCEPTED' || blackwood?.status === 'COMPLETED')
+    ? blackwood : starters.find(visible);
+  const run = storyDungeonStore.activeRun;
+  const runDungeon = storyDungeonStore.dungeons.find((candidate) => candidate.key === run?.templateKey);
+  if (run?.status === 'CLEARED' && runDungeon && starterKeys.includes(runDungeon.requiredQuestKey)) {
+    return {
+      title: runDungeon.titleVi,
+      detail: t('home.storyGuide.dungeonRewardReady'),
+      to: storyDungeonDestination(runDungeon.key, true),
+      action: t('home.storyGuide.claim'),
+    };
+  }
+  if (!quest) {
+    if (seed?.status === 'CLAIMED' && game.character.realmKey === 'phamnhan') {
+      return {
+        title: t('home.storyGuide.breakthrough'),
+        detail: t(atPeak.value ? 'home.storyGuide.atPeak' : 'home.storyGuide.needExp'),
+        to: atPeak.value ? '/breakthrough' : { path: '/inventory', query: { item: 'co_thien_dan' } },
+        action: t(atPeak.value ? 'home.storyGuide.openBreakthrough' : 'home.storyGuide.inventory'),
+      };
+    }
+    if (later?.key === 'phase21_ch01_main_01') {
+      return {
+        title: t('home.storyGuide.volumeOne'),
+        detail: local(later.description, later.descriptionEn),
+        to: { path: '/quests', query: { focus: later.key } },
+        action: t('home.storyGuide.openQuest'),
+      };
+    }
+    if (later) {
+      return {
+        title: local(later.name, later.nameEn),
+        detail: local(later.description, later.descriptionEn),
+        to: { path: '/quests', query: { focus: later.key } },
+        action: t('home.storyGuide.openQuest'),
+      };
+    }
+    if (questStore.findQuest('phase21_ch08_main_15')?.status === 'CLAIMED') {
+      return {
+        title: t('home.storyGuide.tienGioi'),
+        detail: t('home.storyGuide.tienGioiDetail'),
+        to: '/story-v2',
+        action: t('home.storyGuide.openQuest'),
+      };
+    }
+    return null;
+  }
+
+  const title = local(quest.name, quest.nameEn);
+  const step = quest.steps.find((candidate) => !candidate.done);
+  const detail = step ? local(step.description, step.descriptionEn) : local(quest.description, quest.descriptionEn);
+  const questLink = { path: '/quests', query: { focus: quest.key } };
+  const dungeon = storyDungeonStore.dungeons.find((candidate) => candidate.requiredQuestKey === quest.key);
+  if (dungeon && run?.templateKey === dungeon.key && (run.status === 'ACTIVE' || run.status === 'FAILED')) {
+    return {
+      title, detail,
+      to: storyDungeonDestination(dungeon.key),
+      action: t(run.status === 'FAILED' ? 'home.storyGuide.retryDungeon' : 'home.storyGuide.resume'),
+    };
+  }
+  if (quest.status === 'ACCEPTED' && step) {
+    if (dungeon?.status === 'available' && (step.kind === 'kill' || step.kind === 'collect')) {
+      return {
+        title, detail, to: storyDungeonDestination(dungeon.key),
+        action: t('home.storyGuide.enterDungeon'),
+      };
+    }
+    const needsNpc = starterKeys.includes(quest.key)
+      && (step.kind === 'talk' || (step.kind === 'explore' && quest.key !== 'phamnhan_main_01'));
+    if (needsNpc) {
+      return {
+        title, detail,
+        to: { path: '/npcs', query: { storyNpc: step.kind === 'talk' ? step.targetId : quest.giverNpcKey } },
+        action: t('quest.stepHint.talkToNpc'),
+      };
+    }
+  }
+  return {
+    title, detail, to: questLink,
+    action: t(quest.status === 'COMPLETED' ? 'home.storyGuide.claim' : 'home.storyGuide.openQuest'),
+  };
+});
 
 onMounted(async () => {
   await auth.hydrate();
@@ -75,6 +197,7 @@ onMounted(async () => {
   }
   await game.fetchState();
   game.bindSocket();
+  if (hasSect.value) void sectActivity.refresh();
   badges.refresh();
   // Phase 15.10 — hydrate mail unread + sect info để `XTHomeDashboard`
   // render mail badge thật + tên tông môn thật thay vì mock (3 / "Thanh
@@ -83,7 +206,7 @@ onMounted(async () => {
   game.hydrateCurrentSect().catch(() => null);
   // Phase 12.8.C — fetch story dungeon catalog cho Home CTA. Fail-soft —
   // không block render trang chính nếu API fail.
-  storyDungeonStore.load().catch(() => null);
+  await Promise.all([storyDungeonStore.load(), questStore.load()]).catch(() => null);
 });
 
 async function toggleCultivate(): Promise<void> {
@@ -113,6 +236,8 @@ async function onBreakthrough(): Promise<void> {
     const code = extractApiErrorCode(e);
     if (code === 'NOT_AT_PEAK') {
       toast.push({ type: 'warning', text: t('home.breakthrough.notAtPeakToast') });
+    } else if (code === 'TRIBULATION_REQUIRED') {
+      await router.push('/tribulation');
     } else {
       toast.push({ type: 'error', text: t('auth.errors.UNKNOWN') });
     }
@@ -124,21 +249,35 @@ async function onBreakthrough(): Promise<void> {
 
 <template>
   <AppShell>
-    <header class="mb-3 ve-section-enter" data-testid="home-eyebrow">
-      <XTPageEyebrow label="Tiên Du Quy Xứ" />
-    </header>
-
     <LiveOpsAnnouncementMarquee class="mb-2 ve-section-enter ve-section-enter-delay-1" />
 
-    <!-- Luxury home dashboard (UI-3.2): hero / stat tiles / feature grid /
-         quest|inventory|sect panels. Render bên trong AppShell nên dùng
-         chrome="embedded" để không double-stack sidebar / bottom-nav. -->
     <XTHomeDashboard
       v-if="game.character"
       chrome="embedded"
-      class="mb-4 ve-section-enter ve-section-enter-delay-2"
+      :load-quests="false"
+      class="mb-4"
       data-testid="home-dashboard"
-    />
+    >
+      <template #guide>
+        <section v-if="storyGuide" class="xt-quest-guide" data-testid="home-story-guide">
+          <div>
+            <small>{{ t('home.storyGuide.label') }}</small>
+            <h2>{{ storyGuide.title }}</h2>
+            <p>{{ storyGuide.detail }}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <router-link :to="storyGuide.to">{{ storyGuide.action }}</router-link>
+            <router-link to="/explore" data-testid="home-explore-link">{{ t('exploration.entry') }}</router-link>
+          </div>
+        </section>
+        <router-link
+          v-else
+          to="/explore"
+          class="inline-flex min-h-11 items-center rounded border border-emerald-800 bg-emerald-950 px-4 text-sm font-semibold text-emerald-100"
+          data-testid="home-explore-link"
+        >{{ t('exploration.entry') }}</router-link>
+      </template>
+    </XTHomeDashboard>
 
     <!-- Tab navigation -->
     <nav
@@ -196,21 +335,22 @@ async function onBreakthrough(): Promise<void> {
         </p>
       </section>
 
-      <DailyLoginCard class="mb-4 ve-section-enter ve-section-enter-delay-3" />
+      <DailyLoginCard id="daily-reward" tabindex="-1" class="mb-4 ve-section-enter ve-section-enter-delay-3" />
       <OnboardingChecklist class="mb-4 ve-section-enter ve-section-enter-delay-3" />
       <NextActionPanel class="mb-4 ve-section-enter ve-section-enter-delay-4" />
       <DailyLoopPanel class="mb-4 ve-section-enter ve-section-enter-delay-4" />
 
       <!-- Quick actions grid -->
-      <div class="grid grid-cols-2 gap-3 mb-4 ve-section-enter ve-section-enter-delay-5">
-        <section
-          class="rounded-xl border border-amber-300/30 bg-[rgba(14,19,24,0.55)] p-3 ve-card-interactive cursor-pointer"
+      <div class="grid grid-cols-1 gap-3 mb-4 md:grid-cols-2 ve-section-enter ve-section-enter-delay-5">
+        <SectWarActivitySummary
+          :state="sectActivity.state.value"
+          :member="hasSect"
+          :loading="sectActivity.loading.value"
+          :error="sectActivity.error.value"
+          :daily-reward-claimed="dailyRewardClaimed"
           data-test="home-sect-mission-cta"
-          @click="router.push('/sect-war?tab=missions')"
-        >
-          <div class="text-sm text-amber-200 font-medium">{{ t('homeLiveOps.sectMissionTitle') }}</div>
-          <div class="text-xs text-ink-300/80 truncate mt-1">{{ t('homeLiveOps.sectMissionDesc') }}</div>
-        </section>
+          @retry="sectActivity.refresh"
+        />
         <section
           v-if="storyDungeonCtaVisible"
           class="rounded-xl border border-violet-400/40 bg-[rgba(14,19,24,0.55)] p-3 ve-card-interactive flex items-center justify-between gap-3"

@@ -43,6 +43,17 @@ async function giveItem(characterId: string, qty: number) {
 }
 
 describe('MarketService', () => {
+  it.each([{ locked: true }, { refineLevel: 2 }])('preserves a protected instance when listing is rejected', async (state) => {
+    const seller = await makeUserChar(prisma);
+    const sword = await prisma.inventoryItem.create({
+      data: { characterId: seller.characterId, itemKey: 'so_kiem', ...state },
+    });
+    await expect(market.post(seller.userId, { inventoryItemId: sword.id, qty: 1, pricePerUnit: 100n }))
+      .rejects.toMatchObject({ code: 'ITEM_NOT_TRADABLE' });
+    expect(await prisma.inventoryItem.findUnique({ where: { id: sword.id } }))
+      .toMatchObject({ ...state, qty: 1 });
+  });
+
   it('post: trừ inventory + tạo listing ACTIVE', async () => {
     const seller = await makeUserChar(prisma);
     const inv = await giveItem(seller.characterId, 5);

@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createI18n } from 'vue-i18n';
 import { setActivePinia, createPinia } from 'pinia';
+import type { QuestProgressView } from '@/api/quest';
+import type { SectWarCurrent } from '@/api/sectWar';
+import type { DailyLoginClaimResult, DailyLoginStatus } from '@/api/dailyLogin';
 
 /**
  * HomeView skeleton/smoke tests (session 9i task F): cover các nhánh
@@ -15,14 +18,29 @@ import { setActivePinia, createPinia } from 'pinia';
  */
 
 const getCharacterMock = vi.fn();
+const fetchQuestsMock = vi.fn<() => Promise<QuestProgressView[]>>().mockResolvedValue([]);
+const fetchSectWarMock = vi.fn<() => Promise<SectWarCurrent>>();
+const fetchDailyRewardMock = vi.fn<() => Promise<DailyLoginStatus | null>>().mockResolvedValue(null);
+const claimDailyRewardMock = vi.fn<() => Promise<DailyLoginClaimResult | null>>();
 vi.mock('@/api/character', () => ({
   getCharacter: (...a: unknown[]) => getCharacterMock(...a),
+}));
+vi.mock('@/api/quest', () => ({
+  fetchQuests: () => fetchQuestsMock(),
+}));
+vi.mock('@/api/sectWar', () => ({
+  getSectWarCurrent: () => fetchSectWarMock(),
+}));
+vi.mock('@/api/dailyLogin', () => ({
+  getDailyLoginStatus: () => fetchDailyRewardMock(),
+  claimDailyLogin: () => claimDailyRewardMock(),
 }));
 
 const routerReplaceMock = vi.fn();
 const routerPushMock = vi.fn();
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplaceMock, push: routerPushMock }),
+  useRoute: () => ({ hash: '' }),
 }));
 
 const toastPushMock = vi.fn();
@@ -41,6 +59,7 @@ vi.mock('@/stores/auth', () => ({
 type FakeChar = {
   id: string;
   name: string;
+  realmKey: string;
   cultivating: boolean;
   exp: string;
   expNext: string;
@@ -53,6 +72,7 @@ type FakeChar = {
   speed: number;
   luck: number;
   realmStage: number;
+  sectId?: string;
 };
 
 const gameState: {
@@ -90,6 +110,7 @@ vi.mock('@/stores/game', () => ({
 
 const badgesState = {
   refresh: vi.fn().mockResolvedValue(undefined),
+  actions: [],
 };
 vi.mock('@/stores/badges', () => ({
   useBadgesStore: () => badgesState,
@@ -97,6 +118,8 @@ vi.mock('@/stores/badges', () => ({
 
 const storyDungeonState = {
   loaded: false,
+  dungeons: [],
+  activeRun: null,
   hasAnyAvailable: false,
   hasActiveRun: false,
   availableCount: 0,
@@ -136,7 +159,7 @@ vi.mock('@/components/DailyLoginCard.vue', () => ({
 vi.mock('@/components/xianxia/XTHomeDashboard.vue', () => ({
   default: {
     name: 'XTHomeDashboardStub',
-    template: '<div data-testid="home-dashboard-stub" />',
+    template: '<div data-testid="home-dashboard-stub"><slot name="guide" /></div>',
   },
 }));
 
@@ -185,6 +208,11 @@ const i18n = createI18n({
         sectMissionDesc: 'desc',
         openBtn: 'Mở',
       },
+      sectWar: {
+        activitySummary: {
+          points: '{mine} điểm cá nhân · {sect} điểm tông môn',
+        },
+      },
       auth: {
         errors: {
           UNKNOWN: 'Có lỗi xảy ra.',
@@ -200,6 +228,7 @@ function buildChar(overrides: Partial<FakeChar> = {}): FakeChar {
   return {
     id: 'c1',
     name: 'Tiêu Viêm',
+    realmKey: 'luyenkhi',
     cultivating: false,
     exp: '50',
     expNext: '100',
@@ -219,7 +248,10 @@ function buildChar(overrides: Partial<FakeChar> = {}): FakeChar {
 function mountView() {
   wrapper = mount(HomeView, {
     attachTo: document.body,
-    global: { plugins: [i18n] },
+    global: {
+      plugins: [i18n],
+      stubs: { RouterLink: { props: ['to'], template: '<a :data-route="JSON.stringify(to)"><slot /></a>' } },
+    },
   });
   return wrapper;
 }
@@ -286,6 +318,102 @@ describe('HomeView — onMounted routing branches', () => {
     await flushPromises();
     expect(routerReplaceMock).toHaveBeenCalledWith('/onboarding');
     expect(gameState.fetchState).not.toHaveBeenCalled();
+  });
+
+  it('takes an accepted Hậu Sơn request directly to the quest NPC', async () => {
+    getCharacterMock.mockResolvedValueOnce({ id: 'c1' });
+    gameState.character = buildChar({ realmKey: 'phamnhan' });
+    fetchQuestsMock.mockResolvedValueOnce([{
+      key: 'phamnhan_realm_01',
+      name: 'Hạt Giống Vô Danh',
+      description: 'Hạt giống ở Hậu Sơn.',
+      kind: 'realm',
+      realmKey: 'phamnhan',
+      requiredRealmOrder: 0,
+      giverNpcKey: 'npc_lang_van_sinh',
+      chainKey: null,
+      prerequisiteQuestKey: 'phamnhan_main_01',
+      status: 'ACCEPTED',
+      steps: [{
+        id: 'step_01', kind: 'explore', description: 'Xin phép vào Hậu Sơn.',
+        targetType: 'region', targetId: 'hoa_thien_hau_son', count: 1, currentCount: 0, done: false,
+      }],
+      completable: false,
+      acceptedAt: null,
+      completedAt: null,
+      claimedAt: null,
+      rewards: {},
+    }]);
+    const view = mountView();
+    await flushPromises();
+    const guide = view.get('[data-testid="home-story-guide"]');
+    expect(guide.text()).toContain('Hạt Giống Vô Danh');
+    expect(guide.get('a').attributes('data-route')).toBe(JSON.stringify({
+      path: '/npcs', query: { storyNpc: 'npc_lang_van_sinh' },
+    }));
+  });
+
+  it('guides a mortal who claimed Hậu Sơn to the exact EXP pill while later quests are locked', async () => {
+    getCharacterMock.mockResolvedValueOnce({ id: 'c1' });
+    gameState.character = buildChar({ realmKey: 'phamnhan', exp: '150', expNext: '650' });
+    const seed: QuestProgressView = {
+      key: 'phamnhan_realm_01', name: 'Hạt Giống Vô Danh', description: '',
+      kind: 'realm', realmKey: 'phamnhan', requiredRealmOrder: 0,
+      giverNpcKey: 'npc_lang_van_sinh', chainKey: null, prerequisiteQuestKey: 'phamnhan_main_01',
+      status: 'CLAIMED', steps: [], completable: true, rewards: {},
+      acceptedAt: null, completedAt: null, claimedAt: null,
+    };
+    fetchQuestsMock.mockResolvedValueOnce([
+      seed,
+      { ...seed, key: 'luyenkhi_main_01', kind: 'main', status: 'LOCKED' },
+      { ...seed, key: 'phase21_ch01_main_01', kind: 'main', status: 'LOCKED' },
+    ]);
+
+    const view = mountView();
+    await flushPromises();
+    expect(view.get('[data-testid="home-story-guide"] a').attributes('data-route')).toBe(JSON.stringify({
+      path: '/inventory', query: { item: 'co_thien_dan' },
+    }));
+  });
+
+  it('refreshes the weekly contribution after claiming the daily reward', async () => {
+    getCharacterMock.mockResolvedValueOnce({ id: 'c1' });
+    gameState.character = buildChar({ sectId: 'sect-1' });
+    const current: SectWarCurrent = {
+      weekKey: '2026-W48',
+      season: { weekKey: '2026-W48', startsAtIso: '2026-11-23T00:00:00Z', endsAtIso: '2026-11-30T00:00:00Z', timezone: 'UTC' },
+      activities: [{
+        key: 'daily_login', points: 5, dailyCap: 5, weeklyCap: 35,
+        sourceType: 'DailyLoginClaim', labelI18nKey: '', descriptionI18nKey: '',
+      }],
+      rewardTiers: [],
+      leaderboard: [],
+      me: {
+        hasSect: true, weekKey: '2026-W48', sectId: 'sect-1', sectName: 'Thanh Vân',
+        personalPoints: 0, sectRank: 1, sectPoints: 12, breakdown: [],
+        eligibleTierKey: null, alreadyClaimed: false, canClaim: false,
+      },
+    };
+    fetchSectWarMock.mockResolvedValueOnce(current).mockResolvedValueOnce({
+      ...current, me: { ...current.me, personalPoints: 5, sectPoints: 17 },
+    });
+    fetchDailyRewardMock.mockResolvedValueOnce({
+      todayDateLocal: '2026-11-28', canClaimToday: true, currentStreak: 0, nextRewardLinhThach: '20',
+    });
+    claimDailyRewardMock.mockResolvedValueOnce({
+      claimed: true, linhThachDelta: '20', newStreak: 1, claimDateLocal: '2026-11-28',
+    });
+    const view = mountView();
+    await flushPromises();
+    expect(view.get('[data-testid="sect-war-activity-score"]').text()).toContain('0 điểm cá nhân · 12 điểm tông môn');
+    expect(view.get('[data-testid="sect-war-activity-action-daily_login"]').attributes('data-route')).toBe(
+      JSON.stringify({ path: '/home', hash: '#daily-reward' }),
+    );
+    await view.get('[data-testid="daily-loop-go-daily-login"]').trigger('click');
+    await flushPromises();
+    expect(fetchSectWarMock).toHaveBeenCalledTimes(2);
+    expect(view.get('[data-testid="sect-war-activity-score"]').text()).toContain('5 điểm cá nhân · 17 điểm tông môn');
+    expect(view.find('[data-testid="sect-war-activity-action-daily_login"]').exists()).toBe(false);
   });
 });
 
@@ -400,6 +528,17 @@ describe('HomeView — render với character', () => {
     expect(toastPushMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'warning', text: 'Chưa đủ duyên đột phá.' }),
     );
+  });
+
+  it('opens Tribulation when the direct breakthrough requires it', async () => {
+    gameState.character = buildChar({ realmKey: 'kim_dan', realmStage: 9, exp: '500', expNext: '500' });
+    gameState.breakthrough = vi.fn().mockRejectedValue({ code: 'TRIBULATION_REQUIRED' });
+    mountView();
+    await flushPromises();
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
+    buttons.find((button) => button.textContent?.includes('Đột phá'))!.click();
+    await flushPromises();
+    expect(routerPushMock).toHaveBeenCalledWith('/tribulation');
   });
 });
 

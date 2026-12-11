@@ -1,15 +1,17 @@
 # Xuân Tôi — API Inventory
 
-Tóm tắt mọi endpoint REST + WebSocket event đang có ở `@xuantoi/api`. Mọi response REST bọc trong `{ ok: boolean, data?: T, error?: { code, message } }` trừ `/healthz` / `/readyz` / `/version`.
+Tra route REST, quyền, payload và lỗi theo controller. Các route gameplay dùng envelope `{ ok, data?, error? }`. Health và version có cấu trúc riêng.
 
 **Global prefix**: tất cả route REST đều có prefix `/api/` (set trong `apps/api/src/main.ts` qua `app.setGlobalPrefix('api')`). Các path bên dưới ghi tương đối — ví dụ `/character/me` thực tế là `/api/character/me`.
+
+**Tra nhanh** · [Auth](#auth-cookie) · [Health](#health--metadata) · [WebSocket](#websocket--ws-realtimegateway) · [Lỗi](#error-codes-chuẩn-hoá)
 
 ## Auth cookie
 
 - `xt_access` (JWT, 15 phút, httpOnly, SameSite=Lax)
 - `xt_refresh` (JWT, 30 ngày, httpOnly, SameSite=Lax)
 
-Đổi mật khẩu / logout-all → `passwordVersion`++ → access token cũ bị reject ở guard. Logout đơn lẻ chỉ revoke refresh row hiện tại + clear cookie (không bump `passwordVersion` — intentional trade-off, xem `docs/SECURITY.md`).
+Đổi mật khẩu cập nhật `passwordVersion`. `/_auth/logout-all` thu hồi refresh token và các phiên của tài khoản. [Xác thực và phiên](./SECURITY.md)
 
 ## Health & Metadata
 
@@ -29,30 +31,15 @@ Tóm tắt mọi endpoint REST + WebSocket event đang có ở `@xuantoi/api`. M
 | GET    | `/admin/system/errors/:id` | ADMIN/MOD | **Phase 43** — Single event detail (same scrub). 404 nếu không tồn tại. |
 | GET    | `/admin/system/integrity/last-run` | ADMIN/MOD | **Phase 43** — Đọc artefact Redis `xt:system-status:integrity:last-run` (TTL 7d) ghi bởi `pnpm integrity:check`. Trả `SystemIntegrityLastRun \| null`. |
 
-### Phase 17.5 — `MetricsSnapshot` payload
+### MetricsSnapshot
 
-Shape `{ schema: 1, generatedAt, system, api, ws, queue, cron, errors[] }`.
-Mỗi block fail-soft: nếu collector lỗi → block null + entry trong `errors[]`,
-KHÔNG bao giờ throw 500.
-
-- **`system`**: `{ uptimeMs, node: { version, platform }, memory: { rssBytes, heapUsedBytes, heapTotalBytes, externalBytes }, cpu: { userMicros, systemMicros }, pid, appVersion, collectedAt }`. Snapshot cumulative — caller tự diff giữa 2 lần poll.
-- **`api.request`**: `{ totalRequests, totalDurationMs, avgDurationMs, byMethod: { GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD, OTHER }, byStatusBucket: { 1xx, 2xx, 3xx, 4xx, 5xx, other }, inFlight, lastResetAt }`. **Bounded** — không track per-path để tránh memory leak (cardinality unbounded). Skip `/api/healthz`, `/api/readyz`, `/api/admin/metrics`. Per-path histogram để follow-up Phase 17.6.
-- **`ws`**: `{ onlineUsers, serverBound }` hoặc null nếu collector lỗi. `onlineUsers` = số user (1 user có thể có nhiều socket, count theo user).
-- **`queue`**: `{ available, queues: [{ name, waiting, active, delayed, completed, failed }] }`. 7 queue: `cultivation`, `ops`, `mission-reset`, `territory-cron`, `sect-season-cron`, `ledger-checker-cron`, `anomaly-scanner-cron`. Đọc qua Redis `llen`/`zcard` trên prefix `bull:<name>:<state>`. Redis down → `available=false`, `queues=[]`.
-- **`cron`**: `{ available, jobs: [{ job, lastRunAt, lastStatus, contextKey }] }`. 4 job: `economy-ledger-check` (status từ `EconomyLedgerCheckRun.status`: RUNNING/OK/ISSUES_FOUND/ERROR), `territory-settle` (`SectTerritorySettlementSnapshot.settledAt`), `territory-decay` (`SectTerritoryDecayLog.triggeredAt`), `sect-season-snapshot` (`SectSeasonSnapshot.finalizedAt`). `lastRunAt=null` nếu chưa run lần nào. 1 query lỗi không block job khác.
-- **`errors[]`**: `[{ stage: 'system'|'api'|'ws'|'queue'|'cron', message }]`. Empty trong happy path. KHÔNG chứa stack trace, KHÔNG chứa `req.body`.
-
-**Auth/Security**:
-- `@UseGuards(AdminGuard)` — UNAUTH 401, banned 403. Cookie `xt_access` + `xt_refresh` (xem [Auth cookie](#auth-cookie)).
-- `@RequireAdmin()` — chỉ ADMIN, MOD bị reject 403. PLAYER cũng reject 403.
-- Payload đã pass test scan substring: KHÔNG có `cookie/password/jwt/refreshToken/userId/characterId/email`.
-
+Admin nhận `{ schema, generatedAt, system, api, ws, queue, cron, errors }`. Collector lỗi trả block `null` và ghi vào `errors`. [Kiểu dữ liệu](../apps/api/src/modules/metrics/metrics.types.ts)
 
 ## Character — Alchemy V2
 
 | Method | Path | Auth | Mô tả |
 |--------|------|------|-------|
-| GET | `/character/alchemy/recipes` | PLAYER | Trả `{ alchemy: { furnaceLevel, alchemyLevel, alchemyLevelName, alchemyExp, alchemyExpNext, alchemyMastery, nextUpgrade, recipes[] } }`. Mỗi recipe có `recipeTier`, `recipeCategory`, `requiredAlchemyLevel`, `successRateBase`, `successRateFinal`, `possibleGrades`, `maxOutputGrade`, `sourceHint`, `unlockSource`, `missingInputs`, `canCraft`, `failureReason`. Phase 26.2 — mỗi `missingInput` thêm `itemName`, `materialTier`, `materialCategory`, `sourceHint[]` (subset của `DropSource`) để UI render "Rơi từ: …" hint farm. |
+| GET | `/character/alchemy/recipes` | PLAYER | Trả `{ alchemy: { furnaceLevel, alchemyLevel, alchemyLevelName, alchemyExp, alchemyExpNext, alchemyMastery, nextUpgrade, recipes[] } }`. Mỗi recipe có `recipeTier`, `recipeCategory`, `requiredAlchemyLevel`, `successRateBase`, `successRateFinal`, `possibleGrades`, `maxOutputGrade`, `sourceHint`, `unlockSource`, `missingInputs`, `canCraft`, `failureReason`. Khi đủ điều kiện và nguyên liệu nhưng thiếu Linh Thạch, preview trả `canCraft=false` và `failureReason=INSUFFICIENT_FUNDS`. Mỗi `missingInput` có `itemName`, `materialTier`, `materialCategory` và `sourceHint[]` để chỉ nguồn nguyên liệu. |
 | POST | `/character/alchemy/craft` | PLAYER | Body `{ recipeKey }`. Server consume nguyên liệu + linh thạch trong transaction, roll success, roll `pillGrade` khi thành công, ghi `AlchemyAttemptLog`, cộng alchemy EXP (fail vẫn 20%). Response `{ furnaceLevel, outcome: { success, recipeKey, outputItem, outputQty, pillGrade, successRate, alchemyExpGained, alchemyLevelBefore, alchemyLevelAfter, inputsConsumed, linhThachConsumed } }`. |
 
 Alchemy craft errors: `RECIPE_NOT_FOUND`, `CHARACTER_NOT_FOUND`, `FURNACE_LEVEL_TOO_LOW`, `ALCHEMY_LEVEL_TOO_LOW`, `RECIPE_TIER_TOO_HIGH`, `REALM_REQUIREMENT_NOT_MET`, `INSUFFICIENT_INGREDIENTS`, `INSUFFICIENT_FUNDS`, `UNKNOWN`.
@@ -182,11 +169,16 @@ Tick EXP thực hiện bởi BullMQ processor `cultivation.processor.ts`. WS eve
 
 ## Combat PvE — `CombatController`
 
-| Method | Path              | Auth | Mô tả |
-|--------|-------------------|------|-------|
-| POST   | `/combat/engage`  | Yes  | `{ dungeonKey }`. Tạo encounter ACTIVE. |
-| POST   | `/combat/turn`    | Yes  | Tấn công 1 lượt; kết thúc → loot + linhThach via ledger. **Phase 14.2.C** — body `{ skillKey? }` cast skill; nếu skill có tag `DOT` → set `EncounterState.monsterDot = { skillKey, element, perTurnDamage, turnsLeft: 3 }` (multi-turn persist, decrement mỗi lượt, clear khi monster chết / WON / LOST). Skill có tag `SHIELD` → áp same-turn `floor(playerHpMax × 0.10)` absorb monster reply (single-use, KHÔNG persist sang turn). Encounter `log[]` thêm system-side line: `"<monster> chịu N sát thương DOT (hệ <element>)."`, `"<monster> bị nhiễm <hệ> — DOT N sát thương / lượt × 3 lượt."`, `"Khiên <element> dựng — sẵn sàng hấp thu <hpAbsorb> sát thương phản kích."`, `"Khiên <element> hấp thu N sát thương phản kích."`. KHÔNG thay shape API response (`EncounterStateView` extend optional field, backward-compat). |
-| GET    | `/combat/current` | Yes  | Encounter đang chạy (nếu có). **Phase 14.2.C** — response `state.monsterDot?: { skillKey, element, perTurnDamage, turnsLeft }` optional khi DOT đang active trên monster. |
+| Method | Path | Auth | Mô tả |
+|--------|------|------|-------|
+| GET | `/combat/dungeons` | No | Danh sách phụ bản và hồ sơ ngũ hành. |
+| GET | `/combat/encounter/active` | Yes | `{ encounter }` cho trận đang mở của nhân vật, hoặc `null`. |
+| GET | `/combat/encounter/latest/:dungeonKey` | Yes | Trận gần nhất thuộc nhân vật hiện tại tại phụ bản, hoặc `null`. Các kết quả PvE mới kèm phần thưởng lượt cuối đã lưu. Trận từ bản cũ có thể chỉ có nhật ký. |
+| POST | `/combat/encounter/start` | Yes | `{ dungeonKey }`. Mở trận sau khi kiểm tra thể lực, giới hạn ngày và trận đang mở. |
+| POST | `/combat/encounter/:id/action` | Yes | `{ skillKey?, expectedRevision? }` cho PvE thường. Bỏ `skillKey` để đánh thường. `expectedRevision` lấy từ phản hồi trận. Yêu cầu dùng số phiên bản cũ nhận `409 COMBAT_STATE_CHANGED`. Sau lỗi, đọc lại trạng thái trước khi gửi lượt tiếp theo. Trận chính tuyến dùng `expectedTurn` như ghi ở mục Bí cảnh cốt truyện. |
+| POST | `/combat/encounter/:id/abandon` | Yes | Kết thúc trận theo yêu cầu rút lui. |
+
+Nhật ký trận hiển thị sát thương theo lượt từ kỹ năng DOT và lượng sát thương khiên đã hấp thu. Máy chủ xử lý các hiệu ứng cùng lượt chiến đấu. EXP, linh thạch và vật phẩm được thưởng qua các luồng hiện có khi xử lý lượt.
 
 ## Inventory — `InventoryController`
 
@@ -306,6 +298,9 @@ WS events (best-effort fanout — không có recipient online thì im lặng dro
 | Method | Path                                                | Auth | Rate                       | Mô tả |
 |--------|-----------------------------------------------------|------|----------------------------|-------|
 | GET    | `/coop/boss/runs/current`                           | Yes  | —                          | Trả `MyCoopBossRunResponse{run,participants,myContribution,myReward,myRewardPreview}`. Không thuộc party hoặc chưa có run → `run=null, participants=[]`. |
+| GET    | `/coop/boss/arena?run=`                             | Yes  | —                          | Trả `CoopArenaView` gồm lượt của tổ đội, trạng thái sân, đóng góp, thưởng và các mã lượt còn chờ nhận. Tham số `run` mở lại một lượt cụ thể. |
+| POST   | `/coop/boss/arena`                                  | Yes  | `COOP_BOSS_CREATE`         | Trưởng nhóm mở đội hình Yêu Vương Thổ Huyết và vào vị trí đầu tiên. Dùng chung giới hạn một lượt đang mở của tổ đội. |
+| POST   | `/coop/boss/runs/:id/arena`                         | Yes  | `COOP_BOSS_CONTRIBUTION`   | Body `{revision, action}`. Các hành động là `START`, `STRIKE`, `GUARD`, `RETREAT`. Yêu cầu trùng phiên bản trả trạng thái hiện tại. Máy chủ chốt kết quả và tạo thưởng. |
 | GET    | `/coop/boss/runs/mine?limit=`                       | Yes  | —                          | Trả `CoopBossRunListResponse{runs}` lịch sử run caller tham gia. `limit` cap theo `COOP_BOSS_LIMITS.listPageMax`. |
 | GET    | `/coop/boss/runs/:id`                               | Yes  | —                          | Trả `CoopBossRunDetailResponse{run,participants,myReward,...}`. Caller phải là participant của run; ngoài run → `RUN_NOT_FOUND` (mask). |
 | GET    | `/coop/boss/runs/:id/reward-preview`                | Yes  | —                          | Trả `{preview: CoopBossRewardPreview|null}` — tier dự kiến live cho caller. Run chưa CLEARED → preview tính từ snapshot live. |
@@ -316,6 +311,8 @@ WS events (best-effort fanout — không có recipient online thì im lặng dro
 | POST   | `/coop/boss/runs/:id/finish`                        | Yes  | —                          | Body `{result: 'CLEARED'\|'FAILED'}`. Leader-only. Snapshot eligibility + MVP (tier-based). CLEARED → reward claim PENDING cho mỗi participant eligible + tier ≠ NONE. FAILED → không tạo claim. Reject `NOT_PARTY_LEADER`/`RUN_NOT_ACTIVE`/`RUN_ALREADY_FINISHED`/`NOT_ENOUGH_MEMBERS`. |
 | POST   | `/coop/boss/runs/:id/cancel`                        | Yes  | —                          | Body `{}`. Leader-only, run phải LOBBY. Reject `NOT_PARTY_LEADER`/`RUN_NOT_LOBBY`. |
 | POST   | `/coop/boss/runs/:id/claim-reward`                  | Yes  | `COOP_BOSS_CLAIM`          | Atomic CAS `PENDING→CLAIMED`. Grant reward qua `CurrencyService.applyTx` (`reason='COOP_BOSS_REWARD'`, refType `'CoopBossRewardClaim'`) + `InventoryService.grantTx` + `tx.character.update{exp:{increment}}`. Reject `RUN_NOT_FOUND`/`RUN_NOT_FINISHED`/`REWARD_NOT_FOUND` (non-participant fall vào đây — mask)/`REWARD_NOT_ELIGIBLE`/`REWARD_ALREADY_CLAIMED`. |
+
+Lượt có `arenaMode: true` dùng các hành động đấu trường, yêu cầu nhập đóng góp hoặc chốt thủ công trả `ARENA_ONLY`. Thành viên mới vào đội hình trước khi khai trận. Sân tiếp tục dùng các endpoint tham gia, hủy đội hình và nhận thưởng sẵn có.
 
 WS events (best-effort fanout chỉ tới participant của run — KHÔNG broadcast party / public):
 
@@ -332,27 +329,30 @@ WS events (best-effort fanout chỉ tới participant của run — KHÔNG broad
 
 | Method | Path                                              | Auth | Rate                       | Mô tả |
 |--------|---------------------------------------------------|------|----------------------------|-------|
-| GET    | `/party/dungeon/room`                             | Yes  | —                          | Trả `MyPartyDungeonRoomResponse{room,participants,currentRun,myReward}`. Không thuộc party hoặc chưa có room → `room=null, participants=[]`. |
+| GET    | `/party/dungeon/room`                             | Yes  | —                          | Trả `MyPartyDungeonRoomResponse{room,participants,currentRun,myReward}`. Thêm `?field=1` để đọc quyền tổ đội và thưởng còn chờ trong `fieldContext`. |
 | GET    | `/party/dungeon/runs/:id`                         | Yes  | —                          | Trả `PartyDungeonRunDetailResponse{run,rewards}`. Caller phải là participant của run (lookup qua `roomId`); ngoài party → `NOT_PARTY_MEMBER`. |
-| POST   | `/party/dungeon/rooms`                            | Yes  | `PARTY_DUNGEON_CREATE`     | Body `{dungeonKey}`. Leader-only. Reject `NOT_IN_PARTY`/`NOT_PARTY_LEADER`/`INVALID_DUNGEON`/`ROOM_ALREADY_EXISTS`. Auto-join caller làm participant đầu tiên. |
+| POST   | `/party/dungeon/rooms`                            | Yes  | `PARTY_DUNGEON_CREATE`     | Body `{dungeonKey,fieldMode?}`. Trưởng nhóm tạo phòng và tự gia nhập. `fieldMode: true` mở Ải Song Trấn với `dungeonKey: "son_coc"`. |
+| POST   | `/party/dungeon/field/stations`                   | Yes  | `PARTY_DUNGEON_READY`      | Body `{roomId,station}` với `west` hoặc `east`. Chỉ người đã gia nhập phòng khai ải mới giữ trấn. Hai người khác nhau giữ hai trấn để kết toán. |
 | POST   | `/party/dungeon/join`                             | Yes  | `PARTY_DUNGEON_READY`      | Body `{roomId}`. Member của party có room join. Reject `NOT_PARTY_MEMBER`/`ROOM_NOT_FOUND`/`ROOM_NOT_LOBBY`/`NO_CHARACTER`. Idempotent — re-join chỉ re-activate row hiện hữu. |
 | POST   | `/party/dungeon/ready`                            | Yes  | `PARTY_DUNGEON_READY`      | Body `{roomId}`. Participant set `readyAt`. Reject `PARTICIPANT_NOT_FOUND`/`ROOM_NOT_LOBBY`. |
 | POST   | `/party/dungeon/unready`                          | Yes  | `PARTY_DUNGEON_READY`      | Body `{roomId}`. Participant clear `readyAt`. |
-| POST   | `/party/dungeon/start`                            | Yes  | `PARTY_DUNGEON_START`      | Body `{roomId}`. Leader-only. Gate qua `canStartPartyDungeon` (shared helper): đủ `minMembers` + tất cả ready + room LOBBY/READY_CHECK + dungeonKey hợp lệ. Reject `NOT_PARTY_LEADER`/`NOT_ENOUGH_MEMBERS`/`NOT_ALL_READY`/`INVALID_DUNGEON`/`ROOM_NOT_LOBBY`. Server tạo `PartyDungeonRun.result=CLEAR` + reward claim PENDING. |
-| POST   | `/party/dungeon/cancel`                           | Yes  | `PARTY_DUNGEON_START`      | Body `{roomId}`. Leader-only, room phải LOBBY/READY_CHECK. Reject `ROOM_NOT_LOBBY` (đã COMPLETED). |
+| POST   | `/party/dungeon/start`                            | Yes  | `PARTY_DUNGEON_START`      | Body `{roomId}`. Trưởng nhóm khai ải khi đủ người đã sẵn sàng. Phòng Ải Song Trấn chuyển sang `IN_PROGRESS` cho đến khi đủ hai trấn. Luồng cũ kết toán ngay khi bắt đầu. |
+| POST   | `/party/dungeon/cancel`                           | Yes  | `PARTY_DUNGEON_START`      | Body `{roomId}`. Trưởng nhóm có thể hủy phòng chờ hoặc rút khỏi Ải Song Trấn đang chạy. Rút lui đánh dấu phòng `FAILED`. |
 | POST   | `/party/dungeon/runs/:id/claim-reward`            | Yes  | `PARTY_DUNGEON_CLAIM`      | Atomic CAS `PENDING→CLAIMED`. Grant reward qua `CurrencyService.applyTx` (`reason='PARTY_DUNGEON_REWARD'`) + `InventoryService.grantTx` + `tx.character.update{exp:{increment}}`. Reject `RUN_NOT_FOUND`/`RUN_NOT_COMPLETED`/`REWARD_NOT_FOUND` (non-participant fall vào đây — mask)/`REWARD_ALREADY_CLAIMED`. |
 
-WS events (best-effort fanout chỉ tới participant của room — KHÔNG broadcast party / public):
+WS events được gửi tới người có liên quan tới phòng:
 
 | Event                              | Recipients                          | Payload                                                                       |
 |------------------------------------|-------------------------------------|-------------------------------------------------------------------------------|
-| `party-dungeon:room-updated`       | Room participants (active)          | `PartyDungeonRoomUpdatedBroadcastPayload{roomId,partyId,status,participantsCount,readyCount}` |
+| `party-dungeon:room-updated`       | Room participants and active party members | `PartyDungeonRoomUpdatedBroadcastPayload{roomId,partyId,status,participantsCount,readyCount}` |
 | `party-dungeon:ready-updated`      | Room participants                   | `PartyDungeonReadyUpdatedBroadcastPayload{roomId,partyId,userId,ready}`       |
 | `party-dungeon:started`            | Room participants                   | `PartyDungeonStartedBroadcastPayload{roomId,partyId,runId,dungeonKey}`        |
 | `party-dungeon:completed`          | Room participants                   | `PartyDungeonCompletedBroadcastPayload{roomId,partyId,runId,result}`          |
 | `party-dungeon:reward-available`   | Reward owner only (per-user)        | `PartyDungeonRewardAvailableBroadcastPayload{roomId,partyId,runId,userId,rewardClaimId}` |
 
 ## Roguelike Bí Cảnh — `RoguelikeController` (Phase 38.0)
+
+Giao diện tại `/roguelike`. Cấu hình tầng, lựa chọn và hiệu ứng tạm thời của run nằm trong [`roguelike.ts`](../packages/shared/src/roguelike.ts).
 
 > Seeded random adventure foundation. Mỗi character chỉ có **1 ACTIVE run**; start consume daily content cap, claim consume weekly content cap + reward cap. Reward soft-currency only, server authoritative, grant qua `CurrencyService.applyTx` + `InventoryService.grantTx`, idempotent CAS `RoguelikeRun.status COMPLETED→CLAIMED`.
 
@@ -570,7 +570,6 @@ Override timezone qua env `LIVEOPS_TZ` (default `Asia/Ho_Chi_Minh` reuse `MISSIO
 | POST | `/monetization/monthly-card/claim` | Yes | Claims one daily reward if active and not claimed in current UTC day. Errors: 400 `INACTIVE_MONTHLY_CARD`, 409 `MONTHLY_CARD_ALREADY_CLAIMED`. Ledger: `MONTHLY_CARD_REWARD`, refId `<subscriptionId>:<day>`. |
 | GET | `/monetization/vip` | Yes | Returns `VipProfile` and derived VIP Light perks. Perks are read-only convenience caps from shared config. |
 
-
 ## Shop Packs — `ShopPacksController` (Phase 25.2)
 
 > Limited resource packs with daily/weekly/monthly/lifetime purchase windows. Server-authoritative with full ledger, idempotency, and anti-duplicate protection. No top-tier equipment or max-star pháp bảo sale.
@@ -582,6 +581,12 @@ Override timezone qua env `LIVEOPS_TZ` (default `Asia/Ho_Chi_Minh` reuse `MISSIO
 | POST | `/shop-packs/purchase` | Yes | Body `{ packId, idempotencyKey? }`. Validates pack active, time window, realm gate, purchase limit, currency balance. Transaction: deduct currency → grant rewards → write ledger → save purchase. Errors: 400 `PACK_NOT_FOUND`/`PACK_INACTIVE`/`REALM_TOO_LOW`/`INVALID_INPUT`, 402 `INSUFFICIENT_FUNDS`, 409 `PURCHASE_LIMIT_REACHED`/`DUPLICATE_PURCHASE`. Ledger: `SHOP_PACK_PURCHASE` (spend), `SHOP_PACK_REWARD` (grant). |
 | POST | `/admin/shop-packs/users/:id/grant` | ADMIN | Body `{ packId }`. Grants pack rewards without currency deduction. Writes `AdminAuditLog`. |
 | POST | `/admin/shop/grant-pack` | ADMIN | Compatibility endpoint. Body `{ userId, packId }`. Same grant behavior/audit log as per-user path. |
+
+Gửi cùng `idempotencyKey` với cùng nhân vật và gói để nhận lại mã mua đã chốt. Mỗi lần mua trong cùng kỳ có thể dùng một mã riêng. Gửi lại mã cũ sau khi đổi kỳ vẫn trả lần mua gốc.
+
+## Bộ trang bị lưu sẵn
+
+`POST /loadouts/:id/apply` kiểm tra món còn trong túi, đúng ô và đủ cảnh giới trước khi đổi bộ. Pháp bảo dùng cùng luật ô và cảnh giới như khi lắp trực tiếp. Khi cảnh báo `EQUIPMENT_SLOT_MISMATCH`, `EQUIPMENT_REALM_LOCKED` hoặc `ARTIFACT_INCOMPATIBLE` xuất hiện, bộ đang dùng được giữ nguyên.
 
 ## Cosmetics — `CosmeticsController` (Phase 25.3)
 
@@ -603,10 +608,14 @@ Errors: 400 `INVALID_INPUT`/`INVALID_TYPE`/`COSMETIC_NOT_FOUND`/`COSMETIC_INACTI
 
 | Method | Path                  | Auth | Mô tả |
 |--------|-----------------------|------|-------|
-| GET    | `/missions/me`        | Yes  | Progress daily/weekly/once của player + `serverDateLocal`. Reset theo `MISSION_RESET_TZ`. |
-| POST   | `/missions/:id/claim` | Yes  | Nhận thưởng khi `progress >= target`. Idempotent qua `claimedAt`. **Phase 16.5 update**: response thêm `{ missions, claim: { missionKey, granted: { exp, linhThach, tienNgoc }, capped, cappedAmount?, dailyCapRemaining: { exp, linhThach } } }` từ `RewardCapService.applyCapTx` (per-character / per-day / per-source MISSION cap). Ledger ghi số grant THỰC. |
+| GET    | `/missions/me`    | Yes  | Trả `data.missions` gồm tiến độ ngày, tuần và một lần. Cửa sổ reset theo `MISSION_RESET_TZ`. |
+| POST   | `/missions/claim` | Yes  | Body `{ missionKey }`. Nhận thưởng khi đạt mục tiêu trong cửa sổ hợp lệ. Yêu cầu lặp trả HTTP 409 `ALREADY_CLAIMED`. `data` gồm `{ missions, claim: { missionKey, granted: { exp, linhThach, tienNgoc }, capped, cappedAmount?, dailyCapRemaining: { exp, linhThach } } }`. Ledger ghi số thưởng thực nhận sau giới hạn ngày. |
 
-WS push: `mission:progress` (PR #63) emit sau `MissionService.track()` qua `MissionWsEmitter` throttle 500ms/user.
+Sau khi commit, `mission:progress` gửi cập nhật tiến độ qua `MissionWsEmitter` với giới hạn 500 ms mỗi người dùng. Xác nhận nhận thưởng gửi ngay và thêm `changes[].claim.windowEnd` cho cửa sổ đã nhận. Giá trị `null` dùng cho nhiệm vụ một lần. Các tab đang mở chỉ áp xác nhận vào hàng có cùng cửa sổ.
+
+Khi `POST /character/breakthrough` hoặc `POST /character/breakthrough/attempt` đổi cảnh giới thành công, API ghi tiến độ `BREAKTHROUGH` cùng giao dịch và phát `mission:progress` sau commit. Nhiệm vụ một lần có mốc cảnh giới chỉ nhận đúng cảnh giới vừa đạt. Tăng tầng khi tu luyện tiếp tục tính cho nhiệm vụ định kỳ.
+
+Ba đường Thiên Kiếp dùng cùng quy tắc tiến độ. Thử trực tiếp, giải quyết encounter và giải quyết mini-battle ghi tiến độ khi đổi cảnh giới thành công, cùng giao dịch với log và phần thưởng Thiên Kiếp. Giải quyết lặp một encounter hoặc mini-battle trả kết quả từ log đã lưu, đồng thời giữ số lần ghi tiến độ và phát thông báo ở một. Thử trực tiếp vẫn áp dụng điều kiện đỉnh cảnh giới và hồi chiêu cho mỗi yêu cầu.
 
 ## Mail — `MailController`
 
@@ -731,7 +740,7 @@ Auth từ cookie `xt_access` (ưu tiên) hoặc `handshake.auth.token`.
 | `chat:msg`           | server → room  | `{ id, characterName, channel, body, createdAt }`. |
 | `boss:update`        | server → all   | HP + top damager sau attack. |
 | `market:listing:new` | server → all   | Listing mới. |
-| `mission:progress`   | server → user  | `{ characterId, changes: MissionProgressChange[] }` (PR #63 — throttle 500ms). |
+| `mission:progress`   | server → user  | `{ characterId, changes: MissionProgressChange[] }`. Tiến độ giới hạn 500 ms, xác nhận nhận thưởng gửi ngay. |
 | `mail:new`           | server → user  | (kế hoạch) Khi admin gửi mail mới. |
 
 ## Sect War — `SectWarController` (prefix `/sect-war`)
@@ -825,53 +834,32 @@ Auth từ cookie `xt_access` (ưu tiên) hoặc `handshake.auth.token`.
 
 ## Story Dungeon — `StoryDungeonController` (prefix `/story/dungeons`, Phase 12.8.A + 12.8.B)
 
-> **Phase 12.8.A** (PR #465) — read-only catalog API cho UI map view (GET endpoints).
-> **Phase 12.8.B** (this PR) — runtime mutation API: start/advance/clear/claim qua Prisma `StoryDungeonRun` + auto-advance quest step + reward grant atomic qua `CurrencyService.applyTx` reason `STORY_DUNGEON_REWARD` + `InventoryService.grantTx` reason `STORY_DUNGEON_REWARD`.
+Hắc Lâm Tâm Thử, Mộc Huyền Lâm và Kim Sơn Thiên Lò Lệnh trả `run.encounter` khi bắt đầu hoặc tiếp tục trận. `GET /story/dungeons` khôi phục lượt đang chơi, lượt chờ nhận thưởng hoặc kết quả thất bại gần nhất nếu còn lượt để thử lại. Trận dùng `POST /combat/encounter/:id/action`. Gửi `expectedTurn` theo `encounter.trial.turns` và chọn `skillKey` hoặc `itemKey`. Hắc Lâm còn nhận `guard: true`. Chỉ gửi `expectedTurn` để đánh thường. Gửi lại lượt đã áp dụng trả trạng thái đã lưu.
+
+`encounter.trial` gồm HP, MP, số lượt, số đan đã dùng và `counterReady`. `mechanic` xác định cơ chế của trận. `telegraph` nhận `null` khi chưa báo đòn hoặc một trong các giá trị sau.
+
+| Cơ chế | Cách đối phó |
+|--------|--------------|
+| `SHADOW_STRIKE` | Thủ thế khi Tịch Linh Ảnh báo đòn để mở lượt phản kích. |
+| `ROOT_DRAIN` | Giữ ít nhất `minReserveMp` sau khi trả phí hành động để giảm sát thương của Mộc Căn Đoạt Khí. |
+| `ASSASSIN_STRIKE` | Dùng kỹ năng trực tiếp gây sát thương khi thấy báo đòn để ngắt Tịch Thiên Tuyệt Sát và mở lượt phản kích. |
+
+Chiến thắng ghi mục tiêu và vật chứng trong cùng giao dịch. Mộc Huyền Lâm ghi `truc_co_main_01.step_03`. Kim Sơn mở sau bước Thanh Lam Đan và ghi `kim_dan_main_01.step_02` khi thắng. `/advance` và `/clear` trả `RUN_COMBAT_REQUIRED` cho lượt cần đánh. `/start` giữ mã lượt cũ chưa hoàn tất, đưa lượt cũ đã qua đối thủ cuối sang chờ nhận thưởng và mở trận mới sau thất bại. `/claim` giữ khóa nhận thưởng theo lượt.
+
+Trước Hắc Lâm, `GET /story/dungeons/:key/preparation` trả hai bộ với trang bị cần có, chỉ số, kỹ năng, đan và khoảng sát thương. Server tính các giá trị qua công thức chiến đấu. Tại Hậu Sơn, `POST /story/dungeons/:runId/search` nhận `{ path: 'stream' | 'tracks' }`. Lối ven suối dùng 15 MP, lối theo dấu chân dùng 10 thể lực. Thành công trả `{ run }` trạng thái `CLEARED` và ghi mục tiêu tìm Hạt Giống. Gửi lại trả lượt đã lưu, còn `SEARCH_RESOURCE_LOW` cho phép đổi lối. Các thao tác trước đây tiếp tục dùng được cho lượt cũ.
+
+Đọc catalog, tiếp tục lượt và nhận thưởng theo trạng thái của `StoryDungeonRun`.
 
 | Method | Path                                  | Auth | Mô tả |
 |--------|---------------------------------------|------|-------|
 | GET    | `/story/dungeons`                     | Yes  | List catalog `enabled=true` + status compute. Service flow: (1) load `Character` (`realmKey`), (2) `realmByKey(realmKey).order` → realmOrder, (3) load `QuestProgress` rows → `Map<questKey, status>` + `Map<questKey, stepProgress>`, (4) for each `STORY_DUNGEONS[].enabled=true`: `computeStoryDungeonStatus(template, ctx)` → `'locked'/'available'/'cleared'`, (5) hydrate `monsterByKey` + optional `bossByKey` cho preview. **Phase 12.8.C** — bundle `activeRun: StoryDungeonRunView \| null` cùng response (run đang ACTIVE / CLEARED chưa claim, ưu tiên `startedAt` mới nhất; `null` nếu không có). Response `{ ok: true, data: { dungeons: StoryDungeonView[]; activeRun: StoryDungeonRunView \| null } }`. |
 | GET    | `/story/dungeons/:key`                | Yes  | Single template view + status. `:key` regex `^story_dgn_[a-z0-9_]+$` (zod). 404 `DUNGEON_NOT_FOUND` nếu key không tồn tại HOẶC `enabled=false`. |
-| POST   | `/story/dungeons/:key/start`          | Yes  | Phase 12.8.B. Start một `StoryDungeonRun` cho character hiện tại. Idempotent: nếu đã có ACTIVE run cùng `(characterId, templateKey)` → trả lại run đó (không tạo row mới). Reject `DUNGEON_LOCKED` (404) khi `computeStoryDungeonStatus !== 'available'` (quest chưa accepted/step chưa tới HOẶC realm chưa đủ). Reject `DUNGEON_ALREADY_CLEARED` (409) cho `template.oneTime=true` khi đã có row `CLAIMED`. Response `{ ok: true, data: { run: StoryDungeonRunView } }`. |
+| POST | `/story/dungeons/:key/start` | Yes | Khóa theo nhân vật trong lúc mở lượt. Trả lại lượt ACTIVE cùng Bí Cảnh hoặc lượt CLEARED đang chờ nhận thưởng đối với Bí Cảnh chỉ chơi một lần. Trả `DUNGEON_LOCKED` khi chưa đủ điều kiện hoặc `DUNGEON_ALREADY_CLEARED` khi đã nhận thưởng lượt một lần. |
 | POST   | `/story/dungeons/:runId/advance`      | Yes  | Phase 12.8.B. Body `{ monsterKey?: string }` (optional ghi log kill). `:runId` regex `^c[a-z0-9]{20,}$` (cuid). Ownership check: 404 `RUN_NOT_FOUND` nếu `run.characterId !== currentCharacterId`. Reject `RUN_NOT_ACTIVE` (409) khi status ≠ ACTIVE. Reject `RUN_STEP_INVALID` (409) khi `currentStep+1 > monsters.length`. Increment `currentStep` + push `monsterKey` vào `killedMonsters[]` Json. |
-| POST   | `/story/dungeons/:runId/clear`        | Yes  | Phase 12.8.B. Verify `currentStep === monsters.length`. CAS guard `updateMany({where: {id, status: ACTIVE}, data: {status: CLEARED, clearedAt: now}})` — count=0 → idempotent return existing CLEARED state. Clear hook fires `applyQuestStepAdvance(characterId, template.requiredQuestKey, template.requiredQuestStep)` qua `QuestService.advanceStep` chỉ khi `QuestProgress.status === ACCEPTED` (no-op nếu COMPLETED/CLAIMED — fail-soft try-catch không throw 500). Errors: 404 `RUN_NOT_FOUND`, 409 `RUN_NOT_CLEARABLE` (status ≠ ACTIVE), 409 `RUN_STEP_INCOMPLETE` (chưa đi hết monster). |
+| POST | `/story/dungeons/:runId/clear` | Yes | Kiểm tra chủ lượt và tiến độ. Chuyển ACTIVE sang CLEARED và ghi mục tiêu quest trong cùng transaction. Mục tiêu mặc định là `requiredQuestStep`. Catalog có thể dùng `completionQuestStep` riêng, như mốc tìm Hạt Giống tại Hậu Sơn. Lỗi nghiệp vụ gồm `RUN_NOT_FOUND`, `RUN_NOT_OWNED`, `RUN_NOT_ACTIVE` và `RUN_STEP_INVALID`. |
 | POST   | `/story/dungeons/:runId/claim`        | Yes  | Phase 12.8.B. Verify status=CLEARED. CAS guard `updateMany({where: {id, status: CLEARED}, data: {status: CLAIMED, claimedAt: now}})` — count=0 → 409 `RUN_NOT_CLAIMABLE` (đã CLAIMED HOẶC chưa CLEARED). Concurrent claim 2 request → exactly 1 winner. Reward grant SAU CAS: `CurrencyService.applyTx` reason `STORY_DUNGEON_REWARD`, refType `StoryDungeonRun`, refId `runId` cho `linhThach`/`tienNgoc`/`exp` + `InventoryService.grantTx` reason `STORY_DUNGEON_REWARD` cho items theo `template.rewardHint`. Composite UNIQUE `(characterId, refType, refId)` chống double-grant. Response `{ ok: true, data: { run, granted: { linhThach, tienNgoc, exp, items[] } } }`. |
 
-**`StoryDungeonView` shape**:
-```ts
-{
-  key: string;                                      // 'story_dgn_phamnhan_back_mountain'
-  titleI18nKey: string;                             // 'story_dungeon.<key>.title'
-  descriptionI18nKey: string;
-  titleVi: string;                                  // hard-coded VN fallback
-  descriptionVi: string;
-  requiredQuestKey: string;                         // 'phamnhan_realm_01'
-  requiredQuestStep: string | null;                 // 'step_01' | null = chỉ cần quest accepted
-  regionKey: string;                                // RegionKey ∈ map-regions.ts
-  recommendedRealm: string;                         // RealmDef.key (UI hint)
-  minRealmKey: string | null;                       // gate; player.realm.order < min → locked
-  npcKey: string | null;                            // NpcDef.key
-  entryDialogueKey: string | null;                  // STORY_DIALOGUES[].id; Phase 12.8.B sẽ wire trigger
-  clearDialogueKey: string | null;
-  monsters: { key, name, element, level }[];        // hydrated qua monsterByKey
-  boss: { key, name, recommendedRealm, regionKey } | null;
-  rewardHint: { linhThach?, tienNgoc?, exp?, items?: { itemKey, qty }[] } | null;
-  oneTime: boolean;
-  status: 'locked' | 'available' | 'cleared';       // server-authoritative
-}
-```
-
-**Status compute logic** (`computeStoryDungeonStatus`):
-- `template.minRealmKey && realmOrder < min.order` → `locked`.
-- `questState[requiredQuestKey] === 'CLAIMED'` → `cleared`.
-- `questState[requiredQuestKey]` ∉ `{ACCEPTED, COMPLETED}` → `locked`.
-- Có `requiredQuestStep` + state `ACCEPTED` + `stepProgress[step] < step.count` → `locked`.
-- `state === 'COMPLETED'` (mọi step coi như đạt) → `available`.
-- Else → `available`.
-
-**Catalog seed** (Phase 12.8.A): 4 entries gắn 4 main quest đầu tiên — Phàm Nhân Hậu Sơn Linh Tuyền Động (`phamnhan_realm_01:step_01` — `son_coc`, no minRealm), Luyện Khí Hắc Lâm Tâm Thử (`luyenkhi_main_01:step_02` — `hac_lam`, minRealm=`luyenkhi`), Trúc Cơ Mộc Huyền Lâm Ký Ức Cổ Thụ (`truc_co_main_01:step_03` — `moc_huyen_lam`, minRealm=`truc_co`), Kim Đan Kim Sơn Thiên Lò Lệnh (`kim_dan_main_01:step_02` — `kim_son_mach`, minRealm=`kim_dan`).
-
-**Read-only invariants**: KHÔNG Prisma migration, KHÔNG mutation, KHÔNG `RewardLedger`. Service chỉ đọc `Character.realmKey` + `QuestProgress` qua `PrismaService.findUnique` + `findMany` — KHÔNG re-enter `QuestService` / `DungeonRunService` / `CurrencyService`. Phase 12.8.B sẽ thêm: (1) `StoryDungeonRun` Prisma model với composite UNIQUE `(characterId, templateKey)` cho oneTime guard, (2) 4 endpoint mutation (`POST /story/dungeons/:key/start`, `POST /story/dungeon-runs/:runId/next`, `POST /story/dungeon-runs/:runId/claim`, `POST /story/dungeon-runs/:runId/abandon`), (3) reward grant atomic qua `CurrencyService.applyTx` reason `STORY_DUNGEON_REWARD` + `InventoryService.grantTx` (composite UNIQUE `(characterId, refType, refId)` chống double-grant), (4) auto-advance quest step khi clear (`QuestService.track('kill','monster', ...)` cho mỗi monster trong template hoặc explicit `advance_quest_step` cho narrative step), (5) entry/clear dialogue trigger.
+Điều kiện mở phụ bản lấy từ cảnh giới, nhiệm vụ và bước đang làm. Claim áp thưởng qua một giao dịch có ledger. [Kiểu và kiểm tra điều kiện](../apps/api/src/modules/story-dungeon/story-dungeon.service.ts)
 
 ## Story Dialogue — `StoryDialogueController` (prefix `/story/dialogue`, Phase 12 Story PR-7 + Phase 12.9 Branch Advanced)
 
@@ -1032,6 +1020,14 @@ Auth từ cookie `xt_access` (ưu tiên) hoặc `handshake.auth.token`.
 
 **Admin Market Trade Abuse error codes**: `ADMIN_ONLY`, `INVALID_INPUT`, `ANOMALY_NOT_FOUND_OR_NOT_OPEN`, `ANOMALY_NOT_FOUND_OR_RESOLVED`.
 
+## Market V2 — Đấu giá và Hộp nhận
+
+Giá, giá trúng, thuế, khối lượng thống kê và số tiền trong Hộp nhận được trả dưới dạng chuỗi thập phân để giữ độ chính xác của `BigInt`. Gửi giá dưới dạng chuỗi khi lập đấu giá hoặc đặt giá. Các trường tiền có thể rỗng vẫn trả `null`. Hợp đồng áp dụng cho API người chơi và màn quản trị.
+
+Khi `AUCTION_HOUSE_ENABLED` tắt, danh sách, tạo phiên mới và đặt giá trả `FEATURE_DISABLED`. Chi tiết phiên đã có, hủy phiên và nhận vật phẩm hoặc tiền tệ vẫn hoạt động. Giao diện tải Hộp nhận riêng để người chơi dùng phần thưởng đang chờ.
+
+Chợ giữ lại đồ khóa và đồ đã nâng cấp trong túi. Đấu giá V2 kiểm tra vật phẩm có thể bán, mức giá mở và giá mua ngay so với chính sách, số lượng mỗi phiên và số phiên trong ngày UTC. Trạng thái phiên, giữ tiền và ghi Hộp nhận chốt cùng giao dịch. Khoản hoàn do bị vượt giá có `sourceRefId` là mã lượt giá, với mã phiên trong metadata. BullMQ xử lý phiên hết hạn qua job `finalize-auctions` mỗi phút, kể cả khi đóng tính năng tạo phiên mới.
+
 ## Market — Phase 16.6 Price Band reject codes
 
 > Khi listing post (`POST /market/listings`) có `pricePerUnit` ngoài `getMarketPriceBandForItem(itemKey)` band → reject với 1 trong 2 code (HTTP 409 CONFLICT). Existing ACTIVE listings KHÔNG bị mutate (chỉ áp dụng listing mới).
@@ -1061,12 +1057,7 @@ Auth từ cookie `xt_access` (ưu tiên) hoặc `handshake.auth.token`.
 
 **Daily limit** — env var `ARENA_DAILY_LIMIT_PER_DAY` (default `10`, `0`=unlimited). Day bucket theo `Asia/Ho_Chi_Minh` (server tz), reset 00:00 ICT. Server tự rollover `attacksToday=0` + update `lastAttackDayBucket` lazy ở `getOrCreateProfile`.
 
-**Rating delta** (Phase 14.1.B placeholder, sẽ thay bằng ELO ở 14.1.C):
-- `ATTACKER_WIN`: attacker `+10`, defender `-5` (clamp `[0, 5000]`).
-- `DEFENDER_WIN`: attacker `-5`, defender `+10`.
-- `DRAW`: cả 2 = 0.
-
-**KHÔNG có** Phase 14.1.B: season cycle, end-season mail reward, anti-wintrade phức tạp (chỉ no-self + daily limit), realtime PvP, cross-server, ELO progression.
+Rating dùng ELO ở mục Arena Season. [Cấu hình PvP](./PVP_SECT_WAR_SYSTEM.md)
 
 ### Phase 14.1.C — Arena Season + ELO + Reward (extension)
 
@@ -1083,56 +1074,17 @@ Auth từ cookie `xt_access` (ưu tiên) hoặc `handshake.auth.token`.
 
 **Season FSM**: `ACTIVE` → `SETTLED` (admin settle) → `ARCHIVED` (manual / future cron). Tại 1 thời điểm chỉ có **1 ACTIVE** season.
 
-**ELO formula** (`packages/shared/src/arena-season.ts`):
-
-```
-K = 32
-expectedA = 1 / (1 + 10 ^ ((ratingB - ratingA) / 400))
-deltaA    = round(K * (scoreA - expectedA))   // win=1, draw=0.5, lose=0
-defenderDelta = round(deltaA * -1 * 0.6)       // 60% scale
-```
-
-Tại rating bằng nhau (1000 vs 1000), `ATTACKER_WIN` ⇒ attacker `+16`, defender `-10` (sau scale + round). Floor `0`, ceiling `5000` (`clampArenaRating`).
-
-**Tier breakpoints** (`arenaSeasonTierFor(rating)`):
-
-| Tier | Rating range |
-|------|--------------|
-| BRONZE   | 0..999 |
-| SILVER   | 1000..1199 |
-| GOLD     | 1200..1499 |
-| DIAMOND  | 1500..1799 |
-| IMMORTAL | 1800+ |
-
-**Reward table** (modest — không phá economy):
-
-| Tier | Linh Thạch | Tiên Ngọc | Items |
-|------|-----------:|----------:|-------|
-| BRONZE   | 200  | — | — |
-| SILVER   | 500  | — | huyet_chi_dan ×5 |
-| GOLD     | 1000 | — | huyet_chi_dan ×10 |
-| DIAMOND  | 2000 | 20 | linh_lo_dan ×5 |
-| IMMORTAL | 5000 | 50 | linh_lo_dan ×10 |
+Điểm, ngưỡng hạng và bảng thưởng lấy từ [catalog Arena Season](../packages/shared/src/arena-season.ts).
 
 **Existing `POST /arena/matches`** (Phase 14.1.B): mở rộng để cập nhật `ArenaStanding` của cả attacker + defender trong cùng TX với match resolve (lazy-create season + standing nếu chưa có). `ratingDelta` trong response giờ tính theo ELO formula (KHÔNG break shape — vẫn 2 field `attacker` / `defender`).
 
 **Error codes Phase 14.1.C**: `SEASON_FETCH_FAILED`, `STANDING_FETCH_FAILED`, `LEADERBOARD_FETCH_FAILED`, `REWARDS_FETCH_FAILED` (FE fallback codes); admin endpoints throw `INVALID_SEASON_KEY` (HTTP 400) / `SEASON_NOT_FOUND` (HTTP 404). Player endpoints inherit Phase 14.1.B error catalog.
 
-**KHÔNG có** Phase 14.1.C: cross-server leaderboard, anti-wintrade detection (defer 14.1.D), realtime PvP, battle pass, season-end title/cosmetic reward.
-
 ### Phase 14.1.D — Arena Anti-Wintrade Detection (admin)
 
 > Detection-only anti-cheat layer trên Arena. Phát hiện 5 pattern bất thường, tạo `ArenaWintradeAlert` cho admin review thủ công. **KHÔNG** auto-ban, **KHÔNG** auto-rollback reward, **KHÔNG** xóa match. `ArenaService.createMatch` chain `quickCheckPair()` post-commit (fire-and-forget, fail-soft) cho lightweight detection. Full multi-rule scan force qua admin endpoint.
 
-**Detection rules** (`packages/shared/src/arena-anti-wintrade.ts` → `ARENA_ANTI_WINTRADE_RULES`, override qua env `ARENA_ANTI_WINTRADE_*`):
-
-| Type | Window | WARN | CRITICAL |
-|---|---|---|---|
-| `REPEATED_OPPONENT_PAIR` | 24h rolling | ≥ 5 trận cùng directional pair attacker→defender | ≥ 12 |
-| `RECIPROCAL_WIN_LOSS` | 24h rolling | ≥ 4 swap A→B win + B→A win (sort lex pair key) | ≥ 8 |
-| `RATING_GAIN_SPIKE` | 6h rolling | Δrating ≥ 200 | ≥ 400 |
-| `REWARD_FARM_PATTERN` | 24h rolling | attacker ≥ 8 trận, distinct opponents < 3 | distinct opponents ≤ 1 |
-| `SEASON_SUSPICIOUS_ACTOR` | 24h rolling (TODO upgrade season scope) | ≥ 12 trận, win-rate ≥ 0.95, opponents < 5 | distinct opponents ≤ 1 |
+Các luật và ngưỡng cảnh báo lấy từ [catalog Arena Anti-Wintrade](../packages/shared/src/arena-anti-wintrade.ts).
 
 Severity ladder `INFO < WARN < CRITICAL`. Status flow `OPEN → ACKNOWLEDGED → RESOLVED` (admin tay). Idempotency qua composite UNIQUE `(type, windowKey, attackerCharacterId, defenderCharacterId)` — chạy lại trên cùng cửa sổ → P2002 → `alertsSkippedDuplicate`.
 
@@ -1144,8 +1096,6 @@ Severity ladder `INFO < WARN < CRITICAL`. Status flow `OPEN → ACKNOWLEDGED →
 | POST   | `/admin/arena/anti-wintrade/alerts/:id/resolve`        | ADMIN | `OPEN \| ACKNOWLEDGED → RESOLVED`. 404 nếu đã `RESOLVED` hoặc không tồn tại. Audit `ADMIN_ARENA_WINTRADE_ALERT_RESOLVE`. |
 
 Tất cả route guard `@RequireAdmin()` — PLAYER + MOD reject 403. POST log `AdminAuditLog`.
-
-**KHÔNG có** Phase 14.1.D: auto-ban, auto-rollback reward, auto-delete match, block player on WARN, cron auto-scan (env reserved `ARENA_ANTI_WINTRADE_CRON_*`).
 
 ## Admin LiveOps Event Scheduler — `AdminLiveOpsEventsController` (Phase 15.1–15.2)
 
@@ -1247,23 +1197,7 @@ runtime `assertFeatureEnabled(key)` trả `503 FEATURE_DISABLED`.
 - `POST /admin/feature-flags/clear-cache` — flush L1+L2 ngay. Trả `{
   cleared: true }`. Audit `ADMIN_FEATURE_FLAG_CLEAR_CACHE`.
 
-### Runtime gates đã wire
-
-| Flag | Module | Behavior khi off |
-|---|---|---|
-| `ARENA_ENABLED` | `arena` | `POST /arena/matches` 503; FE banner + disable challenge |
-| `TRIBULATION_MINI_BATTLE_ENABLED` | `character/tribulation` | Mini-battle start 503 |
-| `EQUIPMENT_REFORGE_ENABLED` | `character/equipment` | `POST /character/equipment/reforge` 503 |
-| `EQUIPMENT_ENCHANT_ENABLED` | `character/equipment` | `POST /character/equipment/enchant` 503 |
-| `EQUIPMENT_MERGE_ENABLED` | `character/equipment-economy` | `POST /character/equipment/merge` 503 (Phase 23.4) |
-| `EQUIPMENT_DISMANTLE_ENABLED` | `character/equipment-economy` | `POST /character/equipment/dismantle` 503 (Phase 23.4) |
-| `LIVEOPS_EVENTS_ENABLED` | `liveops-event-scheduler` | Runtime modifier (boost/discount) không apply |
-| `LIVEOPS_FESTIVAL_GIFT_ENABLED` | `liveops-event-scheduler` | `POST /liveops/events/:key/claim` 503 |
-| `LIVEOPS_ANNOUNCEMENTS_ENABLED` | `liveops-announcement` | Public list trả empty + WS broadcast disabled |
-| `TERRITORY_WAR_ENABLED` | `territory` | Weekly war engagement 503 |
-| `MARKET_ENABLED` | `market` | Create listing + buy 503; list read-only vẫn OK |
-| `SHOP_DISCOUNT_EVENTS_ENABLED` | `shop` | Shop discount LiveOps modifier không apply |
-| `SECT_SHOP_DISCOUNT_EVENTS_ENABLED` | `sect-shop` | Sect Shop discount LiveOps modifier không apply |
+Các gate runtime và cấu hình khẩn cấp nằm trong [Feature Flags](./FEATURE_FLAGS_REMOTE_CONFIG.md).
 
 ### Error codes — Phase 15.4
 
@@ -1322,36 +1256,11 @@ Khi không có window ACTIVE → middleware không block. Khi có ACTIVE:
 9. Mặc định block (fail-closed) khi role không xác định và không match
    bypass nào.
 
-### Phase 15.8 — WebSocket broadcast `MAINTENANCE_STATUS`
+### WebSocket bảo trì
 
-Phase 15.8 thêm realtime broadcast khi `MaintenanceWindowService.recomputeStatus` thấy `effectiveStatus` THẬT SỰ đổi (`SCHEDULED → ACTIVE`, `ACTIVE → ENDED`, hoặc any → `DISABLED`).
+Kênh `maintenance:status` phát `MAINTENANCE_STATUS` khi trạng thái hiệu lực đổi. Payload công khai có `status`, `severity`, `target`, `titleVi`, `titleEn`, `messageVi`, `messageEn`, `startsAt`, `endsAt` và `serverTime`. Poll và phản hồi 503 vẫn dùng được nếu WS lỗi.
 
-- Channel: `maintenance:status`
-- Event type: `MAINTENANCE_STATUS`
-- Payload (public-safe, không leak admin metadata):
-
-```ts
-{
-  type: 'MAINTENANCE_STATUS',
-  channel: 'maintenance:status',
-  payload: {
-    status: 'ACTIVE' | 'ENDED' | 'DISABLED' | 'SCHEDULED' | 'NONE',
-    severity: 'INFO' | 'WARNING' | 'CRITICAL' | null,
-    target: 'ALL_PLAYERS' | 'NON_ADMIN_USERS' | 'API_WRITE_ONLY' | 'FULL_LOCKDOWN' | null,
-    titleVi: string | null,
-    titleEn: string | null,
-    messageVi: string | null,
-    messageEn: string | null,
-    startsAt: string | null,    // ISO
-    endsAt: string | null,      // ISO
-    serverTime: string,         // ISO
-  }
-}
-```
-
-KHÔNG bao gồm: `id`, `createdByAdminId`, `disabledAt`, `allowAdminBypass`, `allowHealthcheck`, `allowMetrics`, audit trail metadata. Broadcast no-op khi recompute KHÔNG đổi status. Broadcast fail (Redis down, WS handler throw) KHÔNG rollback DB transition — fallback poll 30s + axios 503 interceptor vẫn hoạt động.
-
-Phase 15.8 cũng grow `PATCH /admin/maintenance-windows/:id`: thêm body field `confirm?: boolean` — yêu cầu `true` khi update tạo combo nguy hiểm (admin tự khóa: `allowAdminBypass=false` + target `FULL_LOCKDOWN`/`ALL_PLAYERS`). Không có `confirm` → 400 `MAINTENANCE_UPDATE_DANGEROUS_REQUIRES_CONFIRM`. Mỗi update tạo `ConfigVersion` row (artifactKey `maintenance-window:<id>`).
+`PATCH /admin/maintenance-windows/:id` nhận `confirm?: boolean`. Cần `true` nếu thay đổi có thể chặn cả admin. Update ghi `ConfigVersion`.
 
 ### Error codes — Phase 15.5
 
@@ -1432,27 +1341,7 @@ Các route gắn `@SkipRateLimit()` không bao giờ bị 429 dù spam — dành
 - `GET /healthz`, `GET /readyz`, `GET /version`, `GET /admin/metrics` (Phase 17.5).
 - `GET /liveops/events/public` (public read polled high-frequency).
 
-### Sensitive endpoint wire (Phase 18.1)
-
-Các route đã wire `@RateLimitPolicy(...)`:
-
-| Endpoint | Policy key | Scope | Window / max |
-|---|---|---|---|
-| `POST /_auth/login` | `AUTH_LOGIN` | `IP_USER` | 10 / 15p, block 15p khi vượt threshold + login-failed 10/15p → block 30p |
-| `POST /_auth/register` | `AUTH_REGISTER` | `IP` | 5 / 15p, block 30p |
-| `POST /_auth/refresh` | `AUTH_REFRESH` | `IP_USER` | 30 / 60s, block 5p |
-| `POST /shop/buy` | `SHOP_BUY` | `USER` | 30 / 60s, block 10p |
-| `POST /sect/shop/buy` | `SECT_SHOP_BUY` | `USER` | 20 / 60s, block 10p |
-| `POST /market/listings` | `MARKET_CREATE_LISTING` | `CHARACTER` | 10 / 60s, block 10p |
-| `POST /market/listings/:id/buy` | `MARKET_BUY` | `CHARACTER` | 30 / 60s, block 10p |
-| `POST /daily-login/claim` | `DAILY_LOGIN_CLAIM` | `USER` | 5 / 60s, block 10p |
-| `POST /dungeon-run/:id/claim` | `DUNGEON_CLAIM` | `CHARACTER` | 20 / 60s, block 10p |
-| `POST /liveops/events/:key/claim-gift` | `LIVEOPS_GIFT_CLAIM` | `USER` | 15 / 60s, block 10p |
-| `POST /topup/orders` | `TOPUP_CREATE_ORDER` | `USER` | 10 / 60min, block 60min |
-| `POST /admin/...` (mutation) | `ADMIN_MUTATION` | `USER` | 60 / 60s, block 5p |
-| `GET /admin/...` (report view) | `ADMIN_REPORT_VIEW` | `USER` | 120 / 60s, **no block** |
-
-Source-of-truth: <ref_file file="packages/shared/src/security-rate-limit.ts" />.
+Các policy cụ thể và ngưỡng được khai báo trong [security-rate-limit.ts](../packages/shared/src/security-rate-limit.ts).
 
 ## Error codes (chuẩn hoá)
 
@@ -1472,11 +1361,7 @@ Source-of-truth: <ref_file file="packages/shared/src/security-rate-limit.ts" />.
 - **Daily login**: `NO_CHARACTER`.
 - **Shop**: `ITEM_NOT_FOUND`, `NOT_ENOUGH_FUNDS`, `INVALID_INPUT`.
 - **Logs (M6)**: `NO_CHARACTER`, `INVALID_CURSOR`, `INVALID_INPUT`.
-- **Story Dialogue (Phase 12 Story PR-7)**: `NPC_NOT_FOUND`, `STORY_DIALOGUE_NOT_AVAILABLE`, `NODE_NOT_FOUND`, `CHOICE_NOT_FOUND`, `CHOICE_LOCKED`, `CHOICE_ALREADY_APPLIED`, `QUEST_STEP_LOCKED`, `INVALID_INPUT`, `NO_CHARACTER`.
-- **Feature Flag (Phase 15.4)**: `FEATURE_DISABLED` (503 runtime gate, payload include `flag` key), `FEATURE_FLAG_KEY_INVALID` (admin update key không trong catalog).
-- **Maintenance Window (Phase 15.5)**: `MAINTENANCE_ACTIVE` (503 middleware gate, payload include `severity/target/titleVi/En/messageVi/En/endsAt/serverTime`), `MAINTENANCE_KEY_DUPLICATE` (409), `MAINTENANCE_NOT_FOUND` (404), `MAINTENANCE_INVALID_STATUS_TRANSITION` (400), `MAINTENANCE_KEY_INVALID` / `MAINTENANCE_WINDOW_INVALID` / `MAINTENANCE_WINDOW_TOO_SHORT` / `MAINTENANCE_WINDOW_TOO_LONG` / `MAINTENANCE_TITLE_REQUIRED` / `MAINTENANCE_TITLE_TOO_LONG` / `MAINTENANCE_TITLE_UNSAFE` / `MAINTENANCE_MESSAGE_REQUIRED` / `MAINTENANCE_MESSAGE_TOO_LONG` / `MAINTENANCE_MESSAGE_UNSAFE` / `MAINTENANCE_LOCALE_PARITY` / `MAINTENANCE_SEVERITY_INVALID` / `MAINTENANCE_TARGET_INVALID` (400).
-- **Config Version (Phase 15.6)**: `CONFIG_VERSION_NOT_FOUND` (404), `CONFIG_VERSION_INVALID_ENTITY_TYPE` (400). `CONFIG_ROLLBACK_TARGET_IS_LATEST` / `CONFIG_ROLLBACK_TARGET_INVALID` (400). `CONFIG_ROLLBACK_BLOCKED` / `CONFIG_ROLLBACK_CONFIRM_REQUIRED` / `CONFIG_ROLLBACK_CONFIRM_MISMATCH` / `CONFIG_ROLLBACK_APPLY_FAILED` (409).
-- **Admin Backup (Phase 17.2)**: `ADMIN_ONLY` (403), `BACKUP_RUN_FAILED` (500, payload include `errorMessage` truncated 2048ch), `BACKUP_VERIFY_FAILED` (500, payload include `errorMessage`).
+Tra lỗi liên quan đến hội thoại, feature flags, bảo trì và rollback ở mục controller tương ứng.
 
 ## Admin Backup — `AdminBackupController` (prefix `/admin/backup`, Phase 17.2)
 
@@ -1493,50 +1378,7 @@ Tất cả endpoint:
 | POST | `/admin/backup/run` | Manual trigger backup. Spawn `scripts/backup-db.sh` qua `child_process.spawn` args-array. Trả `BackupRunSummary`. |
 | POST | `/admin/backup/verify` | Manual trigger verify-restore. Spawn `scripts/verify-restore.sh`. Body optional `{ backupRunId? }` để link verify với BackupRun cụ thể. Trả `BackupVerifyRunSummary`. |
 
-**Response shape** `GET /admin/backup/status`:
-```jsonc
-{
-  "ok": true,
-  "data": {
-    "backup": {
-      "enabled": true,
-      "status": "OK",                // OK | STALE | DEGRADED | DISABLED
-      "staleReason": null,            // string | null khi STALE/DEGRADED
-      "lastRunAt": "2026-05-04T03:00:00Z",
-      "lastSuccessAt": "2026-05-04T03:00:00Z",
-      "lastErrorAt": null,
-      "cronExpression": "0 3 * * 0",
-      "timezone": "Asia/Ho_Chi_Minh",
-      "maxSilenceMs": 691200000        // 8 ngày
-    },
-    "verify": { /* same shape */ },
-    "latestBackup": {
-      "id": "br-...",
-      "status": "SUCCESS",
-      "startedAt": "...",
-      "finishedAt": "...",
-      "fileName": "xuantoi-20260504-030000.sql.gz",
-      "fileSizeBytes": 12345678,
-      "checksumSha256": null,           // reserved cho phase sau
-      "storage": "LOCAL",                // LOCAL | S3 | MINIO | GCS (S3/MINIO/GCS reserved Phase 17.3)
-      "errorMessage": null,
-      "triggeredBy": "CRON"              // CRON | ADMIN | MANUAL | CI
-    },
-    "latestVerify": {
-      "id": "vr-...",
-      "backupRunId": "br-...",          // optional FK link
-      "status": "SUCCESS",
-      "startedAt": "...",
-      "finishedAt": "...",
-      "checkedTables": 12,
-      "latestMigration": "20260628000000_phase_17_2_backup_run",
-      "errorMessage": null,
-      "triggeredBy": "CRON"
-    },
-    "generatedAt": "2026-05-04T05:00:00Z"
-  }
-}
-```
+`GET /admin/backup/status` trả `{ backup, verify, latestBackup, latestVerify, generatedAt }`. `backup` và `verify` có trạng thái, lịch và lần chạy gần nhất. Hai bản ghi gần nhất chứa nguồn trigger, thời điểm, trạng thái và thông tin file hoặc kiểm tra. [Các trạng thái và cách vận hành](./BACKUP_RESTORE.md).
 
 **Health mapping** (BE → FE badge):
 
@@ -1547,14 +1389,7 @@ Tất cả endpoint:
 | `DEGRADED` | enabled + last error fresher hơn last success | `FAILED` (rose) |
 | `DISABLED` | `BACKUP_CRON_ENABLED=false` hoặc `BACKUP_VERIFY_CRON_ENABLED=false` | `DISABLED` (grey) |
 
-**Env toggle** (xem chi tiết ở `docs/DEPLOY.md` §9.2 + `docs/BACKUP_RESTORE.md` §Phase 17.2):
-- `BACKUP_CRON_ENABLED` (default `false`)
-- `BACKUP_VERIFY_CRON_ENABLED` (default `false`)
-- `BACKUP_CRON_SCHEDULE` (default `0 3 * * 0`)
-- `BACKUP_VERIFY_CRON_SCHEDULE` (default `0 4 * * 0`)
-- `BACKUP_CRON_TIMEZONE` (default `Asia/Ho_Chi_Minh`)
-- `BACKUP_DIR` (default `./backups`)
-- `BACKUP_RETENTION_DAYS` (default `0`)
+Cấu hình lịch, múi giờ, thư mục và retention nằm trong [Backup & Restore](./BACKUP_RESTORE.md).
 
 ## World Content V2 — `WorldContentController` (prefix `/world`, Phase 26.5)
 
@@ -1582,6 +1417,28 @@ Trial tower:
 
 Error codes (all under `WorldContentError`): `MAP_NOT_FOUND`, `MAP_LOCKED`, `MAP_DISABLED`, `SESSION_NOT_FOUND`, `SESSION_NOT_ACTIVE`, `SESSION_ALREADY_ACTIVE`, `OWNER_MISMATCH`, `DAILY_LIMIT_REACHED`, `WEEKLY_LIMIT_REACHED`, `TOWER_NOT_FOUND`, `TOWER_LOCKED`, `INVALID_FLOOR`. UI fallback: `worldContent.errors.UNKNOWN`.
 
+### Thu thập tài nguyên Sơn Cốc
+
+- `GET /api/world/gather` trả `{ ok: true, data: { collected: string[] } }` theo nhân vật và ngày reset phần thưởng.
+- `POST /api/world/gather/:node` nhận mã `wild-herb` hoặc `iron-vein`, trả `{ ok: true, data: { itemKey, qty } }`. Mỗi điểm cấp một vật phẩm mỗi ngày. Máy chủ lấy nhân vật từ phiên đăng nhập. Trình duyệt xử lý khoảng cách tương tác trên bản đồ.
+- Mã lỗi gồm `UNAUTHENTICATED` (401), `NO_CHARACTER` và `GATHER_NODE_NOT_FOUND` (404), `GATHER_ALREADY_COLLECTED` (409).
+
+## Kỳ Ngộ hằng ngày — `DailyEncounterController`
+
+Các route dưới `/encounters/v1` yêu cầu cookie `xt_access`. Máy chủ dùng một bản ghi mỗi nhân vật mỗi ngày theo múi giờ reset của game. `DAILY_ENCOUNTER_ENABLED` kiểm soát chấp nhận kỳ ngộ và nhận thưởng.
+
+| Method | Route | Hành vi |
+| --- | --- | --- |
+| GET | `/today` | Tạo hoặc đọc kỳ ngộ hôm nay. |
+| GET | `/history?limit=30` | Đọc lịch sử. `limit` từ 1 đến 90. |
+| POST | `/today/accept` | Chuyển từ `AVAILABLE` sang `ACCEPTED`. |
+| POST | `/today/choose` | Gửi `{ choiceKey }` cho lựa chọn của kỳ ngộ. |
+| POST | `/today/complete` | Đánh dấu hoàn thành. |
+| POST | `/today/skip` | Bỏ qua kỳ ngộ còn mở. |
+| POST | `/today/claim` | Chuyển `COMPLETED` sang `CLAIMED` trong giao dịch cấp thưởng. Các yêu cầu lặp đọc kết quả đã cấp. |
+
+Giới hạn Linh Thạch và EXP lấy từ `DAILY_ENCOUNTER_REWARD_CAPS`. Xem [service](../apps/api/src/modules/daily-encounter/daily-encounter.service.ts) cho điều kiện cập nhật từng trạng thái.
+
 ## Onboarding Quest V1 — `OnboardingQuestController` (prefix `/onboarding-quest/v1`, Phase 34.0)
 
 7-Day Onboarding Questline. Lazy-create progress rows on first `GET /progress`. JWT-gated cookie (`xt_access`). Response envelope `{ ok, data?, error? }`.
@@ -1601,6 +1458,12 @@ Reward guardrails (catalog enforces):
 - **NO** endgame item / inventory grant (no item rewards in Phase 34.0 catalog).
 - Total cap: **≤ 4500 linh thạch + ≤ 2000 exp** for all 26 tasks.
 - Day 7 final task `d7_complete_onboarding` returns `titleKey: 'novice_cultivator'` (cosmetic only, FE renders via i18n).
+
+## Story quest progress
+
+- `POST /quests/progress` and `POST /story/v2/quests/progress` take `questKey`, `stepId` and an optional `choiceKey`. The active step determines which actions are available. For an authored choice the server validates the answer and returns the saved selection in `selectedChoiceKey`.
+- A collection step checks the required quantity in the character's inventory. Proof tied to a story dungeon comes from its clear record. Combat objectives advance from server encounter events.
+- Story V2 returns the playable objective and its `dungeonKey` when available. The reward preview and claim use the same item resolution. A daily or weekly quest can issue another receipt after its reset window and a new completion.
 
 ## Environment
 

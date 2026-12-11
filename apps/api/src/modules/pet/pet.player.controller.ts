@@ -51,6 +51,7 @@ import { z } from 'zod';
 import { isPetCombatContext, type PetCombatContext } from '@xuantoi/shared';
 
 import { AuthService } from '../auth/auth.service';
+import { CurrencyError } from '../character/currency.service';
 import { PrismaService } from '../../common/prisma.service';
 import { PetCatalogService } from './pet-catalog.service';
 import { PetCollectionService, PetCollectionError } from './pet-collection.service';
@@ -60,6 +61,7 @@ import { PetBoxService, PetBoxError } from './pet-box.service';
 import { PetUpgradeService, PetUpgradeError } from './pet-upgrade.service';
 import { PetSourceService } from './pet-source.service';
 import { FeatureFlagService } from '../feature-flag/feature-flag.service';
+import { InventoryError } from '../inventory/inventory.service';
 
 const ACCESS_COOKIE = 'xt_access';
 
@@ -266,6 +268,12 @@ export class PetPlayerController {
         }),
       };
     } catch (e) {
+      if (e instanceof InventoryError && e.code === 'INSUFFICIENT_QTY') {
+        fail(e.code, HttpStatus.CONFLICT);
+      }
+      if (e instanceof CurrencyError && e.code === 'INSUFFICIENT_FUNDS') {
+        fail(e.code, HttpStatus.CONFLICT);
+      }
       handlePetError(e);
     }
   }

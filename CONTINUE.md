@@ -1,5 +1,29 @@
 # CONTINUE — Phase 15.8 LiveOps Maintenance Polish Bundle
 
+## Workspace cục bộ · 2026-11-29
+
+- Từ Trạm Viễn Chinh sang **Ải Song Trấn**. Gặp Quản sự Sơn Cốc, mở phòng và báo sẵn sàng. Sau khi khai ải, chia hai người giữ Trấn Tây và Trấn Đông để mở Kho Sơn Cốc. Kho giữ cả thưởng chờ từ phòng trước. [Chơi trên cơ sở thử cục bộ](http://127.0.0.1:5176/explore/ai-song-tran?focus=field-desk)
+- Từ Trạm Viễn Chinh đi lên **Sân Hợp Lực**. Trưởng nhóm mở đội hình, ít nhất hai người vào sân rồi khai trận với Yêu Vương Thổ Huyết. Người tới lượt có thể đánh hoặc thủ thế khi thấy dấu đỏ. Lượt và thưởng được lưu trên máy chủ. [Chơi trên cơ sở thử cục bộ](http://127.0.0.1:5175/explore/san-hop-luc?focus=arena-boss)
+- Từ Sảnh Tông Môn đi qua cổng phía đông nam vào **Trạm Viễn Chinh**. Gặp Quản đội để lập tổ đội, mời hoặc nhận lời mời và đi tới phụ bản tổ đội hoặc Boss hợp lực. Bảng Boss Thế Giới ở phía đông cho xem sinh lực và mở đúng lượt đang diễn ra. [Chơi Trạm Viễn Chinh](http://127.0.0.1:5174/explore/tram-vien-chinh)
+
+- Từ phía bắc Sân Hoa Thiên đi tới **Sảnh Tông Môn**. Xem điểm và thứ hạng tại Bảng Chiến Báo, sang Trực Nhật nhận quà ngày hoặc theo lối tới nhiệm vụ truyện, phụ bản và boss. Trang chủ và Nhiệm Vụ ngày đều dẫn vào bảng. [Chơi Sảnh Tông Môn](http://127.0.0.1:5173/explore/sanh-tong-mon)
+- Từ Phường Thị đi theo lối phía tây vào **Động Phủ**. Đến Linh Điền để trồng Mầm Linh Thảo và thu hoạch, hoặc đến Dược Viên để sản xuất nguyên liệu. Gặp Quản sự để quản lý và nâng cấp. Khi đủ nguyên liệu, mở công thức Huyết Chỉ Đan ngay từ Linh Điền. [Chơi Động Phủ](http://127.0.0.1:5173/explore/dong-phu)
+- Mở **Bản đồ liên vùng** từ bất kỳ khu 2D nào, chọn điểm đến rồi nhấn **Chỉ đường**. Nhân vật đi đến từng cổng, người chơi nhấn E hoặc Tương tác để chuyển khu. Điểm đến được giữ qua các cổng và khi tải lại. [Sân Hoa Thiên](http://127.0.0.1:5173/explore)
+- Từ Phường Thị đi đến Mộc Huyền Lâm hoặc Kim Sơn Thiên Lò. Ở Mộc, dùng đòn thường hoặc đan để giữ đủ MP khi rễ cây siết. Ở Kim Sơn, chọn kỹ năng hiện cạnh cảnh báo để ngắt ám kích rồi phản công. Người chơi có thể tải lại trận đang đánh, lĩnh thưởng tại sân và về Phường Thị bằng lối nam. [Mộc Huyền Lâm](http://127.0.0.1:5173/explore/moc-huyen-lam) · [Kim Sơn Thiên Lò](http://127.0.0.1:5173/explore/kim-son-thien-lo)
+- Phường Thị nối với cổng nam Sân Hoa Thiên. Gặp Vạn Kim Nương từ Luyện Khí hoặc chọn một trong ba quầy để mua nguyên liệu, đan dược và trang bị. Có thể mở món vừa mua trong túi, xem công thức dùng Huyết Tinh và quay lại đúng quầy. [Chơi Phường Thị](http://127.0.0.1:5173/explore/phuong-thi)
+- Sân Hoa Thiên có hai cổng đến Hậu Sơn và Hắc Lâm. Hậu Sơn hiện chi phí hai lối trước khi khảo sát và cho lĩnh thưởng tại Hạt Giống. Hắc Lâm có chỗ xem hai bộ chuẩn bị và một vòng báo Tịch Ảnh Trảm trực tiếp trên sân. [Hậu Sơn](http://127.0.0.1:5173/explore/hau-son) · [Hắc Lâm](http://127.0.0.1:5173/explore/hac-lam)
+- Hang Sơn Cốc mở từ cổng phía bắc của đường Sơn Cốc. Đi tới Sơn Thử và bắt đầu để đánh ba quái theo lượt tại bãi đá. Có thể tạm rời, quay lại trận đang dở và xem lại chiến lợi phẩm lượt cuối. Nhật ký nhiệm vụ dẫn thẳng tới hang và có nút nhận Sơ Kiếm khi hoàn thành. [Chơi Hang Sơn Cốc](http://127.0.0.1:5173/explore/hang-son-coc)
+- Bản đồ hiện có tám NPC ở Sân Hoa Thiên và người gác cốc ở đường Sơn Cốc. Gặp NPC để mở lời thoại hoặc dịch vụ. Hỏi Lăng Vân Sinh hay Mộc Thanh Y về nhiệm vụ ngay trong sân. Cổng phía tây nối khu Sơn Cốc 2D, cổng gỗ đưa người chơi trở về. Vị trí được lưu riêng cho từng khu. [Bản chạy cục bộ](http://127.0.0.1:5173/explore)
+- Rà logic vật phẩm, trang bị, nhiệm vụ, phụ bản và tiền theo từng nhóm. Bộ lưu dùng đúng cảnh giới và ô, đồ khóa được bảo vệ trong các luồng nâng cấp và chợ, mỗi khoản hoàn giá và mã mua được ghi riêng. Đấu giá hết hạn có job BullMQ. Xem [bảng kiểm tra gameplay](docs/FEATURE_AUDIT_AND_ROADMAP.md) và [handoff](docs/AI_HANDOFF_REPORT.md) để tra kết quả, migration và giới hạn kiểm tra.
+- Đợt 1–3 đã tích hợp tuyến mở đầu đến Quyển I, chuẩn bị trước trận, nguồn và cách dùng vật phẩm, lựa chọn cốt truyện, hoạt động tông môn và hiệu năng giao diện. Xem [tracker](docs/FEATURE_PROGRESS_TRACKER.md) và [handoff](docs/AI_HANDOFF_REPORT.md) để tra kiểm thử và phần còn mở.
+- Vào **Trang chủ → Đi dạo Hoa Thiên** để chơi bản đồ 2D. Dùng WASD, phím mũi tên, chạm vào đường đi hoặc nút hướng trên điện thoại. Đến gần rồi nhấn E hoặc nút tương tác để gặp Lăng Vân Sinh, vào Sơn Cốc, đến lối Hậu Sơn hoặc mở Tu Luyện. Trình duyệt lưu vị trí theo nhân vật. Máy chủ kiểm tra điều kiện vào bí cảnh và tiến độ khi tương tác. [Bản chạy cục bộ](http://127.0.0.1:5173)
+- Các bản sửa beta xử lý cache PWA còn dữ liệu sau đăng xuất, phản hồi đấu giá chứa số lớn, thông báo nhận thưởng nhiệm vụ giữa hai tab và cấu hình báo cáo CSP. Mục đấu giá cũ vẫn cho nhận phần thưởng đã có khi tắt tạo hoặc duyệt phiên.
+- Đo tải phối hợp giữ đủ 1.000 socket nhưng đạt khoảng 423 hoặc 415 yêu cầu/giây tùy cấu hình VU. Tick tu luyện tới sau cửa sổ tải. Mốc 500 yêu cầu/giây, CDN/CSP trên beta và playtest thực vẫn còn mở. [Checklist beta](docs/BETA_CHECKLIST.md#qa--launch)
+- Bản dựng Vue dùng thư mục đầu ra tạm do Windows từ chối truy cập một tệp sinh sẵn trong `apps/web/dist`. Workspace chứa `package.json` và `pnpm-workspace.yaml` nằm trong thư mục `xuantoi-main` lồng nhau.
+- Hồi quy đạt 37/37 nhóm trên NestJS, PostgreSQL và Redis cục bộ. 27 ca golden Chromium và 3 ca Sân Hoa Thiên/PWA đạt. 63 ca Vitest web dùng fixture và 321 ca API đạt, trong đó 199 ca service dùng PostgreSQL với fixture. Smoke tuyến mở đầu và Tông Môn Chiến đều đạt.
+
+## Lịch sử Phase 15.8
+
 Branch: `devin/20260516-182312-phase-15-8-liveops-maintenance-polish`
 Base: `main` của `hoathienmenh-01/xuantoi`.
 

@@ -17,7 +17,12 @@ import { Prisma } from '@prisma/client';
 import {
   LOADOUT_PRESET_PER_CHARACTER_MAX,
   LoadoutPresetValidationError,
+  canEquipArtifact,
+  canEquipItemAtRealm,
+  getArtifactDef,
+  itemByKeyWithProgression,
   parseLoadoutPresetPayload,
+  realmByKey,
   validatePresetMode,
   validatePresetName,
   type LoadoutApplyResult,
@@ -28,6 +33,7 @@ import {
 import type { EquipSlot } from '@xuantoi/shared';
 import type { ArtifactEquipSlot } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 
 export type LoadoutPresetErrorCode =
   | 'LOADOUT_PRESET_NOT_FOUND'
@@ -274,90 +280,66 @@ export class LoadoutPresetService {
    * `$transaction`. Item missing → warnings + KHÔNG apply.
    */
   async apply(characterId: string, id: string): Promise<LoadoutApplyResult> {
-    const preset = await this.prisma.characterLoadoutPreset.findUnique({
-      where: { id },
-    });
-    if (!preset || preset.characterId !== characterId) {
-      throw new LoadoutPresetError('LOADOUT_PRESET_NOT_FOUND');
-    }
-
-    const equipmentSlots = preset.equipmentSlotJson as Partial<
-      Record<EquipSlot, string>
-    >;
-    const skillSlots = preset.skillSlotJson as readonly string[] | null;
-    const artifactSlots = preset.artifactSlotJson as Partial<
-      Record<ArtifactEquipSlot, string>
-    > | null;
-
-    const warnings: LoadoutApplyWarning[] = [];
-
-    // 1. Validate equipment ownership.
-    const equipmentEntries = Object.entries(equipmentSlots).filter(
-      ([, v]) => typeof v === 'string' && v.length > 0,
-    ) as [EquipSlot, string][];
-    const equipmentIds = equipmentEntries.map(([, id]) => id);
-    const ownedEquipment = equipmentIds.length
-      ? await this.prisma.inventoryItem.findMany({
-          where: { id: { in: equipmentIds }, characterId },
-          select: { id: true },
-        })
-      : [];
-    const ownedEquipmentIds = new Set(ownedEquipment.map((r) => r.id));
-    for (const [slot, invId] of equipmentEntries) {
-      if (!ownedEquipmentIds.has(invId)) {
-        warnings.push({ code: 'EQUIPMENT_MISSING', ref: invId, slot });
+    return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
+      const preset = await tx.characterLoadoutPreset.findUnique({ where: { id } });
+      if (!preset || preset.characterId !== characterId) {
+        throw new LoadoutPresetError('LOADOUT_PRESET_NOT_FOUND');
       }
-    }
-
-    // 2. Validate skill learned.
-    const skillsToEquip = skillSlots ?? null;
-    let ownedSkillKeys: Set<string> = new Set();
-    if (skillsToEquip && skillsToEquip.length > 0) {
-      const rows = await this.prisma.characterSkill.findMany({
-        where: { characterId, skillKey: { in: skillsToEquip.slice() } },
-        select: { skillKey: true },
+      const character = await tx.character.findUniqueOrThrow({
+        where: { id: characterId },
+        select: { realmKey: true },
       });
-      ownedSkillKeys = new Set(rows.map((r) => r.skillKey));
-      for (const k of skillsToEquip) {
-        if (!ownedSkillKeys.has(k)) {
-          warnings.push({ code: 'SKILL_NOT_LEARNED', ref: k });
+      const realm = realmByKey(character.realmKey);
+      const view = toView(preset);
+      const equipmentEntries = Object.entries(view.equipmentSlots).filter(
+        ([, value]) => typeof value === 'string' && value.length > 0,
+      ) as [EquipSlot, string][];
+      const artifactEntries = Object.entries(view.artifactSlots ?? {}).filter(
+        ([, value]) => typeof value === 'string' && value.length > 0,
+      ) as [ArtifactEquipSlot, string][];
+      const skillsToEquip = view.skillSlots;
+      const warnings: LoadoutApplyWarning[] = [];
+
+      const ownedEquipment = new Map((await tx.inventoryItem.findMany({
+        where: { id: { in: equipmentEntries.map(([, itemId]) => itemId) }, characterId, qty: { gt: 0 } },
+        select: { id: true, itemKey: true },
+      })).map((row) => [row.id, row.itemKey]));
+      for (const [slot, ref] of equipmentEntries) {
+        const itemKey = ownedEquipment.get(ref);
+        const def = itemKey ? itemByKeyWithProgression(itemKey) : undefined;
+        if (!def) warnings.push({ code: 'EQUIPMENT_MISSING', ref, slot });
+        else if (def.slot !== slot) warnings.push({ code: 'EQUIPMENT_SLOT_MISMATCH', ref, slot });
+        else if (!canEquipItemAtRealm(def, (realm?.order ?? -1) + 1)) {
+          warnings.push({ code: 'EQUIPMENT_REALM_LOCKED', ref, slot });
         }
       }
-    }
 
-    // 3. Validate artifact ownership.
-    const artifactEntries = artifactSlots
-      ? (Object.entries(artifactSlots).filter(
-          ([, v]) => typeof v === 'string' && v.length > 0,
-        ) as [ArtifactEquipSlot, string][])
-      : [];
-    const artifactIds = artifactEntries.map(([, id]) => id);
-    const ownedArtifacts = artifactIds.length
-      ? await this.prisma.characterArtifactV2.findMany({
-          where: { id: { in: artifactIds }, characterId },
-          select: { id: true },
-        })
-      : [];
-    const ownedArtifactIds = new Set(ownedArtifacts.map((r) => r.id));
-    for (const [slot, artId] of artifactEntries) {
-      if (!ownedArtifactIds.has(artId)) {
-        warnings.push({ code: 'ARTIFACT_MISSING', ref: artId, slot });
+      const ownedSkills = new Set((await tx.characterSkill.findMany({
+        where: { characterId, skillKey: { in: skillsToEquip ?? [] } },
+        select: { skillKey: true },
+      })).map((row) => row.skillKey));
+      for (const ref of skillsToEquip ?? []) {
+        if (!ownedSkills.has(ref)) warnings.push({ code: 'SKILL_NOT_LEARNED', ref });
       }
-    }
 
-    // Nếu có warning → KHÔNG apply (transaction-safe).
-    if (warnings.length > 0) {
-      return {
-        preset: toView(preset),
-        warnings,
-        appliedEquipmentCount: 0,
-        appliedSkillCount: 0,
-        appliedArtifactCount: 0,
-      };
-    }
+      const ownedArtifacts = new Map((await tx.characterArtifactV2.findMany({
+        where: { id: { in: artifactEntries.map(([, artifactId]) => artifactId) }, characterId },
+        select: { id: true, artifactKey: true },
+      })).map((row) => [row.id, row.artifactKey]));
+      for (const [slot, ref] of artifactEntries) {
+        const artifactKey = ownedArtifacts.get(ref);
+        const def = artifactKey ? getArtifactDef(artifactKey) : undefined;
+        if (!def) warnings.push({ code: 'ARTIFACT_MISSING', ref, slot });
+        else if (!canEquipArtifact(def, slot, { playerRealmOrder: realm?.order ?? 0 }).ok) {
+          warnings.push({ code: 'ARTIFACT_INCOMPATIBLE', ref, slot });
+        }
+      }
 
-    // 4. Apply atomic.
-    await this.prisma.$transaction(async (tx) => {
+      if (warnings.length > 0) {
+        return { preset: view, warnings, appliedEquipmentCount: 0, appliedSkillCount: 0, appliedArtifactCount: 0 };
+      }
+
       // Equipment: clear hết equippedSlot character → set theo preset.
       await tx.inventoryItem.updateMany({
         where: { characterId, equippedSlot: { not: null } },
@@ -385,7 +367,7 @@ export class LoadoutPresetService {
       }
 
       // Artifact V2: tương tự.
-      if (artifactSlots !== null) {
+      if (view.artifactSlots !== null) {
         await tx.characterArtifactV2.updateMany({
           where: { characterId, equippedSlot: { not: null } },
           data: { equippedSlot: null },
@@ -397,15 +379,14 @@ export class LoadoutPresetService {
           });
         }
       }
+      return {
+        preset: view,
+        warnings: [],
+        appliedEquipmentCount: equipmentEntries.length,
+        appliedSkillCount: skillsToEquip?.length ?? 0,
+        appliedArtifactCount: artifactEntries.length,
+      };
     });
-
-    return {
-      preset: toView(preset),
-      warnings: [],
-      appliedEquipmentCount: equipmentEntries.length,
-      appliedSkillCount: skillsToEquip?.length ?? 0,
-      appliedArtifactCount: artifactEntries.length,
-    };
   }
 
   // -----------------------------------------------------------------------

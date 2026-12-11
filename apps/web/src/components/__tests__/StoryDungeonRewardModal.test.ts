@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createI18n } from 'vue-i18n';
+import { KIM_SON_TRIAL_KEY, MOC_HUYEN_LAM_TRIAL_KEY } from '@xuantoi/shared';
 import StoryDungeonRewardModal from '@/components/StoryDungeonRewardModal.vue';
 import type { StoryDungeonClaimResult } from '@/api/storyDungeon';
 
@@ -25,6 +26,8 @@ const messages = {
         tienNgoc: '+{n} Tiên ngọc',
         exp: '+{n} EXP',
         item: '{name} ×{qty}',
+        openItem: 'Mở {name} trong túi đồ',
+        rerollRoot: 'Mở Linh Căn để dùng Linh Căn Đan',
       },
     },
   },
@@ -45,7 +48,10 @@ function mountModal(result: StoryDungeonClaimResult | null) {
   return mount(StoryDungeonRewardModal, {
     attachTo: document.body,
     props: { result },
-    global: { plugins: [makeI18n()] },
+    global: {
+      plugins: [makeI18n()],
+      stubs: { RouterLink: { props: ['to'], template: '<a :data-route="JSON.stringify(to)"><slot /></a>' } },
+    },
   });
 }
 
@@ -87,6 +93,26 @@ describe('StoryDungeonRewardModal — open/close', () => {
 });
 
 describe('StoryDungeonRewardModal — render reward chips', () => {
+  it.each([
+    [MOC_HUYEN_LAM_TRIAL_KEY, 'cuu_huyen_dan', { path: '/inventory', query: { item: 'cuu_huyen_dan' } }],
+    [KIM_SON_TRIAL_KEY, 'linh_can_dan', '/spiritual-root'],
+  ])('opens the supported destination for a granted item from %s', async (templateKey, itemKey, destination) => {
+    const modal = mountModal(buildResult({ templateKey, items: [{ itemKey, qty: 1 }] }));
+    await flushPromises();
+    const useLink = document.querySelector('[data-testid="story-dungeon-reward-use"]');
+    expect(useLink?.getAttribute('data-route')).toBe(JSON.stringify(destination));
+    modal.unmount();
+  });
+
+  it('omits the link when the supported item was not granted', async () => {
+    const modal = mountModal(buildResult({
+      templateKey: KIM_SON_TRIAL_KEY, items: [{ itemKey: 'phu_van_ngoc', qty: 3 }],
+    }));
+    await flushPromises();
+    expect(document.querySelector('[data-testid="story-dungeon-reward-use"]')).toBeNull();
+    modal.unmount();
+  });
+
   it('linhThach > 0 → render +N Linh thạch chip', async () => {
     const w = mountModal(buildResult({ linhThach: 250 }));
     await flushPromises();

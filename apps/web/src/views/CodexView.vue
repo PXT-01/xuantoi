@@ -44,7 +44,7 @@ async function refresh() {
     entries.value = list.items;
     total.value = list.total;
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   } finally {
     loading.value = false;
   }
@@ -54,7 +54,7 @@ async function openDetail(entryKey: string) {
   try {
     selectedDetail.value = await getCodexDetail(entryKey);
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 

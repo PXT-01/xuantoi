@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { phase33QuestByKey } from '@xuantoi/shared';
+import { phase33QuestByKey, phase33RuntimeRewards, phase33RuntimeStep } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
 import {
   Phase33StoryError,
@@ -36,7 +36,17 @@ const Q_CH09_MAIN_01 = 'q_ch09_main_01';
 const Q_CH09_MAIN_02 = 'q_ch09_main_02';
 
 async function realmDoKiepChar() {
-  return makeUserChar(prisma, { realmKey: 'do_kiep', realmStage: 9 });
+  const context = await makeUserChar(prisma, { realmKey: 'do_kiep', realmStage: 9 });
+  await prisma.questProgress.create({
+    data: {
+      characterId: context.characterId,
+      questKey: 'phase21_ch08_main_15',
+      status: 'CLAIMED',
+      stepProgress: {},
+      claimedAt: new Date(),
+    },
+  });
+  return context;
 }
 
 describe('Phase33StoryService.listChaptersForUser', () => {
@@ -93,13 +103,29 @@ describe('Phase33StoryService.listQuestsForChapter', () => {
     ).rejects.toThrow(new Phase33StoryError('STORY_V2_CHAPTER_UNKNOWN'));
   });
 
-  it('chap 9 main_01 (no prereq) xuất hiện AVAILABLE khi character do_kiep', async () => {
+  it('opens chapter nine after the Mortal Realm epilogue', async () => {
     const { userId } = await realmDoKiepChar();
     const quests = await story.listQuestsForChapter(userId, CHAP_9);
     const q1 = quests.find((q) => q.questKey === Q_CH09_MAIN_01);
     expect(q1).toBeDefined();
     expect(q1!.status).toBe('AVAILABLE');
     expect(q1!.completable).toBe(false);
+  });
+
+  it('hides unearned chapter nine entries and accepts returning players with existing story progress', async () => {
+    const { userId, characterId } = await makeUserChar(prisma, { realmKey: 'do_kiep' });
+    await prisma.characterStoryV2QuestProgress.create({
+      data: { characterId, chapKey: CHAP_9, questKey: Q_CH09_MAIN_01, status: 'AVAILABLE' },
+    });
+    await expect(story.listQuestsForChapter(userId, CHAP_9)).resolves.toEqual([]);
+    await expect(story.acceptQuest(userId, Q_CH09_MAIN_01))
+      .rejects.toThrow('STORY_V2_QUEST_LOCKED_PREREQUISITE');
+    await prisma.characterStoryV2QuestProgress.updateMany({
+      where: { characterId, questKey: Q_CH09_MAIN_01 },
+      data: { status: 'ACCEPTED', acceptedAt: new Date() },
+    });
+    const quests = await story.listQuestsForChapter(userId, CHAP_9);
+    expect(quests.find((quest) => quest.questKey === Q_CH09_MAIN_01)?.status).toBe('ACCEPTED');
   });
 
   it('chap 9 main_02 (prereq=main_01) ẨN khi main_01 chưa CLAIMED', async () => {
@@ -141,6 +167,56 @@ describe('Phase33StoryService.listQuestsForChapter', () => {
 });
 
 describe('Phase33StoryService.acceptQuest', () => {
+  it('plays the canonical chapter in order and unlocks the next chapter and its own coda', async () => {
+    const { userId, characterId } = await realmDoKiepChar();
+    await story.listChaptersForUser(userId);
+    await prisma.character.update({
+      where: { id: characterId },
+      data: { realmKey: 'nhan_tien' },
+    });
+    await expect(story.acceptQuest(userId, 'q_ch10_main_01')).rejects.toThrow('STORY_V2_QUEST_LOCKED_PREREQUISITE');
+
+    for (const sequence of ['01', '02', '03', '04', '05']) {
+      const key = `q_ch09_main_${sequence}`;
+      const quest = await story.acceptQuest(userId, key);
+      for (const step of quest.steps) {
+        if (step.kind === 'kill' || step.kind === 'dungeon_clear' || step.kind === 'boss_defeat') {
+          await story.track(characterId, step.kind, step.targetType, step.targetId, step.count);
+          continue;
+        }
+        if (step.kind === 'collect') {
+          await expect(story.progressQuest(userId, { questKey: key, stepId: step.id, amount: 100 }))
+            .rejects.toThrow('STORY_V2_QUEST_ITEMS_REQUIRED');
+          await prisma.inventoryItem.create({
+            data: { characterId, itemKey: step.targetId, qty: step.count },
+          });
+        }
+        const selected = step.choiceOptions?.[1];
+        if (selected) {
+          await expect(story.progressQuest(userId, { questKey: key, stepId: step.id, choiceKey: 'invalid' }))
+            .rejects.toThrow('STORY_V2_QUEST_CHOICE_REQUIRED');
+        }
+        const advanced = await story.progressQuest(userId, { questKey: key, stepId: step.id, choiceKey: selected?.key });
+        if (selected) {
+          expect(advanced.steps.find((row) => row.id === step.id)?.selectedChoiceKey).toBe(selected.key);
+        }
+      }
+      const claimed = await story.claimReward(userId, key);
+      expect(claimed.granted.items).toEqual(quest.rewards.items ?? []);
+    }
+
+    const quests = await story.listQuestsForChapter(userId, CHAP_9);
+    const approaches = quests.find((quest) => quest.questKey === 'q_ch09_main_03')?.steps.find((step) => step.kind === 'choice');
+    expect(approaches?.selectedChoiceKey).toBe(approaches?.choiceOptions?.[1]?.key);
+    expect(quests.find((quest) => quest.questKey === 'q_ch09_main_04')?.priorDecision?.key)
+      .toBe(approaches?.selectedChoiceKey);
+    expect(quests.find((quest) => quest.questKey === 'q_ch09_side_12')?.status).toBe('AVAILABLE');
+    expect((await story.listChaptersForUser(userId)).find((chapter) => chapter.chapKey === CHAP_9)).toMatchObject({
+      status: 'COMPLETED', mainQuestsTotal: 5, mainQuestsCompletedCount: 5,
+    });
+    await expect(story.acceptQuest(userId, 'q_ch10_main_01')).resolves.toMatchObject({ status: 'ACCEPTED' });
+  });
+
   it('throws STORY_V2_QUEST_UNKNOWN cho quest key sai', async () => {
     const { userId } = await realmDoKiepChar();
     await expect(story.acceptQuest(userId, 'q_invalid_xx')).rejects.toThrow(
@@ -330,9 +406,9 @@ describe('Phase33StoryService.claimReward', () => {
     });
     expect(ledger.length).toBe(1);
 
-    const audit = await prisma.characterStoryV2RewardClaim.findUnique({
+    const audit = await prisma.characterStoryV2RewardClaim.findFirst({
       where: {
-        characterId_questKey: { characterId, questKey: Q_CH09_MAIN_01 },
+        characterId, questKey: Q_CH09_MAIN_01,
       },
     });
     expect(audit).not.toBeNull();
@@ -400,6 +476,18 @@ describe('Phase33StoryService.claimReward', () => {
 });
 
 describe('Phase33StoryService.track (Phase 33.3 deep wire)', () => {
+  it('keeps both events when a story quest advances concurrently', async () => {
+    const { characterId } = await realmDoKiepChar();
+    const def = phase33QuestByKey(Q_CH09_MAIN_02)!;
+    const step = def.steps.find((candidate) => candidate.kind === 'kill' && candidate.count >= 2)!;
+    const progress = await prisma.characterStoryV2QuestProgress.create({
+      data: { characterId, questKey: def.questKey, chapKey: def.chapKey, status: 'ACCEPTED' },
+    });
+    await Promise.all([1, 2].map(() => story.track(characterId, 'kill', step.targetType, step.targetId)));
+    const saved = await prisma.characterStoryV2QuestProgress.findUniqueOrThrow({ where: { id: progress.id } });
+    expect(saved.stepProgress).toMatchObject({ [step.id]: 2 });
+  });
+
   // Use chap 9 main_02 (kill step_2 monster=tich_thien_giam_quan).
   async function acceptMain02(userId: string, characterId: string) {
     // Setup main_02 ACCEPTED with stepProgress kept by service (matches def steps).
@@ -423,7 +511,7 @@ describe('Phase33StoryService.track (Phase 33.3 deep wire)', () => {
     const { userId, characterId } = await realmDoKiepChar();
     await acceptMain02(userId, characterId);
     const def = phase33QuestByKey(Q_CH09_MAIN_02)!;
-    const killStep = def.steps.find((s) => s.kind === 'kill')!;
+    const killStep = phase33RuntimeStep(CHAP_9, def.steps.find((s) => s.kind === 'kill')!);
     await story.track(characterId, 'kill', 'monster', killStep.targetId, 1);
     const row = await prisma.characterStoryV2QuestProgress.findUnique({
       where: {
@@ -448,7 +536,7 @@ describe('Phase33StoryService.track (Phase 33.3 deep wire)', () => {
     const { userId, characterId } = await realmDoKiepChar();
     await acceptMain02(userId, characterId);
     const def = phase33QuestByKey(Q_CH09_MAIN_02)!;
-    const killStep = def.steps.find((s) => s.kind === 'kill')!;
+    const killStep = phase33RuntimeStep(CHAP_9, def.steps.find((s) => s.kind === 'kill')!);
     await story.track(
       characterId,
       'kill',
@@ -613,6 +701,15 @@ describe('Phase33StoryService.resetExpiredQuests', () => {
     expect(afterReset?.claimedAt).toBeNull();
     expect(afterReset?.windowStart).toBeNull();
     expect(afterReset?.windowEnd).toBeNull();
+
+    await prisma.characterStoryV2QuestProgress.update({
+      where: { characterId_questKey: { characterId, questKey: dailyKey } },
+      data: { stepProgress, status: 'COMPLETED', completedAt: new Date() },
+    });
+    const replay = await story.claimReward(userId, dailyKey);
+    expect(replay.granted.items).toEqual(phase33RuntimeRewards(def).items ?? []);
+    const claims = await prisma.characterStoryV2RewardClaim.findMany({ where: { characterId, questKey: dailyKey } });
+    expect(claims).toHaveLength(2);
   });
 
   it('KHÔNG reset quest có windowEnd trong tương lai', async () => {

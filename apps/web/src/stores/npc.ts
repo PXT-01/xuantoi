@@ -25,6 +25,7 @@ export const useNpcStore = defineStore('npc', () => {
   const activeDialogue = ref<api.NpcDialogueView | null>(null);
   const dialogueLoading = ref(false);
   const dialogueError = ref<string | null>(null);
+  let dialogueRequest = 0;
 
   const visibleCount = computed(() => npcs.value.length);
 
@@ -54,28 +55,33 @@ export const useNpcStore = defineStore('npc', () => {
    * fetch); refetch endpoint riêng nếu chưa có hoặc đã stale (param force=true).
    */
   async function openDialogue(npcKey: string, opts?: { force?: boolean }): Promise<void> {
+    const request = ++dialogueRequest;
     activeNpcKey.value = npcKey;
     dialogueError.value = null;
     const cached = findNpc(npcKey)?.dialogue ?? null;
     if (cached && !opts?.force) {
       activeDialogue.value = cached;
+      dialogueLoading.value = false;
       return;
     }
     dialogueLoading.value = true;
     try {
-      activeDialogue.value = await api.fetchNpcDialogue(npcKey);
+      const next = await api.fetchNpcDialogue(npcKey);
+      if (request === dialogueRequest) activeDialogue.value = next;
     } catch (e) {
+      if (request !== dialogueRequest) return;
       activeDialogue.value = null;
       dialogueError.value =
         (e as { code?: string }).code ??
         (e as { error?: { code?: string } }).error?.code ??
         'UNKNOWN_ERROR';
     } finally {
-      dialogueLoading.value = false;
+      if (request === dialogueRequest) dialogueLoading.value = false;
     }
   }
 
   function closeDialogue(): void {
+    dialogueRequest++;
     activeNpcKey.value = null;
     activeDialogue.value = null;
     dialogueError.value = null;

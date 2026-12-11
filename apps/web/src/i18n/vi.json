@@ -2,6 +2,7 @@
   "app": {
     "title": "XT · Tu Tiên Lộ",
     "brand": "XT",
+    "fullBrand": "Xuân Tôi",
     "tagline": "Tu Tiên Lộ · Linh khí hiện đại"
   },
   "common": {
@@ -127,7 +128,8 @@
     },
     "error": {
       "UNKNOWN": "Đã có lỗi xảy ra. Vui lòng thử lại."
-    }
+    },
+    "actions": "Thao tác"
   },
   "locale": {
     "label": "Ngôn ngữ",
@@ -267,6 +269,23 @@
     }
   },
   "home": {
+    "storyGuide": {
+      "label": "Tuyến truyện chính",
+      "breakthrough": "Linh Khí Nhập Thể",
+      "atPeak": "Tu vi đã đủ để đột phá lên Luyện Khí.",
+      "needExp": "Dùng Cổ Thiên Đan nhận ở Hậu Sơn để chuẩn bị đột phá.",
+      "openBreakthrough": "Đột phá",
+      "inventory": "Mở túi đồ",
+      "tienGioi": "Quyển II · Tiên Giới",
+      "tienGioiDetail": "Sau hồi kết Nhân Giới, mở quyển mới khi đủ cảnh giới Độ Kiếp.",
+      "openQuest": "Mở nhật ký",
+      "claim": "Nhận thưởng",
+      "resume": "Tiếp tục bí cảnh",
+      "retryDungeon": "Thử lại",
+      "dungeonRewardReady": "Phần thưởng bí cảnh đã sẵn sàng để nhận.",
+      "volumeOne": "Quyển I · Nhân Giới",
+      "enterDungeon": "Vào bí cảnh"
+    },
     "logout": "Xuất Quan",
     "wip": "Game shell sẽ được thi công ở Phase 2 — bao gồm Topbar, Sidebar, ChatDock và GameHome.",
     "expLabel": "Linh Khí (EXP)",
@@ -300,7 +319,8 @@
       "claim": "Nhận quà",
       "claiming": "Đang nhận…",
       "successToast": "Đã nhận +{amount} linh thạch (chuỗi {streak} ngày).",
-      "alreadyClaimedToast": "Đạo hữu đã nhận quà hôm nay rồi."
+      "alreadyClaimedToast": "Đạo hữu đã nhận quà hôm nay rồi.",
+      "claimError": "Chưa nhận được quà điểm danh. Vui lòng thử lại."
     },
     "lastTick": "Tick gần nhất: +{gain} EXP · {time}",
     "loadingChar": "Đang tải đạo cơ…",
@@ -322,8 +342,8 @@
         "MAIL_UNCLAIMED": "Có {count} thư mang quà chưa nhận.",
         "MAIL_UNREAD": "Có {count} thư mới chưa đọc.",
         "BOSS_ACTIVE": "Boss đang xuất thế: {name} Lv.{level}.",
-        "TOPUP_PENDING": "Đơn nạp {code} đang chờ duyệt — kiểm tra Cài Đặt.",
-        "CULTIVATE_IDLE": "Đạo hữu chưa nhập định — bấm ‘Nhập Định’ để hấp thụ linh khí."
+        "TOPUP_PENDING": "Đơn nạp {code} đang chờ duyệt. Xem trạng thái tại trang Nạp Tiên Ngọc.",
+        "CULTIVATE_IDLE": "Đạo hữu có thể bắt đầu nhập định ở trang Tu Luyện."
       }
     },
     "dailyLoop": {
@@ -424,20 +444,21 @@
     "desc": "Đạo hữu đã đi nhầm vào hư không."
   },
   "onboarding": {
+    "scene": "Cửu Thiên Mộng Cảnh",
     "alinhName": "A Linh",
     "alinhRole": "Linh Đồng Dẫn Lộ",
     "step1": {
-      "title": "Chào mừng đạo hữu vào XT",
+      "title": "Nhập môn Hoa Thiên",
       "lines": [
-        "Ta là A Linh, linh đồng dẫn lộ của Thiên Đạo Sứ Giả.",
-        "Đạo hữu vừa thoát phàm trần, sẽ cùng ta khởi đầu hành trình tu tiên.",
-        "Trước hết, hãy cho ta biết đạo hiệu của đạo hữu."
+        "Ta là A Linh. Ta dẫn tân đệ tử đến gặp chưởng môn Lăng Vân Sinh.",
+        "Trước khi đến Hoa Thiên, hãy ghi đạo hiệu và chọn tông môn khởi đầu của đạo hữu."
       ]
     },
     "step2": {
       "title": "Khai Lập Đạo Hiệu",
-      "label": "Đạo hiệu (3-16 ký tự, không khoảng trắng)",
-      "placeholder": "Ví dụ: Mặc Vân Tử",
+      "hint": "Dùng từ 3 đến 16 ký tự gồm chữ, số, dấu chấm hoặc gạch dưới.",
+      "label": "Đạo hiệu",
+      "placeholder": "Mặc_Vân_Tử",
       "errors": {
         "tooShort": "Đạo hiệu tối thiểu 3 ký tự.",
         "tooLong": "Đạo hiệu tối đa 16 ký tự.",
@@ -448,30 +469,313 @@
     "step3": {
       "title": "Chọn Khởi Tông",
       "lines": [
-        "Mỗi tông môn có công pháp khởi đầu khác biệt. Chọn nơi đạo hữu muốn an thân."
+        "Tông môn quyết định chỉ số ban đầu. Đạo hữu muốn ra tay nhanh, trụ lâu hay ưu tiên sức đánh?"
       ],
       "sects": {
         "thanh_van": {
           "name": "Thanh Vân Môn",
-          "desc": "Tinh thông kiếm pháp, thiên về công kích bộc phát."
+          "desc": "Tốc độ cao nhất, sức đánh khá. Hợp với lối đánh nhanh."
         },
         "huyen_thuy": {
           "name": "Huyền Thuỷ Cung",
-          "desc": "Đan đạo thâm sâu, thiên về phòng thủ và hồi phục."
+          "desc": "Sinh lực và linh lực cao nhất. Có nhiều dư địa để chịu đòn và dùng kỹ năng."
         },
         "tu_la": {
           "name": "Tu La Tông",
-          "desc": "Ma đạo cuồng bạo, lấy sát chứng đạo, hi sinh máu đổi sức mạnh."
+          "desc": "Sức đánh cao nhất, sinh lực và linh lực thấp nhất."
         }
       }
     },
     "step4": {
       "title": "Khởi đạo",
       "lines": [
-        "{name}, kể từ giờ phút này đạo hữu chính thức bước vào Luyện Khí Nhất Trọng.",
-        "Hãy nhấn ‘Nhập Định’ để bắt đầu hấp thụ linh khí, tu vi sẽ tự tăng theo thời gian."
+        "Đạo hữu {name}, đường tu của người bắt đầu ở cảnh giới Phàm Nhân.",
+        "Vào Trang Chủ, mở nhiệm vụ Hoa Thiên Tuyển Đồ rồi đến gặp Lăng Vân Sinh."
       ],
       "submit": "Khởi đạo"
+    }
+  },
+  "exploration": {
+    "shortcuts": "Lối tắt",
+    "questLog": "Nhiệm vụ",
+    "harvest": "Thu hoạch {destination}",
+    "mine": "Khai thác {destination}",
+    "gatherSuccess": "Đã nhận {qty} × {item}.",
+    "gatherUsed": "Điểm này đã thu thập hôm nay.",
+    "gatherFailed": "Chưa thể thu thập. Hãy thử lại.",
+    "minimap": "Bản đồ nhỏ · đổi tầm nhìn",
+    "draftArt": "Bản đồ tạm · đang dựng mỹ thuật",
+    "worldRenderError": "Không thể mở bản đồ. Hãy tải lại trang.",
+    "title": "Sân Hoa Thiên",
+    "entry": "Đi dạo Hoa Thiên",
+    "areas": {
+      "hoa-thien": "Sân Hoa Thiên",
+      "son-coc": "Đường vào Sơn Cốc",
+      "hang-son-coc": "Hang Sơn Cốc",
+      "hau-son": "Hậu Sơn Linh Tuyền Động",
+      "hac-lam": "Hắc Lâm Tâm Thử",
+      "moc-huyen-lam": "Mộc Huyền Lâm",
+      "kim-son-thien-lo": "Kim Sơn Thiên Lò",
+      "phuong-thi": "Phường Thị dưới núi",
+      "dong-phu": "Động Phủ",
+      "sanh-tong-mon": "Sảnh Tông Môn",
+      "tram-vien-chinh": "Trạm Viễn Chinh",
+      "san-hop-luc": "Sân Hợp Lực",
+      "ai-song-tran": "Ải Song Trấn"
+    },
+    "mapDirectory": "Trên bản đồ",
+    "atlas": {
+      "title": "Bản đồ liên vùng",
+      "destination": "Điểm đến",
+      "follow": "Chỉ đường",
+      "current": "Đang ở {area}",
+      "journey": "Đi tới {area}",
+      "cancel": "Hủy chỉ đường",
+      "statusUnavailable": "Chưa tải được điều kiện vào bí cảnh."
+    },
+    "returnToTrail": "Quay lại đường vào Sơn Cốc",
+    "returnToMarket": "Quay lại Phường Thị",
+    "npcQuests": "Hỏi về nhiệm vụ",
+    "walkingTo": "Đang đi tới {destination}…",
+    "controls": "WASD, phím mũi tên hoặc chạm bản đồ để đi. Đến gần rồi nhấn E hoặc Tương tác.",
+    "directions": "Điều khiển di chuyển",
+    "direction": {
+      "up": "Đi lên",
+      "left": "Sang trái",
+      "down": "Đi xuống",
+      "right": "Sang phải"
+    },
+    "landmarks": {
+      "wild-herb": "Linh Thảo",
+      "iron-vein": "Mạch Tinh Thiết",
+      "secret-passage": "Lối ngầm đến Hắc Lâm",
+      "scripture-library": "Tàng Kinh Các",
+      "lang": "Lăng Vân Sinh",
+      "moc": "Mộc Thanh Y",
+      "guide": "A Linh",
+      "merchant": "Thương nhân",
+      "smith": "Thợ rèn",
+      "alchemist": "Đan sư",
+      "scribe": "Chấp sự",
+      "valley": "Sơn Cốc",
+      "mountain": "Hậu Sơn",
+      "cultivation": "Hộ pháp",
+      "courtyard": "Sân Hoa Thiên",
+      "ranger": "Người gác cốc",
+      "cave": "Cửa hang Sơn Cốc",
+      "cave-exit": "Đường vào Sơn Cốc",
+      "son-thu": "Sơn Thử Lớn",
+      "cave-arena": "Bãi đá",
+      "blackwood": "Hắc Lâm",
+      "hau-stream": "Lối ven suối",
+      "hau-tracks": "Lối theo dấu chân",
+      "hau-seed": "Hạt Giống Vô Danh",
+      "hac-prepare": "Chỗ chuẩn bị",
+      "hac-trial": "Tịch Linh Ảnh",
+      "foothill-market": "Phường Thị",
+      "forest-road": "Đường đến Mộc Huyền Lâm",
+      "forge-road": "Đường đến Kim Sơn",
+      "estate-road": "Động Phủ",
+      "homestead-fields": "Linh Điền",
+      "homestead-garden": "Dược Viên",
+      "homestead-caretaker": "Quản sự Động Phủ",
+      "sect-hall-gate": "Sảnh Tông Môn",
+      "sect-board": "Bảng Chiến Báo",
+      "sect-daily": "Trực Nhật",
+      "sect-keeper": "Chấp sự Tông Môn",
+      "sect-expedition": "Hộ vệ Viễn Chinh",
+      "expedition-gate": "Trạm Viễn Chinh",
+      "expedition-party": "Quản đội",
+      "expedition-boss": "Bảng Boss Thế Giới",
+      "coop-arena-gate": "Sân Hợp Lực",
+      "arena-boss": "Yêu Vương Thổ Huyết",
+      "party-field-gate": "Ải Song Trấn",
+      "field-desk": "Quản sự Sơn Cốc",
+      "field-west": "Trấn Tây",
+      "field-east": "Trấn Đông",
+      "field-cache": "Kho Sơn Cốc",
+      "moc-trial": "Cổ Thụ Chi Linh",
+      "kim-trial": "Tịch Thiên Sát Thủ",
+      "van-kim-nuong": "Vạn Kim Nương",
+      "market-materials": "Lái buôn nguyên liệu",
+      "market-pills": "Chủ quầy đan",
+      "market-gear": "Thợ giáp"
+    },
+    "conversations": {
+      "sect-keeper": {
+        "line": "Ta trông coi danh sách môn đồ và việc tông môn.",
+        "action": "Mở Tông Môn"
+      },
+      "sect-expedition": {
+        "line": "Đạo hữu có thể xem các phụ bản từ đây.",
+        "action": "Mở danh sách phụ bản"
+      },
+      "homestead-caretaker": {
+        "line": "Linh Điền ở bên trái, Dược Viên ở bên phải. Ta trông coi việc nâng cấp Động Phủ.",
+        "action": "Quản lý Động Phủ"
+      },
+      "merchant": {
+        "line": "Sắp xuống cốc à? Xem qua quầy đan dược và vật tư, thiếu món nào thì chuẩn bị ở đây.",
+        "action": "Xem quầy vật tư"
+      },
+      "smith": {
+        "line": "Đặt kiếm và giáp lên bàn. Ta sẽ chỉ cho con xem món nào đang mặc và món nào có thể nâng cấp.",
+        "action": "Xem trang bị"
+      },
+      "alchemist": {
+        "line": "Có Linh Thảo thì mang lại đây. Mở công thức để xem còn thiếu gì trước khi nhóm lò.",
+        "action": "Xem công thức đan"
+      },
+      "scribe": {
+        "line": "Ta giữ sổ việc của đệ tử. Xem việc nào còn dở và phần thưởng nào đã đến lượt nhận.",
+        "action": "Mở bảng nhiệm vụ"
+      },
+      "cultivation": {
+        "line": "Bệ đá phía sau con đủ yên để nhập định. Thử xem tu vi đã tiến đến đâu.",
+        "action": "Mở Tu Luyện"
+      },
+      "ranger": {
+        "line": "Sơn Thử thường lẩn trong hang phía bắc. Xem lại thể lực trước khi vào. Muốn về Hoa Thiên thì theo lối dưới cổng gỗ.",
+        "action": "Xem phụ bản Sơn Cốc"
+      },
+      "market-materials": {
+        "line": "Quầy còn Huyết Tinh. Mang thêm Linh Thảo đến lò để luyện Huyết Chỉ Đan.",
+        "action": "Xem nguyên liệu"
+      },
+      "market-pills": {
+        "line": "Trước khi vào ải, xem trong túi còn đan hồi máu và linh lực không.",
+        "action": "Xem đan dược"
+      },
+      "market-gear": {
+        "line": "Ta có kiếm và giáp phàm phẩm. Mua xong, mở túi đồ để mang món vừa chọn.",
+        "action": "Xem trang bị bán"
+      }
+    },
+    "open": "Qua lối {destination}",
+    "challenge": "Tiếp cận {destination}",
+    "talk": "Gặp {destination}",
+    "approach": "Đi tới {destination}",
+    "workPlot": "Mở {destination}",
+    "interact": "Tương tác",
+    "mountainLocked": "Hậu Sơn mở theo tiến độ chính tuyến.",
+    "partyField": {
+      "startConfirm": "Sau khi khai ải, hai thành viên vào Trấn Tây và Trấn Đông để mở kho.",
+      "retreatConfirm": "Rút đội khỏi ải hiện tại và bỏ tiến độ hai trấn?",
+      "retreat": "Rút lui",
+      "retry": "Mở phòng mới",
+      "secure": "Giữ trấn",
+      "secured": "{name} đã giữ trấn.",
+      "otherMember": "Bạn đã giữ một trấn. Hãy để đồng đội giữ trấn còn lại.",
+      "needReady": "Về gặp Quản sự, vào đội hình và sẵn sàng trước khi khai ải.",
+      "waitLeader": "Chờ trưởng nhóm mở phòng.",
+      "coordinate": "Hai thành viên giữ hai trấn khác nhau để mở kho.",
+      "toDesk": "Đến Quản sự",
+      "toCache": "Đến Kho Sơn Cốc",
+      "cacheEmpty": "Bạn chưa có lượt thưởng tại đây.",
+      "resumeLegacy": "Mở phòng đang dở tại trang Phụ bản tổ đội",
+      "errors": {
+        "FIELD_NOT_ACTIVE": "Chưa thể giữ trấn. Hãy xem trạng thái ải ở Quản sự.",
+        "FIELD_STATION_TAKEN": "Đồng đội đã giữ trấn này.",
+        "FIELD_ALREADY_ASSIGNED": "Bạn đã giữ trấn bên kia."
+      }
+    },
+    "coopArena": {
+      "create": "Tập kết tổ đội",
+      "retryRun": "Tập kết lượt mới",
+      "needParty": "Gặp Quản đội",
+      "waitLeader": "Chờ trưởng nhóm mở lượt.",
+      "legacy": "Mở lượt đang dở ở trang Boss hợp lực",
+      "pending": "Xem thưởng còn lại ({count})",
+      "current": "Xem lượt hiện tại",
+      "members": "{count} người đã tập kết. Cần ít nhất {min} người.",
+      "join": "Vào đội hình",
+      "start": "Khai trận",
+      "leave": "Rời đội hình",
+      "retreat": "Rút lui",
+      "retreatConfirm": "Kết thúc lượt này cho cả đội?",
+      "yourTurn": "Đến lượt bạn.",
+      "waitTurn": "Đến lượt {name}.",
+      "warning": "Yêu Vương sắp giáng đòn nặng. Chọn Thủ thế để giảm sát thương.",
+      "bossHp": "Sinh lực boss {hp} / {max}",
+      "fighterHp": "{hp} / {max} HP",
+      "lastTurn": "Đội gây {damage} sát thương · Boss phản đòn {retaliation}",
+      "strike": "Đánh",
+      "guard": "Thủ thế",
+      "contribution": "{points} / {min} điểm thưởng · {seconds} / {survival} giây chiến đấu",
+      "rewardCurrency": "{amount} Linh Thạch",
+      "claim": "Nhận thưởng",
+      "claimed": "Đã nhận thưởng.",
+      "noReward": "Phần đóng góp của bạn chưa đủ điều kiện nhận thưởng.",
+      "errors": {
+        "UNKNOWN": "Chưa kết nối được với lượt. Hãy thử lại.",
+        "LOW_HP": "Có thành viên cần hồi sinh lực trước khi khai trận.",
+        "NOT_YOUR_TURN": "Chưa đến lượt của bạn.",
+        "NOT_ENOUGH_MEMBERS": "Cần ít nhất hai thành viên đã vào đội hình.",
+        "NOT_PARTY_LEADER": "Chỉ trưởng nhóm thực hiện được thao tác này.",
+        "RUN_ALREADY_EXISTS": "Tổ đội đã có lượt. Hãy mở lượt hiện tại.",
+        "RUN_NOT_FOUND": "Lượt này không còn trên sân.",
+        "REWARD_ALREADY_CLAIMED": "Phần thưởng này đã được nhận.",
+        "DAILY_CAP_REACHED": "Bạn đã đạt giới hạn thưởng hôm nay.",
+        "WEEKLY_CAP_REACHED": "Bạn đã đạt giới hạn thưởng tuần này."
+      }
+    },
+    "expedition": {
+      "dungeon": "Phụ bản tổ đội",
+      "coopBoss": "Boss hợp lực",
+      "hp": "Sinh lực {hp}",
+      "open": "Xem trận",
+      "openBoss": "Xem trận {name}",
+      "bossUnavailable": "Chưa tải được danh sách boss.",
+      "bossEnded": "Lượt boss đã chọn đã kết thúc. Có thể chọn lượt khác nếu đang mở."
+    },
+    "sectHall": {
+      "dailyUnavailable": "Chưa tải được trạng thái điểm danh."
+    },
+    "storyMap": {
+      "visit": "Đi trên bản đồ",
+      "journal": "Mở nhật ký",
+      "lockedHau": "Nhận lời dặn của Lăng Vân Sinh trong nhiệm vụ Hạt Giống Vô Danh để khảo sát Hậu Sơn.",
+      "lockedHac": "Đạt Luyện Khí và nhận chỉ dẫn Hắc Lâm Tâm Thử từ Lăng Vân Sinh để khai trận.",
+      "lockedMoc": "Đạt Trúc Cơ và theo chỉ dẫn của Mộc Thanh Y trong nhiệm vụ Ký Ức Cổ Thụ.",
+      "lockedKim": "Đạt Kim Đan và hoàn thành bước Thanh Lam Đan trong nhiệm vụ Thiên Lò Lệnh.",
+      "prepareMoc": "Mang đan hồi MP. Khi rễ cây sắp siết, đánh thường để giữ lượng MP được báo.",
+      "prepareKim": "Xem kỹ năng gây sát thương trực tiếp của môn phái và giữ MP để ngắt ám kích.",
+      "skills": "Xem kỹ năng",
+      "rootWarning": "Giữ MP",
+      "streamCost": "Lối ven suối · {cost} MP",
+      "tracksCost": "Lối theo dấu chân · {cost} thể lực",
+      "findSeed": "Khảo sát lối ven suối hoặc lối theo dấu chân để tìm Hạt Giống.",
+      "goSeed": "Đi đến Hạt Giống Vô Danh",
+      "seedFound": "Đã tìm thấy Hạt Giống Vô Danh. Lĩnh thưởng bí cảnh rồi quay về gặp Lăng Vân Sinh.",
+      "claimed": "Đã lĩnh thưởng bí cảnh."
+    },
+    "loading": "Đang tải nhân vật…",
+    "createCharacter": "Tạo nhân vật",
+    "reload": "Tải lại nhân vật",
+    "combat": {
+      "ready": "Thử thách Sơn Cốc",
+      "wave": "Đối thủ {current}/{total}",
+      "WON": "Đã vượt Sơn Cốc",
+      "LOST": "Thất bại ở Sơn Cốc",
+      "ABANDONED": "Đã rút khỏi trận",
+      "stamina": "Thể lực",
+      "syncing": "Đang cập nhật trận đấu…",
+      "loadError": "Chưa đọc được trạng thái trận đấu. Tải lại trước khi ra đòn.",
+      "refresh": "Tải lại trận",
+      "start": "Bắt đầu · {cost} thể lực",
+      "retry": "Đánh lại · {cost} thể lực",
+      "turnCost": "Mỗi lượt dùng {cost} thể lực.",
+      "moreSkills": "Kỹ năng khác",
+      "leave": "Tạm rời trận",
+      "retreat": "Bỏ trận",
+      "retreatNote": "Bỏ trận sẽ kết thúc lượt vào hang này.",
+      "confirmRetreat": "Xác nhận bỏ trận",
+      "otherFight": "Bạn đang có trận chiến ở nơi khác.",
+      "findFight": "Mở trận đang dở",
+      "report": "Mở nhật ký để nhận Sơ Kiếm nếu đã hoàn thành Hoa Thiên Tuyển Đồ.",
+      "recover": "Kiểm tra HP và hồi phục trước khi thử lại.",
+      "payout": "Đã nhận ở lượt cuối · {exp} EXP · {linhThach} linh thạch",
+      "log": "Nhật ký trận đấu"
     }
   },
   "shell": {
@@ -536,7 +840,8 @@
       "farm": "Linh Sơn Farm",
       "artifact": "Pháp Bảo",
       "events": "Sự Kiện",
-      "pets": "Linh Thú"
+      "pets": "Linh Thú",
+      "notifications": "Thông báo"
     },
     "group": {
       "core": "Chính",
@@ -733,7 +1038,6 @@
       "cta": "Đi tới",
       "breakthrough": "Đã đạt đỉnh — sẵn sàng đột phá cảnh giới mới.",
       "bodyBreakthrough": "Thân tu đã viên mãn — thử đột phá luyện thể.",
-      "startCultivating": "Bắt đầu tu luyện để tích luỹ tu vi.",
       "equipMethod": "Trang bị công pháp để tăng tốc tu luyện.",
       "awakenRoot": "Khai mở linh căn để hé lộ ngũ hành.",
       "keepCultivating": "Tiếp tục tu luyện đều đặn để tích luỹ tu vi."
@@ -896,7 +1200,8 @@
     },
     "locale": {
       "title": "Ngôn Ngữ",
-      "changed": "Đã đổi ngôn ngữ."
+      "changed": "Đã đổi ngôn ngữ.",
+      "loadFailed": "Không tải được ngôn ngữ. Hãy thử lại."
     },
     "logoutAll": {
       "title": "Đăng xuất khỏi tất cả thiết bị",
@@ -965,7 +1270,8 @@
       "ALREADY_CLAIMED": "Nhiệm vụ này đã được nhận.",
       "UNAUTHENTICATED": "Phiên đã hết hạn, vui lòng đăng nhập lại.",
       "UNKNOWN": "Lỗi bất định."
-    }
+    },
+    "dailyCapReached": "Hôm nay bạn đã đạt giới hạn thưởng Nhiệm Vụ."
   },
   "mail": {
     "title": "Thiên Đạo Thư Các",
@@ -1002,7 +1308,8 @@
       "socialDesc": "Bạn bè & Trò chuyện",
       "market": "Phường Thị",
       "marketDesc": "Mua bán vật phẩm"
-    }
+    },
+    "subtitle": "Đọc thư và nhận quà đính kèm."
   },
   "giftcode": {
     "title": "Đổi Mã Quà Tặng",
@@ -1094,7 +1401,8 @@
       "TALENT_NOT_LEARNED": "Chưa lĩnh ngộ thần thông này.",
       "TALENT_NOT_ACTIVE": "Thần thông này không phát động được trong trận.",
       "TALENT_ON_COOLDOWN": "Thần thông còn hồi.",
-      "UNKNOWN": "Có lỗi xảy ra, mời thử lại."
+      "UNKNOWN": "Có lỗi xảy ra, mời thử lại.",
+      "COMBAT_STATE_CHANGED": "Trận chiến vừa cập nhật. Hãy tải lại trạng thái rồi thử lại."
     },
     "talents": {
       "title": "Thần thông chủ động",
@@ -1181,7 +1489,8 @@
       "INVALID_INPUT": "Yêu cầu không hợp lệ.",
       "UNKNOWN_ERROR": "Có lỗi xảy ra, mời thử lại.",
       "UNKNOWN": "Có lỗi xảy ra, mời thử lại."
-    }
+    },
+    "dailyCapReached": "Hôm nay bạn đã đạt giới hạn thưởng Phó Bản."
   },
   "seasons": {
     "kicker": "Phase 39 · Mùa Giải Server",
@@ -1386,6 +1695,59 @@
       "CLAIMED": "Đã lĩnh",
       "FAILED": "Thất bại"
     },
+    "trial": {
+      "turns": "Số lượt",
+      "pills": "Đan đã dùng",
+      "telegraph": "Tịch Ảnh Trảm sẽ giáng trong lượt này. Phòng thủ để giảm sát thương và tăng sức mạnh đòn kế tiếp.",
+      "reserveMp": "Giữ lại {mp} MP",
+      "rootDrain": "Rễ cây sắp siết. Đánh thường hoặc dùng đan hồi MP để giữ linh lực.",
+      "rootDrainReserve": "Rễ cây sắp siết. Giữ ít nhất {mp} MP sau hành động để giảm sát thương. Hãy đánh thường hoặc hồi MP nếu cần.",
+      "assassinStrike": "Tịch Thiên Sát Thủ chuẩn bị ám kích. Dùng kỹ năng gây sát thương trực tiếp trong lượt này để ngắt đòn và cường hóa đòn kế tiếp.",
+      "interrupt": "Ngắt ám kích",
+      "noInterrupt": "Hiện chưa có kỹ năng ngắt đòn dùng được với lượng MP này.",
+      "skillCostsUnavailable": "Chưa tải được chi phí MP theo độ thuần thục.",
+      "counter": "Đòn đánh kế tiếp đã được cường hóa. Hãy phản công.",
+      "victory": "Đã hạ Tịch Linh Ảnh và ghi dấu vết vào Nhật ký. Nhận thưởng bí cảnh rồi trở về gặp Lăng Vân Sinh.",
+      "victoryRecorded": "Đã vượt tâm thử và ghi tiến độ vào Nhật ký. Nhận thưởng để đi tiếp.",
+      "defeat": "Bạn đã bại dưới tay Tịch Linh Ảnh. Kiểm tra trang bị và đan dược rồi thử lại.",
+      "defeatRetry": "Tâm thử thất bại. Kiểm tra kỹ năng, trang bị và đan dược rồi thử lại.",
+      "abandoned": "Bạn đã rời tâm thử. Hãy vào lại khi đã sẵn sàng.",
+      "guard": "Phòng thủ",
+      "loadingPills": "Đang kiểm tra đan trong túi đồ…",
+      "preparationHint": "Trang bị vũ khí để kết thúc nhanh hoặc mang giáp và đan hồi phục để trụ qua đòn nặng rồi phản công.",
+      "prepare": "Kiểm tra trang bị và đan"
+    },
+    "trialErrors": {
+      "COMBAT_STATE_CHANGED": "Trận đấu đã thay đổi. Kiểm tra lượt hiện tại trước khi ra đòn.",
+      "INVALID_COMBAT_ACTION": "Hành động này chưa dùng được trong lượt hiện tại.",
+      "PILL_NOT_AVAILABLE": "Không dùng được đan này. Hãy kiểm tra túi đồ.",
+      "PILL_NOT_NEEDED": "Chỉ số HP hoặc MP mà đan này hồi đã đầy.",
+      "MP_LOW": "Bạn cần thêm MP để dùng kỹ năng này.",
+      "STAMINA_LOW": "Bạn cần thêm thể lực để hành động.",
+      "CONTROLLED": "Hiệu ứng khống chế của đối thủ cản hành động này."
+    },
+    "search": {
+      "choose": "Tìm Hạt Giống Vô Danh trong Hậu Sơn. Chọn nguồn lực sẽ tiêu hao.",
+      "stream": "Lần theo dòng suối · {cost} MP",
+      "tracks": "Dò theo dấu chân · {cost} thể lực",
+      "resources": "Hiện có · {mp} MP và {stamina} thể lực"
+    },
+    "preparation": {
+      "compare": "So sánh cách chuẩn bị",
+      "loadFailed": "Không tính được chỉ số chuẩn bị cho tâm thử.",
+      "metric": "Chỉ số",
+      "burst": "Dồn sát thương",
+      "endurance": "Thủ rồi phản công",
+      "equipment": "Trang bị",
+      "missing": "Có tại cửa hàng",
+      "attackDefense": "Công / thủ",
+      "basic": "Sát thương đánh thường",
+      "skill": "Sát thương kỹ năng",
+      "incoming": "Sát thương đòn nặng phải chịu",
+      "guarded": "Khi phòng thủ",
+      "counter": "Sát thương phản công",
+      "pills": "Đan hồi phục"
+    },
     "dialogue": {
       "narratorFallback": "Người dẫn chuyện",
       "empty": "Chưa có nội dung lời thoại."
@@ -1396,7 +1758,9 @@
       "linhThach": "+{n} Linh thạch",
       "tienNgoc": "+{n} Tiên ngọc",
       "exp": "+{n} EXP",
-      "item": "{name} ×{qty}"
+      "item": "{name} ×{qty}",
+      "openItem": "Mở {name} trong túi đồ",
+      "rerollRoot": "Mở Linh Căn để dùng Linh Căn Đan"
     },
     "errors": {
       "UNAUTHENTICATED": "Phiên đã hết hạn, vui lòng đăng nhập lại.",
@@ -1405,6 +1769,8 @@
       "DUNGEON_LOCKED": "Bí cảnh đang khoá — chưa đạt điều kiện nhiệm vụ hoặc cảnh giới.",
       "DUNGEON_ALREADY_CLEARED": "Bí cảnh chỉ một lần này đã hoàn tất trước đó.",
       "ALREADY_IN_RUN": "Đạo hữu đang trong một bí cảnh khác — hoàn tất trước.",
+      "ALREADY_IN_FIGHT": "Hoàn tất trận đang đánh trước khi vào tâm thử.",
+      "SEARCH_RESOURCE_LOW": "Bạn không còn đủ MP hoặc thể lực cho lối này. Chọn lối kia hoặc hồi phục rồi thử lại.",
       "RUN_NOT_FOUND": "Không tìm thấy hành trình bí cảnh.",
       "RUN_NOT_OWNED": "Hành trình bí cảnh không thuộc về đạo hữu.",
       "RUN_NOT_ACTIVE": "Hành trình không còn hoạt động.",
@@ -1445,6 +1811,30 @@
     "learnToast": "Đã lĩnh hội thuật pháp {skill}.",
     "emptyAll": "Túi đồ trống — đi Luyện Khí Đường để nhặt chiến lợi phẩm.",
     "loadFailToast": "Không tải được túi đồ.",
+    "focusedPill": {
+      "owned": "Có {n} trong túi",
+      "empty": "Túi đồ hiện không có vật phẩm này.",
+      "cultivate": "Mở tu luyện"
+    },
+    "itemGuide": {
+      "source": "Nguồn kiếm",
+      "use": "Nơi dùng",
+      "equipped": "Đang trang bị",
+      "links": {
+        "shop": "Cửa hàng NPC",
+        "herbSprout": "Mầm Linh Thảo ở Động Phủ",
+        "brewBloodPill": "Luyện Huyết Chỉ Đan",
+        "blackwood": "Hắc Lâm Tâm Thử",
+        "backMountain": "Thưởng bí cảnh Hậu Sơn",
+        "seedQuest": "Nhận thưởng Hạt Giống Vô Danh",
+        "admissionQuest": "Nhận thưởng gia nhập Hoa Thiên Môn",
+        "healInBlackwood": "Hồi HP trong Hắc Lâm Tâm Thử",
+        "restoreMpInBlackwood": "Hồi MP trong Hắc Lâm Tâm Thử",
+        "buildQi": "Dùng để tăng tu vi",
+        "blackwoodWeapon": "Trang bị để gây sát thương ở Hắc Lâm Tâm Thử",
+        "blackwoodArmor": "Trang bị để trụ đòn nặng ở Hắc Lâm Tâm Thử"
+      }
+    },
     "equipToast": "Đã mang {name}.",
     "unequipToast": "Đã tháo {slot}.",
     "useToast": "Đã dùng {name}.",
@@ -1581,6 +1971,7 @@
       "error": {
         "EQUIPMENT_NOT_FOUND": "Không tìm thấy trang bị (hoặc không phải của bạn).",
         "INVALID_EQUIPMENT": "Item này không thể tẩy luyện / phụ ma.",
+        "INVENTORY_ITEM_LOCKED": "Mở khóa trang bị trước khi tẩy luyện hoặc phụ ma.",
         "INSUFFICIENT_FUNDS": "Không đủ linh thạch.",
         "INSUFFICIENT_MATERIAL": "Không đủ nguyên liệu.",
         "MAX_ENCHANT_REACHED": "Phụ ma đã đạt cấp tối đa.",
@@ -1858,6 +2249,7 @@
       "PRICE_TOO_LOW": "Giá đăng bán thấp hơn mức tối thiểu cho phép.",
       "PRICE_TOO_HIGH": "Giá đăng bán cao hơn mức tối đa cho phép.",
       "ITEM_EQUIPPED": "Hãy tháo trang bị trước khi đăng bán.",
+      "ITEM_NOT_TRADABLE": "Vật phẩm đang khóa, đã nâng cấp hoặc bị giới hạn giao dịch.",
       "INVENTORY_ITEM_NOT_FOUND": "Vật phẩm không còn nữa.",
       "LISTING_NOT_FOUND": "Tin đăng không tồn tại.",
       "NOT_OWNER": "Đây không phải tin đăng của bạn.",
@@ -1869,7 +2261,8 @@
       "marketV2Desc": "Nhà Đấu Giá",
       "inventory": "Túi Đồ",
       "inventoryDesc": "Quản lý vật phẩm"
-    }
+    },
+    "subtitle": "Đăng bán vật phẩm hoặc mua từ người chơi khác."
   },
   "shop": {
     "title": "NPC Tiệm",
@@ -1881,6 +2274,14 @@
     "nonStackable": "1 cái / lượt mua",
     "dailyLimit": "Hạn mức hôm nay: {n}",
     "buyOk": "Đã mua {qty} × {name} với {price} linh thạch.",
+    "marketStalls": {
+      "label": "Quầy hàng Phường Thị",
+      "materials": "Nguyên liệu",
+      "pills": "Đan dược",
+      "gear": "Trang bị",
+      "gearRealm": "Có thể mang từ cảnh giới {realm}",
+      "openItem": "Mở vật phẩm vừa mua"
+    },
     "currency": {
       "linhThach": "linh thạch",
       "tienNgoc": "tiên ngọc"
@@ -2897,6 +3298,10 @@
     }
   },
   "alchemy": {
+    "focus": {
+      "unavailable": "Chưa mở được {name}. Công thức yêu cầu lò cấp {level}.",
+      "enterBlackwood": "Mang đan vào Hắc Lâm Tâm Thử"
+    },
     "title": "Luyện Đan Đường",
     "subtitle": "Luyện đan từ linh thảo + đan phương — server roll RNG, không hoàn lại nguyên liệu khi thất bại.",
     "roleHint": "Luyện Đan là nơi chế tạo đan dược từ linh thảo — nâng cấp lò luyện và tay nghề để mở khoá đan phương cao cấp.",
@@ -4000,8 +4405,9 @@
     "currentRealm": "Cảnh giới hiện tại: {realm}",
     "action": {
       "title": "Khởi sự đột phá",
-      "peakHint": "Đã đạt Cửu Trọng và đủ kinh nghiệm — có thể đột phá.",
-      "notPeakHint": "Cần đạt Cửu Trọng và đủ kinh nghiệm cảnh giới hiện tại trước khi đột phá nâng cao.",
+      "peakHint": "Đã đạt đỉnh cảnh giới và đủ kinh nghiệm để đột phá.",
+      "notPeakHint": "Cần đạt đỉnh cảnh giới hiện tại và tích đủ kinh nghiệm để đột phá.",
+      "finalRealmHint": "Đạo hữu đã đạt cảnh giới cao nhất.",
       "chanceHint": "Tỷ lệ thành công sẽ tính tại lúc đột phá theo Linh Căn / Công Pháp / Item buff.",
       "submit": "Đột phá nâng cao (RNG)"
     },
@@ -4052,7 +4458,7 @@
     },
     "errors": {
       "NO_CHARACTER": "Chưa có nhân vật.",
-      "NOT_AT_PEAK": "Cần đạt Cửu Trọng và đủ kinh nghiệm trước khi đột phá.",
+      "NOT_AT_PEAK": "Cần đạt đỉnh cảnh giới hiện tại và tích đủ kinh nghiệm để đột phá.",
       "INVALID_RNG": "Lỗi hệ thống RNG, thử lại sau.",
       "UNAUTHENTICATED": "Phiên đăng nhập đã hết.",
       "IN_FLIGHT": "Đang xử lý…",
@@ -4234,6 +4640,19 @@
     }
   },
   "quest": {
+    "stepActions": {
+      "talk": "Tiếp tục đối thoại",
+      "explore": "Xem và ghi nhận hiện trường",
+      "choice": "Ghi lựa chọn",
+      "collect": "Đối chứng vật phẩm đang giữ",
+      "flag_set": "Ghi kết quả",
+      "travel": "Đến bí cảnh"
+    },
+    "progressErrors": {
+      "QUEST_STEP_OUT_OF_ORDER": "Hãy hoàn thành bước đang mở trước.",
+      "QUEST_CHOICE_REQUIRED": "Hãy chọn một câu trả lời trong nhật ký.",
+      "QUEST_ITEMS_REQUIRED": "Túi đồ chưa có đủ vật phẩm cho bước này."
+    },
     "title": "Nhiệm Vụ Cốt Truyện",
     "subtitle": "Theo dõi và hoàn thành các chuỗi nhiệm vụ chính tuyến của Hoa Thiên Lộ.",
     "roleHint": "Nhiệm Vụ Cốt Truyện là chuỗi nhiệm vụ một lần — hoàn thành để mở khoá cốt truyện, cảnh giới, và tính năng mới.",
@@ -4262,6 +4681,8 @@
     "claimedHint": "Đã lĩnh thưởng",
     "lockedHint": "Cần hoàn thành nhiệm vụ trước",
     "storyDungeonCta": "Vào bí cảnh cốt truyện",
+    "storyDungeonClaim": "Nhận thưởng bí cảnh",
+    "useFirstPill": "Dùng Cổ Thiên Đan",
     "steps": "Các bước",
     "rewards": "Phần thưởng",
     "filter": {
@@ -4285,7 +4706,8 @@
       "choice": "Chọn lựa"
     },
     "stepHint": {
-      "foundIn": "Tìm tại: {dungeons}"
+      "foundIn": "Tìm tại {dungeons}",
+      "talkToNpc": "Mở đối thoại cốt truyện"
     },
     "status": {
       "LOCKED": "Khoá",
@@ -4431,6 +4853,18 @@
     }
   },
   "sectWar": {
+    "activitySummary": {
+      "title": "Tông Môn Chiến tuần này",
+      "join": "Gia nhập tông môn để đóng góp",
+      "points": "{mine} điểm cá nhân · {sect} điểm tông môn",
+      "rank": "Hạng {rank}",
+      "daily_login": "Nhận quà ngày",
+      "dungeon_clear": "Thông và nhận thưởng Bí Cảnh Lưu Phát",
+      "boss_participation": "Đánh boss thế giới",
+      "quest_complete": "Nhận thưởng nhiệm vụ truyện",
+      "claimed": "đã nhận hôm nay",
+      "capped": "đã chạm giới hạn tuần"
+    },
     "title": "Tông Môn Chiến",
     "subtitle": "Tuần lễ tranh đoạt — góp điểm cho Tông để giành thưởng tuần.",
     "loading": "Đang tải dữ liệu Tông Môn Chiến…",
@@ -4933,9 +5367,9 @@
     }
   },
   "adminLiveOpsSchedule": {
-    "title": "Schedule Preview (read-only)",
+    "title": "Lịch LiveOps",
     "tz": "TZ {tz}",
-    "now": "Now {now}",
+    "now": "Hiện tại: {now}",
     "loading": "Đang tải lịch LiveOps…",
     "refreshBtn": "Làm mới",
     "retryBtn": "Thử lại",
@@ -6552,7 +6986,20 @@
       "DAILY_CAP_REACHED": "Đã đạt cap nhận thưởng phụ bản trong ngày — qua mốc UTC+7 00:00 mới reset.",
       "WEEKLY_CAP_REACHED": "Đã đạt cap nhận thưởng phụ bản trong tuần — chờ thứ Hai tuần sau.",
       "UNKNOWN": "Có lỗi xảy ra — thử lại."
-    }
+    },
+    "noCharacter": "Tạo nhân vật để tham gia Phó Bản Tổ Đội.",
+    "createCharacter": "Tạo Nhân Vật",
+    "info": {
+      "title": "Cách tham gia",
+      "step1": "Trưởng nhóm chọn Phó Bản và tạo phòng.",
+      "step2": "Các thành viên vào phòng và bấm Sẵn Sàng.",
+      "step3": "Trưởng nhóm bắt đầu khi nhóm đã sẵn sàng.",
+      "step4": "Sau khi xử lý lượt đi, kết quả sẽ hiện trong phòng.",
+      "step5": "Mỗi thành viên tự nhận phần thưởng của mình."
+    },
+    "backToParty": "Về Tổ Đội",
+    "goToSolo": "Bí Cảnh Solo",
+    "goToCombat": "Chiến Trường"
   },
   "notification": {
     "title": "Thông báo",
@@ -6721,7 +7168,20 @@
       "DAILY_CAP_REACHED": "Đã đạt cap nhận thưởng boss trong ngày — qua mốc UTC+7 00:00 mới reset.",
       "WEEKLY_CAP_REACHED": "Đã đạt cap nhận thưởng boss trong tuần — chờ thứ Hai tuần sau.",
       "UNKNOWN": "Có lỗi xảy ra — thử lại."
-    }
+    },
+    "noCharacter": "Tạo nhân vật để tham gia đánh Boss Tổ Đội.",
+    "createCharacter": "Tạo Nhân Vật",
+    "info": {
+      "title": "Cách tham gia",
+      "step1": "Trưởng nhóm chọn Boss và tạo trận.",
+      "step2": "Các thành viên tham gia và tấn công để ghi nhận đóng góp.",
+      "step3": "Trưởng nhóm kết thúc trận khi Boss bị hạ.",
+      "step4": "Phần thưởng phụ thuộc vào mức đóng góp trong trận.",
+      "step5": "Mỗi thành viên đủ điều kiện có thể nhận thưởng một lần."
+    },
+    "backToParty": "Về Tổ Đội",
+    "goToBoss": "Boss Thế Giới",
+    "goToCombat": "Chiến Trường"
   },
   "coopRewardCap": {
     "title": "Phần thưởng tuần Tổ Đội",
@@ -6795,7 +7255,7 @@
   },
   "dacQuyen": {
     "title": "Nạp / Tiện Ích / Đặc Quyền",
-    "subtitle": "Quản lý thẻ tháng, vé quét, mua thêm lượt, Tiên Lộ Lệnh, Quỹ trưởng thành, Shop giới hạn và quyền lợi đang có. KHÔNG bán đồ top / bỏ cap / vượt cảnh giới.",
+    "subtitle": "Xem quyền lợi, thẻ tháng và các gói tiện ích của nhân vật.",
     "loading": "Đang tải dữ liệu…",
     "error": "Lỗi: {msg}",
     "tabs": {
@@ -6991,7 +7451,8 @@
       "shopDesc": "Mua vật phẩm",
       "topup": "Nạp Ngọc",
       "topupDesc": "Nạp Tiên Ngọc"
-    }
+    },
+    "subtitle": "Xem giá, phần thưởng và số lượt mua còn lại của từng gói."
   },
   "bodyCultivation": {
     "title": "Luyện Thể",
@@ -7744,9 +8205,11 @@
     "endsAt": "Kết thúc",
     "status": "Trạng thái",
     "noAuctions": "Chưa có đấu giá nào.",
+    "auctionLoadError": "Danh sách đấu giá hiện chưa khả dụng. Kiểm tra vật phẩm và tiền tệ chờ nhận ở Hộp nhận.",
     "claim": "Nhận",
     "claimSuccess": "Đã nhận vào kho.",
     "noClaimEntries": "Hộp nhận trống.",
+    "claimLoadError": "Chưa tải được Hộp nhận. Hãy thử tải lại.",
     "roleHint": "Chợ đấu giá — mua bán vật phẩm với người chơi khác qua đấu giá hoặc giá cố định.",
     "timeLeft": "còn {time}",
     "timeExpired": "đã kết thúc",
@@ -7770,7 +8233,13 @@
     "crossNav.market": "Chợ cố định",
     "crossNav.marketDesc": "Mua bán giá cố định",
     "crossNav.inventory": "Túi đồ",
-    "crossNav.inventoryDesc": "Xem vật phẩm của bạn"
+    "crossNav.inventoryDesc": "Xem vật phẩm của bạn",
+    "crossNav": {
+      "market": "Chợ",
+      "marketDesc": "Mua bán giá cố định",
+      "inventory": "Kho Đồ",
+      "inventoryDesc": "Xem vật phẩm của bạn"
+    }
   },
   "codex": {
     "title": "Tu Tiên Bách Khoa",
@@ -7794,7 +8263,8 @@
       "skillBookDesc": "Pháp Quyển",
       "inventory": "Túi Đồ",
       "inventoryDesc": "Quản lý vật phẩm"
-    }
+    },
+    "subtitle": "Tra cứu vật phẩm, quái vật và khu vực."
   },
   "adminMarket": {
     "title": "Quản lý Chợ V2",
@@ -8329,6 +8799,10 @@
     }
   },
   "storyV2": {
+    "readDialogue": "Đọc hội thoại",
+    "recordReward": "Thêm ghi chép vào hồ sơ chương",
+    "reflection": "Dư âm của chương",
+    "progressGate": "Hãy kết thúc tuyến chính của chương trước và kiểm tra cảnh giới yêu cầu.",
     "title": "Tu Tiên Lộ — Quyển II–IV",
     "subtitle": "Hành trình Tiên Giới → Thánh Đạo → Bản Nguyên (Chương 9 đến 27).",
     "roleHint": "Cốt Truyện là hành trình theo chương — Accept từng nhiệm vụ, hoàn thành bước, rồi Claim thưởng để tiến chương.",
@@ -8384,6 +8858,7 @@
       "STORY_V2_QUEST_LOCKED_REALM": "Cảnh giới chưa đủ để mở nhiệm vụ này.",
       "STORY_V2_QUEST_LOCKED_PREREQUISITE": "Còn nhiệm vụ tiên quyết chưa hoàn thành.",
       "STORY_V2_QUEST_LOCKED_FLAGS": "Còn cờ truyện chưa kích hoạt.",
+      "STORY_V2_QUEST_LOCKED_FLAG": "Hãy hoàn thành tình tiết được yêu cầu trước.",
       "STORY_V2_QUEST_LOCKED_AFFINITY": "Hảo cảm với NPC liên quan chưa đủ.",
       "STORY_V2_QUEST_NOT_AVAILABLE": "Nhiệm vụ không ở trạng thái có thể nhận.",
       "STORY_V2_QUEST_NOT_ACCEPTED": "Cần nhận nhiệm vụ trước.",
@@ -8391,6 +8866,9 @@
       "STORY_V2_QUEST_NOT_COMPLETED": "Nhiệm vụ chưa ở trạng thái Hoàn thành.",
       "STORY_V2_QUEST_ALREADY_CLAIMED": "Phần thưởng đã được lĩnh.",
       "STORY_V2_QUEST_STEP_UNKNOWN": "Bước nhiệm vụ không tồn tại.",
+      "STORY_V2_QUEST_STEP_OUT_OF_ORDER": "Hãy hoàn thành bước đang mở trước.",
+      "STORY_V2_QUEST_ITEMS_REQUIRED": "Túi đồ chưa có đủ vật phẩm cho bước này.",
+      "STORY_V2_QUEST_CHOICE_REQUIRED": "Hãy chọn một câu trả lời trong nhật ký.",
       "STORY_V2_QUEST_STEP_KIND_NOT_SUPPORTED": "Bước nhiệm vụ chưa hỗ trợ tiến qua giao diện."
     }
   },
@@ -8662,6 +9140,9 @@
     "warning": {
       "title": "Không áp dụng được — thiếu vật phẩm:",
       "EQUIPMENT_MISSING": "Trang bị slot {slot} không còn trong túi.",
+      "EQUIPMENT_SLOT_MISMATCH": "Món đã lưu không lắp được vào ô {slot}.",
+      "EQUIPMENT_REALM_LOCKED": "Cảnh giới hiện tại chưa đủ để dùng trang bị ở ô {slot}.",
+      "ARTIFACT_INCOMPATIBLE": "Pháp bảo đã lưu không phù hợp với ô {slot} hoặc cảnh giới hiện tại.",
       "SKILL_NOT_LEARNED": "Chưa lĩnh hội thuật pháp {ref}.",
       "ARTIFACT_MISSING": "Pháp bảo slot {slot} không còn."
     },
@@ -8866,6 +9347,17 @@
   },
   "homestead": {
     "title": "Động Phủ",
+    "map": {
+      "open": "Bản đồ Động Phủ",
+      "inventory": "Mở túi đồ",
+      "loadFailed": "Chưa tải được trạng thái Động Phủ."
+    },
+    "plotState": {
+      "EMPTY": "Trống",
+      "GROWING": "Đang lớn",
+      "PROCESSING": "Đang sản xuất",
+      "READY": "Có thể nhận"
+    },
     "subtitle": "Linh Điền, Dược Viên và sản xuất nguyên liệu có giới hạn.",
     "loading": "Đang khai mở động phủ…",
     "empty": "Chưa có dữ liệu Động Phủ.",
@@ -8885,7 +9377,7 @@
     },
     "selectCrop": "Chọn linh thảo",
     "selectProduction": "Chọn sản xuất",
-    "costLine": "Tốn {energy} linh khí · cap {cap}/ngày · ra {item}",
+    "costLine": "Tốn {energy} linh khí · giới hạn {cap}/ngày · thu {item}",
     "locked": "khóa",
     "rare": "hiếm",
     "slot": "Ô {n}",

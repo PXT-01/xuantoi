@@ -66,6 +66,7 @@ export type StoryDialogueCondition =
       status: 'available' | 'accepted' | 'completed' | 'claimed';
     }
   | { kind: 'flag_equals'; flagKey: string; value: StoryFlagValue }
+  | { kind: 'quest_step'; questKey: string; stepId: string; done: boolean }
   | { kind: 'flag_set'; flagKey: string }
   | { kind: 'flag_unset'; flagKey: string }
   | { kind: 'seen'; nodeId: string }
@@ -153,6 +154,12 @@ export interface StoryDialogueNodeDef {
   text: string;
   /** English text (optional). */
   textEn?: string;
+  /** First matching choice supplies the scene text. The node still has one set of actions. */
+  textByChoice?: readonly {
+    condition: Extract<StoryDialogueCondition, { kind: 'choice_made' }>;
+    text: string;
+    textEn: string;
+  }[];
   /** Choices — empty = chỉ có button đóng. */
   choices: readonly StoryDialogueChoiceDef[];
 }
@@ -173,7 +180,7 @@ export const STORY_DIALOGUE_REWARD_CAP = {
  * Foundation PR — chỉ vài node đại diện exercise đủ 4 effect kind. Các PR
  * story sau sẽ mở rộng với arc rõ ràng hơn.
  */
-export const STORY_DIALOGUES: readonly StoryDialogueNodeDef[] = [
+const STORY_DIALOGUE_CATALOG: readonly StoryDialogueNodeDef[] = [
   // ============================================================================
   // Lăng Vân Sinh — chưởng môn Hoa Thiên Môn (Phàm Nhân entry)
   // ============================================================================
@@ -228,6 +235,7 @@ export const STORY_DIALOGUES: readonly StoryDialogueNodeDef[] = [
       { kind: 'realm_min', realmOrder: 0 },
       { kind: 'quest_status', questKey: 'phamnhan_realm_01', status: 'accepted' },
       { kind: 'not_seen', nodeId: 'story_dlg_lang_van_sinh_seed_truth' },
+      { kind: 'quest_step', questKey: 'phamnhan_realm_01', stepId: 'step_01', done: false },
     ],
     text: 'Hạt Giống ấy là mảnh truyền thừa cuối cùng… Ta cấm đệ tử thường vào, nhưng nếu con muốn, ta sẽ không cản. Nguy hiểm, nhưng không dối lừa con.',
     textEn:
@@ -255,6 +263,132 @@ export const STORY_DIALOGUES: readonly StoryDialogueNodeDef[] = [
         effects: [{ kind: 'mark_seen' }],
       },
     ],
+  },
+  {
+    id: 'story_dlg_lang_van_sinh_admission',
+    npcKey: 'npc_lang_van_sinh',
+    questKey: 'phamnhan_main_01',
+    conditions: [
+      { kind: 'quest_status', questKey: 'phamnhan_main_01', status: 'accepted' },
+      { kind: 'quest_step', questKey: 'phamnhan_main_01', stepId: 'step_01', done: false },
+    ],
+    text: 'Con đã ghi tên vào ngoại môn. Hãy gặp Mộc Thanh Y, nàng sẽ chỉ đường lên hậu sơn và cho con biết phải đề phòng điều gì.',
+    textEn: 'You have joined the outer sect. Meet Moc Thanh Y. She will show you the way to the back mountain and tell you what to watch for.',
+    choices: [{
+      key: 'report_to_moc_thanh_y',
+      label: 'Đệ tử sẽ đến gặp sư tỷ.',
+      labelEn: 'I will report to Senior Sister.',
+      effects: [{ kind: 'advance_quest_step', questKey: 'phamnhan_main_01', stepId: 'step_01' }],
+    }],
+  },
+  {
+    id: 'story_dlg_moc_thanh_y_back_mountain',
+    npcKey: 'npc_moc_thanh_y',
+    questKey: 'phamnhan_main_01',
+    conditions: [
+      { kind: 'quest_status', questKey: 'phamnhan_main_01', status: 'accepted' },
+      { kind: 'quest_step', questKey: 'phamnhan_main_01', stepId: 'step_01', done: true },
+      { kind: 'quest_step', questKey: 'phamnhan_main_01', stepId: 'step_02', done: false },
+    ],
+    text: 'Sơn Thử đang chặn lối vận thuốc. Đến hang phía bắc Sơn Cốc hạ nó, rồi mở nhật ký nhiệm vụ để nhận Sơ Kiếm.',
+    textEn: 'A mountain rat has blocked the medicine route. Defeat it in the cave north of Sơn Cốc, then claim your sword in the quest journal.',
+    choices: [{
+      key: 'prepare_for_son_coc',
+      label: 'Đệ tử sẽ đến Sơn Cốc.',
+      labelEn: 'I will go to Son Coc.',
+      effects: [{ kind: 'advance_quest_step', questKey: 'phamnhan_main_01', stepId: 'step_02' }],
+    }],
+  },
+  {
+    id: 'story_dlg_lang_van_sinh_seed_permission',
+    npcKey: 'npc_lang_van_sinh',
+    questKey: 'phamnhan_realm_01',
+    conditions: [
+      { kind: 'quest_status', questKey: 'phamnhan_realm_01', status: 'accepted' },
+      { kind: 'choice_made', nodeId: 'story_dlg_lang_van_sinh_seed_truth', choiceKey: 'decline' },
+      { kind: 'quest_step', questKey: 'phamnhan_realm_01', stepId: 'step_01', done: false },
+    ],
+    text: 'Lần trước con chọn ở lại. Nếu đã chuẩn bị xong, ta sẽ cho con vào Hậu Sơn Linh Tuyền Động.',
+    textEn: 'Last time you chose to stay. If you are ready now, I will grant you leave to enter the Back Mountain Cavern.',
+    choices: [{
+      key: 'accept',
+      label: 'Đệ tử đã chuẩn bị xong.',
+      labelEn: 'I am ready now.',
+      effects: [
+        { kind: 'advance_quest_step', questKey: 'phamnhan_realm_01', stepId: 'step_01' },
+        { kind: 'set_flag', flagKey: 'seed_lore_unlocked', value: true },
+      ],
+    }],
+  },
+  {
+    id: 'story_dlg_lang_van_sinh_seed_return',
+    npcKey: 'npc_lang_van_sinh',
+    questKey: 'phamnhan_realm_01',
+    conditions: [
+      { kind: 'quest_status', questKey: 'phamnhan_realm_01', status: 'accepted' },
+      { kind: 'quest_step', questKey: 'phamnhan_realm_01', stepId: 'step_02', done: true },
+      { kind: 'quest_step', questKey: 'phamnhan_realm_01', stepId: 'step_03', done: false },
+    ],
+    text: 'Con đã tìm được Hạt Giống Vô Danh. Hãy kể ta nghe điều con thấy trong Linh Tuyền Động.',
+    textEn: 'You found the Nameless Seed. Tell me what you saw in the cavern.',
+    textByChoice: [
+      {
+        condition: { kind: 'choice_made', nodeId: 'story_dlg_lang_van_sinh_seed_truth', choiceKey: 'accept' },
+        text: 'Lần đầu con xin đi ngay. Hãy để ý Hạt Giống Vô Danh. Nó rung trước khi linh khí dồn tới. Thấy dấu báo ấy, con còn kịp chọn cách đối phó.',
+        textEn: 'You asked to go straight away. Watch the Nameless Seed. It trembles before the qi surges. That warning gives you time to decide how to respond.',
+      },
+      {
+        condition: { kind: 'choice_made', nodeId: 'story_dlg_lang_van_sinh_seed_truth', choiceKey: 'decline' },
+        text: 'Lần trước con biết dừng lại để chuẩn bị. Ở Linh Tuyền Động, Hạt Giống Vô Danh ngừng rung khi luồng khí đã rút. Hãy giữ thế qua một nhịp rồi mới tiến lên.',
+        textEn: 'Last time you paused to prepare. In the cavern, the Nameless Seed stops trembling after the surge passes. Hold your stance through the surge, then move in.',
+      },
+    ],
+    choices: [{
+      key: 'report',
+      label: 'Bẩm chưởng môn, đệ tử đã tìm thấy Hạt Giống.',
+      labelEn: 'Sect Master, I found the Seed.',
+      effects: [{ kind: 'advance_quest_step', questKey: 'phamnhan_realm_01', stepId: 'step_03' }],
+    }],
+  },
+  {
+    id: 'story_dlg_lang_van_sinh_blackwood_departure',
+    npcKey: 'npc_lang_van_sinh',
+    questKey: 'luyenkhi_main_01',
+    conditions: [
+      { kind: 'quest_status', questKey: 'luyenkhi_main_01', status: 'accepted' },
+      { kind: 'quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_01', done: false },
+    ],
+    text: 'Hạt Giống rung theo nhịp nước ở Hắc Lâm. Đừng hấp thu luồng khí ở trận tâm. Đi theo đường đá, tháo trận sau khi hạ Tịch Linh Ảnh rồi mang dấu vết về.',
+    textEn: 'The Seed pulses with the water in Blackwood. Do not absorb qi at the array core. Follow the stone path, dismantle the array after defeating the shade, and bring back what you find.',
+    choices: [{
+      key: 'follow_blackwood_trace',
+      label: 'Đệ tử sẽ theo đường đá vào Hắc Lâm.',
+      labelEn: 'I will follow the stone path into Blackwood.',
+      effects: [{ kind: 'advance_quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_01' }],
+    }],
+  },
+  {
+    id: 'story_dlg_lang_van_sinh_blackwood_return',
+    npcKey: 'npc_lang_van_sinh',
+    questKey: 'luyenkhi_main_01',
+    conditions: [
+      { kind: 'quest_status', questKey: 'luyenkhi_main_01', status: 'accepted' },
+      { kind: 'quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_01', done: true },
+      { kind: 'quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_02', done: true },
+      { kind: 'quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_03', done: true },
+      { kind: 'quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_04', done: false },
+    ],
+    text: 'Vết cháy chạy ngược mạch đá. Có người đã kéo linh khí khỏi suối để nuôi Tịch Linh Ảnh. Nay con biết phân biệt khí thuận và khí nghịch, mới có thể dựng đạo cơ ở Trúc Cơ.',
+    textEn: 'The scorch marks run against the stone veins. Someone drew qi from the spring to feed the shade. You can now tell natural qi from diverted qi, which you will need when building your foundation.',
+    choices: [{
+      key: 'report_the_diversion',
+      label: 'Đệ tử sẽ ghi lại dấu vết để đối chiếu với các linh mạch khác.',
+      labelEn: 'I will record the trace and compare it with the other veins.',
+      effects: [
+        { kind: 'advance_quest_step', questKey: 'luyenkhi_main_01', stepId: 'step_04' },
+        { kind: 'set_flag', flagKey: 'hoa_thien_blackwood_diversion', value: true },
+      ],
+    }],
   },
 
   // ============================================================================
@@ -6865,6 +6999,27 @@ export const STORY_DIALOGUES: readonly StoryDialogueNodeDef[] = [
   }
 ] as const;
 
+const storyQuestsByKey = new Map(QUESTS.map((quest) => [quest.key, quest]));
+
+export const STORY_DIALOGUES: readonly StoryDialogueNodeDef[] = STORY_DIALOGUE_CATALOG.map((node) => {
+  if (node.text.startsWith('Phase 21 [') && node.questKey) {
+    const quest = storyQuestsByKey.get(node.questKey);
+    if (quest) {
+      const originalConditions = node.conditions ?? [];
+      const conditions = originalConditions.some((condition) => condition.kind === 'quest_status')
+        ? originalConditions
+        : [...originalConditions.filter((condition) => condition.kind !== 'always'),
+          { kind: 'quest_status' as const, questKey: quest.key, status: 'accepted' as const }];
+      return { ...node, text: quest.description, textEn: quest.descriptionEn ?? quest.description, conditions };
+    }
+  }
+  return {
+    ...node,
+    text: node.text.replace(/^Phase (?:21|33) — /, ''),
+    textEn: node.textEn?.replace(/^Phase (?:21|33) — /, ''),
+  };
+});
+
 // ============================================================================
 // Helpers — pure (không đụng runtime). Service consume.
 // ============================================================================
@@ -6913,6 +7068,9 @@ export function storyDialogueNodeSpecificity(node: StoryDialogueNodeDef): number
       case 'quest_status':
       case 'choice_made':
         score = 5;
+        break;
+      case 'quest_step':
+        score = 6;
         break;
     }
     if (score > best) best = score;
@@ -6989,11 +7147,11 @@ export function storyDialogueAllQuestKeys(): readonly string[] {
   for (const node of STORY_DIALOGUES) {
     if (node.questKey) keys.add(node.questKey);
     for (const c of node.conditions ?? []) {
-      if (c.kind === 'quest_status') keys.add(c.questKey);
+      if (c.kind === 'quest_status' || c.kind === 'quest_step') keys.add(c.questKey);
     }
     for (const choice of node.choices) {
       for (const c of choice.conditions ?? []) {
-        if (c.kind === 'quest_status') keys.add(c.questKey);
+        if (c.kind === 'quest_status' || c.kind === 'quest_step') keys.add(c.questKey);
       }
       for (const e of choice.effects ?? []) {
         if (e.kind === 'advance_quest_step') keys.add(e.questKey);
@@ -7026,6 +7184,12 @@ export function validateStoryDialogueCatalog(): string[] {
     where: string,
     cond: StoryDialogueCondition,
   ): void {
+    if (cond.kind === 'quest_step') {
+      const quest = QUESTS.find((quest) => quest.key === cond.questKey);
+      if (!quest?.steps.some((step) => step.id === cond.stepId)) {
+        errs.push(`${where} references unknown quest step ${cond.questKey}.${cond.stepId}`);
+      }
+    }
     if (cond.kind === 'seen' || cond.kind === 'not_seen') {
       if (!choiceMap.has(cond.nodeId)) {
         errs.push(`${where} ${cond.kind} references unknown nodeId ${cond.nodeId}`);
@@ -7073,6 +7237,12 @@ export function validateStoryDialogueCatalog(): string[] {
     if (node.text.length === 0) errs.push(`Node ${node.id} text is empty`);
     for (const c of node.conditions ?? []) {
       validateConditionRef(`Node ${node.id}`, c);
+    }
+    for (const text of node.textByChoice ?? []) {
+      validateConditionRef(`Node ${node.id} alternate text`, text.condition);
+      if (!text.text.trim() || !text.textEn.trim()) {
+        errs.push(`Node ${node.id} alternate text must have Vietnamese and English text`);
+      }
     }
 
     const choiceKeys = new Set<string>();

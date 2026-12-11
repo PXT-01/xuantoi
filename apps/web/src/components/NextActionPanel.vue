@@ -1,14 +1,29 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { getNextActions, type NextAction } from '@/api/nextAction';
+import { useDailyLogin, useDailyLoginClaim } from '@/composables/dailyLogin';
 
 const { t } = useI18n();
 const router = useRouter();
 
 const actions = ref<NextAction[]>([]);
 const loading = ref(false);
+const dailyLogin = useDailyLogin();
+const claimDaily = useDailyLoginClaim(dailyLogin);
+const { claiming: claimingDailyLogin } = dailyLogin;
+const visibleActions = computed(() => actions.value.filter((action) =>
+  action.key !== 'DAILY_LOGIN_AVAILABLE' || dailyLogin.status.value?.canClaimToday !== false,
+));
+
+function go(action: NextAction): void {
+  if (action.key === 'DAILY_LOGIN_AVAILABLE') {
+    void claimDaily();
+  } else {
+    void router.push(action.route);
+  }
+}
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -39,18 +54,18 @@ function actionLabel(a: NextAction): string {
 
 <template>
   <section
-    v-if="actions.length > 0 || loading"
+    v-if="visibleActions.length > 0 || loading"
     class="rounded border border-ink-300/40 bg-ink-700/30 p-4"
   >
     <h3 class="text-sm tracking-widest text-ink-300 uppercase mb-3">
       {{ t('home.nextAction.title') }}
     </h3>
-    <p v-if="loading && actions.length === 0" class="text-xs text-ink-300">
+    <p v-if="loading && visibleActions.length === 0" class="text-xs text-ink-300">
       {{ t('home.nextAction.loading') }}
     </p>
     <ul v-else class="space-y-2">
       <li
-        v-for="a in actions"
+        v-for="a in visibleActions"
         :key="a.key"
         class="flex items-center justify-between gap-3 rounded border px-3 py-2 text-sm"
         :class="priorityClass(a.priority)"
@@ -59,7 +74,8 @@ function actionLabel(a: NextAction): string {
         <button
           type="button"
           class="shrink-0 rounded border border-ink-300/40 px-3 py-1 text-xs uppercase tracking-widest hover:bg-ink-300/10"
-          @click="router.push(a.route)"
+          :disabled="a.key === 'DAILY_LOGIN_AVAILABLE' && claimingDailyLogin"
+          @click="go(a)"
         >
           {{ t('home.nextAction.go') }}
         </button>

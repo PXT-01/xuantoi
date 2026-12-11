@@ -57,11 +57,11 @@ describe('ws-events', () => {
   });
 
   describe('cultivation tick constants', () => {
-    it('tick interval 30s (BALANCE.md §cultivation)', () => {
+    it('tick interval 30s (BALANCE_MODEL.md §2.1)', () => {
       expect(CULTIVATION_TICK_MS).toBe(30_000);
     });
 
-    it('tick base EXP is 5 (BALANCE.md §cultivation)', () => {
+    it('tick base EXP is 5 (BALANCE_MODEL.md §2.1)', () => {
       expect(CULTIVATION_TICK_BASE_EXP).toBe(5);
       expect(CULTIVATION_TICK_BASE_EXP).toBeGreaterThan(0);
     });

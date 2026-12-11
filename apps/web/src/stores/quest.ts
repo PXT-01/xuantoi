@@ -22,6 +22,7 @@ import * as api from '@/api/quest';
 
 function extractErrorCode(e: unknown): string {
   return (
+    (e as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code ??
     (e as { code?: string }).code ??
     (e as { error?: { code?: string } }).error?.code ??
     'UNKNOWN_ERROR'
@@ -124,6 +125,21 @@ export const useQuestStore = defineStore('quest', () => {
     }
   }
 
+  async function progress(questKey: string, stepId: string, choiceKey?: string): Promise<void> {
+    if (submittingKey.value) return;
+    submittingKey.value = questKey;
+    submittingError.value = null;
+    try {
+      await api.progressQuest(questKey, stepId, choiceKey);
+      await load();
+    } catch (e) {
+      submittingError.value = extractErrorCode(e);
+      throw e;
+    } finally {
+      submittingKey.value = null;
+    }
+  }
+
   function reset(): void {
     quests.value = [];
     loaded.value = false;
@@ -154,6 +170,7 @@ export const useQuestStore = defineStore('quest', () => {
     load,
     accept,
     claim,
+    progress,
     reset,
   };
 });

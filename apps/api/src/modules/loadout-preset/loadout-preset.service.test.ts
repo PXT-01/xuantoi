@@ -24,7 +24,7 @@ beforeEach(async () => {
   await wipeAll(prisma);
 });
 
-async function makeWeapon(characterId: string, itemKey = 'long_huyen_kiem') {
+async function makeWeapon(characterId: string, itemKey = 'so_kiem') {
   return prisma.inventoryItem.create({
     data: { characterId, itemKey, qty: 1 },
   });
@@ -42,7 +42,7 @@ async function makeSkill(characterId: string, skillKey: string) {
   });
 }
 
-async function makeArtifact(characterId: string, artifactKey = 'flying_sword_basic') {
+async function makeArtifact(characterId: string, artifactKey = 'thanh_moc_tieu_kiem_t1') {
   return prisma.characterArtifactV2.create({
     data: {
       characterId,
@@ -245,7 +245,7 @@ describe('LoadoutPresetService — Phase QOL-2', () => {
     it('applies equipment: clears old equipped + sets preset slot', async () => {
       const u = await makeUserChar(prisma);
       const w1 = await makeWeapon(u.characterId);
-      const w2 = await makeWeapon(u.characterId, 'huyen_thiet_dao');
+      const w2 = await makeWeapon(u.characterId);
       // Set w1 currently equipped WEAPON.
       await prisma.inventoryItem.update({
         where: { id: w1.id },
@@ -263,6 +263,26 @@ describe('LoadoutPresetService — Phase QOL-2', () => {
       const after2 = await prisma.inventoryItem.findUnique({ where: { id: w2.id } });
       expect(after1?.equippedSlot).toBeNull();
       expect(after2?.equippedSlot).toBe('WEAPON');
+    });
+
+    it('keeps the active gear when a preset has the wrong slot or exceeds the current realm', async () => {
+      const u = await makeUserChar(prisma, { realmKey: 'luyenkhi' });
+      const sword = await makeWeapon(u.characterId);
+      const higherRealm = await makeWeapon(u.characterId, 'tien_huyen_kiem');
+      await prisma.inventoryItem.update({ where: { id: sword.id }, data: { equippedSlot: 'WEAPON' } });
+      const preset = await svc.create(u.characterId, {
+        name: 'invalid gear',
+        mode: 'PVE',
+        equipmentSlots: { ARMOR: sword.id, WEAPON: higherRealm.id },
+      });
+      const result = await svc.apply(u.characterId, preset.id);
+      expect(result.warnings).toEqual(expect.arrayContaining([
+        { code: 'EQUIPMENT_SLOT_MISMATCH', ref: sword.id, slot: 'ARMOR' },
+        { code: 'EQUIPMENT_REALM_LOCKED', ref: higherRealm.id, slot: 'WEAPON' },
+      ]));
+      expect(result.appliedEquipmentCount).toBe(0);
+      expect(await prisma.inventoryItem.findUnique({ where: { id: sword.id } }))
+        .toMatchObject({ equippedSlot: 'WEAPON' });
     });
 
     it('applies skill: clears old isEquipped + sets preset skills', async () => {
@@ -304,6 +324,22 @@ describe('LoadoutPresetService — Phase QOL-2', () => {
         where: { id: a1.id },
       });
       expect(after?.equippedSlot).toBe('MAIN_ARTIFACT_V2');
+    });
+
+    it('keeps a flying sword out of an incompatible artifact slot', async () => {
+      const u = await makeUserChar(prisma);
+      const artifact = await makeArtifact(u.characterId);
+      const preset = await svc.create(u.characterId, {
+        name: 'invalid artifact',
+        mode: 'PVE',
+        artifactSlots: { DEFENSE_ARTIFACT_V2: artifact.id },
+      });
+      const result = await svc.apply(u.characterId, preset.id);
+      expect(result.warnings).toEqual([
+        { code: 'ARTIFACT_INCOMPATIBLE', ref: artifact.id, slot: 'DEFENSE_ARTIFACT_V2' },
+      ]);
+      expect(await prisma.characterArtifactV2.findUnique({ where: { id: artifact.id } }))
+        .toMatchObject({ equippedSlot: null });
     });
 
     it('skillSlots = null → preserves existing isEquipped', async () => {

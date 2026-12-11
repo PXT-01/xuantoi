@@ -55,6 +55,8 @@ import {
 import { formatFeatureLabel } from '@/lib/xianxiaFormat';
 import { useIsLgUp } from '@/composables/useMediaQuery';
 import { useSceneTheme } from '@/composables/useSceneTheme';
+import { gameScreen } from '@/lib/gameScreen';
+import { PHUONG_THI_KEY, PHUONG_THI_PATH } from '@/lib/marketStalls';
 
 const { tone: sceneTone } = useSceneTheme();
 
@@ -67,6 +69,8 @@ const badges = useBadgesStore();
 const featureFlags = useFeatureFlagsStore();
 const router = useRouter();
 const route = useRoute();
+const showMarketReturn = computed(() => route.query?.from === PHUONG_THI_KEY
+  && ['/shop', '/inventory', '/equipment', '/alchemy'].includes(route.path));
 
 /**
  * Beta safe integration sweep — wire `VISUAL_EFFECTS_ENABLED` flag.
@@ -240,15 +244,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="relative min-h-screen overflow-hidden text-[var(--xt-text-primary)]">
+  <div class="xt-game-shell relative min-h-screen overflow-clip text-[var(--xt-text-primary)]" :data-game-screen="gameScreen(route.path)">
     <XTAmbientCanvas
-      v-if="visualEffectsEnabled"
+      v-if="visualEffectsEnabled && isLgUp && gameScreen(route.path) !== 'home'"
       :tone="sceneTone"
       intensity="lux"
       data-testid="shell-ambient-canvas"
     />
-    <XTParallaxBackground :tone="sceneTone" />
-    <SpiritualAmbientLayer visual-effect-level="MEDIUM" :tone="sceneTone" />
+    <XTParallaxBackground v-if="isLgUp" :tone="sceneTone" />
+    <SpiritualAmbientLayer
+      v-if="visualEffectsEnabled && !isLgUp && gameScreen(route.path) !== 'home'"
+      visual-effect-level="LOW"
+      :tone="sceneTone"
+    />
     <MaintenanceBanner
       v-if="
         maintenance.active &&
@@ -264,9 +272,12 @@ onBeforeUnmount(() => {
       <XTMobileTopBar />
 
       <main
-        class="min-w-0 flex-1 px-3 pb-[calc(var(--xt-mobile-bottomnav-h)+env(safe-area-inset-bottom,0px)+24px)] pt-3"
+        class="xt-game-main min-w-0 flex-1 px-3 pb-[calc(var(--xt-mobile-bottomnav-h)+env(safe-area-inset-bottom,0px)+24px)] pt-3"
         data-testid="xt-mobile-main"
       >
+        <RouterLink v-if="showMarketReturn" :to="PHUONG_THI_PATH" class="mb-3 inline-flex min-h-11 items-center text-sm text-amber-100 underline" data-testid="market-return">
+          ← {{ t('exploration.returnToMarket') }}
+        </RouterLink>
         <slot />
       </main>
 
@@ -297,10 +308,10 @@ onBeforeUnmount(() => {
     <!-- ============= DESKTOP SHELL (>= lg) ============= -->
     <div
       v-if="isLgUp"
-      class="relative z-10 grid min-h-screen lg:grid-cols-[var(--xt-desktop-sidebar-w)_minmax(0,1fr)] xl:grid-cols-[var(--xt-desktop-sidebar-w)_minmax(0,1fr)_19rem]"
+      class="xt-game-layout relative z-10 grid min-h-screen lg:grid-cols-[var(--xt-desktop-sidebar-w)_minmax(0,1fr)] xl:grid-cols-[var(--xt-desktop-sidebar-w)_minmax(0,1fr)_15.5rem]"
     >
       <aside
-        class="sticky top-0 z-30 flex h-screen w-[var(--xt-desktop-sidebar-w)] flex-col border-r border-[var(--xt-border-gold)] bg-[rgba(14,19,24,0.86)] p-3 backdrop-blur-xl"
+        class="xt-game-rail sticky top-0 z-30 flex h-screen w-[var(--xt-desktop-sidebar-w)] flex-col border-r border-[var(--xt-border-gold)] p-3"
         :class="drawerOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'"
         data-testid="shell-sidebar"
       >
@@ -313,10 +324,7 @@ onBeforeUnmount(() => {
             aria-hidden="true"
           >❖</span>
           <span>
-            <span class="xt-heading-co block text-base tracking-[0.24em]">Cửu Thiên Mộng</span>
-            <span class="xt-eyebrow block !text-[9px] mt-0.5">
-              Tu Tiên Lộ
-            </span>
+            <span class="xt-heading-co block text-xl">{{ t('app.fullBrand', 'Xuân Tôi') }}</span>
           </span>
         </RouterLink>
 
@@ -364,6 +372,7 @@ onBeforeUnmount(() => {
                     ? 'bg-gradient-to-r from-[rgba(27,59,52,0.85)] via-[rgba(20,28,38,0.85)] to-[rgba(74,59,24,0.65)] text-[var(--xt-jade-bright)] ring-1 ring-[rgba(242,215,137,0.4)] shadow-[0_0_18px_rgba(95,227,198,0.22)]'
                     : ''
                 "
+                :aria-current="isNavActive(item) ? 'page' : undefined"
                 :data-testid="item.testId ?? `shell-nav-${item.key}`"
               >
                 <XTIcon :name="item.icon" size="sm" />
@@ -405,7 +414,6 @@ onBeforeUnmount(() => {
               <p class="xt-heading-co truncate text-lg tracking-wide">
                 {{ pageTitle }}
               </p>
-              <p class="hidden text-xs text-[var(--xt-text-muted)] md:block">{{ t('app.tagline') }}</p>
             </div>
 
             <div class="ml-auto flex min-w-0 items-center justify-end gap-2">
@@ -494,13 +502,16 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <main class="mx-auto w-full min-w-0 max-w-[var(--xt-desktop-max-w)] flex-1 overflow-y-auto p-4 md:p-6">
+        <main class="xt-game-main mx-auto w-full min-w-0 max-w-[var(--xt-desktop-max-w)] flex-1 p-4 md:p-6">
+          <RouterLink v-if="showMarketReturn" :to="PHUONG_THI_PATH" class="mb-3 inline-flex min-h-11 items-center text-sm text-amber-100 underline" data-testid="market-return">
+            ← {{ t('exploration.returnToMarket') }}
+          </RouterLink>
           <slot />
         </main>
       </div>
 
       <aside
-        class="hidden min-h-screen border-l border-[var(--xt-border-gold)] bg-[rgba(14,19,24,0.6)] p-3 backdrop-blur-xl xl:flex xl:flex-col"
+        class="xt-game-rail hidden min-h-screen border-l border-[var(--xt-border-gold)] p-3 xl:flex xl:flex-col"
       >
         <ChatPanel />
       </aside>

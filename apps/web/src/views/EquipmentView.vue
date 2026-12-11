@@ -280,7 +280,7 @@ async function onRefine(): Promise<void> {
       <button
         class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-800/60 hover:bg-gray-700/60 transition"
         data-testid="cross-nav-loadout"
-        @click="$router.push('/loadout')"
+        @click="goToLoadouts"
       >
         <span>{{ t('equipment.crossNav.loadout') }}</span>
         <span class="text-gray-500 hidden sm:inline">{{ t('equipment.crossNav.loadoutDesc') }}</span>
@@ -313,7 +313,7 @@ async function onRefine(): Promise<void> {
     </section>
 
     <!-- Gear Slots Grid -->
-    <section class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 mb-6" data-testid="equipment-slots-grid">
+    <section class="xt-equipment-rack grid gap-3 sm:grid-cols-2 lg:grid-cols-3 mb-6" data-testid="equipment-slots-grid">
       <div
         v-for="slot in EQUIP_SLOTS"
         :key="slot"
@@ -354,7 +354,7 @@ async function onRefine(): Promise<void> {
                 class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/40 text-emerald-300 font-bold"
                 data-testid="equipment-substats-badge"
               >
-                {{ equipped.get(slot)!.substats.length }} {{ t('equipment.substats', 'phụ') }}
+                {{ equipped.get(slot)!.substats.length }} {{ t('home.equipment.substats', 'phụ') }}
               </span>
             </div>
             <p class="text-xs text-emerald-300">
@@ -386,7 +386,7 @@ async function onRefine(): Promise<void> {
                 :data-testid="`equipment-upgrade-${slot}`"
                 @click="selectSlotForUpgrade(slot)"
               >
-                {{ t('equipment.upgrade', 'Nâng cấp') }}
+                {{ t('home.equipment.upgrade', 'Nâng cấp') }}
               </button>
             </div>
           </template>
@@ -576,7 +576,7 @@ async function onRefine(): Promise<void> {
       data-testid="equipment-empty-state"
     >
       <p class="text-ink-300 text-lg">{{ t('equipment.emptyAll', 'Chưa đeo trang bị nào') }}</p>
-      <p class="text-ink-400 text-sm">{{ t('equipment.emptyHint', 'Mở Kho Đồ để chọn trang bị và trang bị cho nhân vật.') }}</p>
+      <p class="text-ink-400 text-sm">{{ t('home.equipment.emptyHint', 'Mở Kho Đồ để chọn trang bị và trang bị cho nhân vật.') }}</p>
       <MButton data-testid="equipment-go-inventory" @click="goToInventory">
         {{ t('equipment.goInventory', 'Mở Kho Đồ') }}
       </MButton>

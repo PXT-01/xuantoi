@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createI18n } from 'vue-i18n';
 
 const setLocaleMock = vi.fn();
+const toastPushMock = vi.fn();
 vi.mock('@/i18n', () => ({
   setLocale: (l: string) => setLocaleMock(l),
+}));
+vi.mock('@/stores/toast', () => ({
+  useToastStore: () => ({ push: toastPushMock }),
 }));
 
 import LocaleSwitcher from '@/components/shell/LocaleSwitcher.vue';
@@ -17,7 +21,10 @@ function makeI18n(initialLocale: 'vi' | 'en') {
     missingWarn: false,
     fallbackWarn: false,
     messages: {
-      vi: { locale: { label: 'Chuyển ngôn ngữ' } },
+      vi: {
+        locale: { label: 'Chuyển ngôn ngữ' },
+        settings: { locale: { loadFailed: 'Không tải được ngôn ngữ. Hãy thử lại.' } },
+      },
       en: { locale: { label: 'Switch language' } },
     },
   });
@@ -26,6 +33,7 @@ function makeI18n(initialLocale: 'vi' | 'en') {
 describe('LocaleSwitcher', () => {
   beforeEach(() => {
     setLocaleMock.mockReset();
+    toastPushMock.mockReset();
   });
 
   it('hiển thị VI khi locale=vi', () => {
@@ -53,5 +61,30 @@ describe('LocaleSwitcher', () => {
   it('button có title từ i18n', () => {
     const w = mount(LocaleSwitcher, { global: { plugins: [makeI18n('vi')] } });
     expect(w.find('button').attributes('title')).toBe('Chuyển ngôn ngữ');
+  });
+
+  it('locks duplicate language changes and allows retry after a load failure', async () => {
+    let rejectChunk: (error: Error) => void = () => undefined;
+    setLocaleMock.mockReturnValueOnce(new Promise<void>((_, reject) => {
+      rejectChunk = reject;
+    }));
+    const view = mount(LocaleSwitcher, { global: { plugins: [makeI18n('vi')] } });
+    const button = view.get('button');
+
+    await button.trigger('click');
+    expect(button.attributes('aria-busy')).toBe('true');
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(setLocaleMock).toHaveBeenCalledTimes(1);
+
+    rejectChunk(new Error('Language chunk unavailable'));
+    await flushPromises();
+    expect(button.attributes('disabled')).toBeUndefined();
+    expect(button.text()).toBe('VI');
+    expect(toastPushMock).toHaveBeenCalledWith({
+      type: 'error',
+      text: 'Không tải được ngôn ngữ. Hãy thử lại.',
+    });
+    view.unmount();
   });
 });

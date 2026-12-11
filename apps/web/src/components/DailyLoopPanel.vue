@@ -13,17 +13,17 @@
  *   - `badges.bossActive` → boss available
  *   - `game.currentSect` → sect contribution
  *   - `game.unreadMail` → mail to check
- *   - `badges.breakthroughReady` → breakthrough gate
+ *   - Next Action supplies the current breakthrough destination.
  *
  * Fail-soft: if any source is unavailable, that activity simply hides.
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useGameStore } from '@/stores/game';
 import { useBadgesStore } from '@/stores/badges';
 import { useQuestStore } from '@/stores/quest';
-import { getDailyLoginStatus, type DailyLoginStatus } from '@/api/dailyLogin';
+import { useDailyLogin, useDailyLoginClaim } from '@/composables/dailyLogin';
 
 export type ActivityStatus = 'claimable' | 'active' | 'available' | 'completed' | 'locked';
 
@@ -41,7 +41,7 @@ export interface DailyActivity {
   status: ActivityStatus;
   statusLabel: string;
   rewardHint?: string;
-  route: string;
+  route: string | null;
   glyph: string;
   ctaLabel: string;
 }
@@ -52,15 +52,10 @@ const game = useGameStore();
 const badges = useBadgesStore();
 const questStore = useQuestStore();
 
-const dailyStatus = ref<DailyLoginStatus | null>(null);
-
-onMounted(async () => {
-  try {
-    dailyStatus.value = await getDailyLoginStatus();
-  } catch {
-    dailyStatus.value = null;
-  }
-});
+const dailyLogin = useDailyLogin();
+const { status: dailyStatus, claiming: claimingDailyLogin } = dailyLogin;
+const claimDaily = useDailyLoginClaim(dailyLogin);
+onMounted(dailyLogin.refresh);
 
 const activities = computed<DailyActivity[]>(() => {
   const list: DailyActivity[] = [];
@@ -72,51 +67,51 @@ const activities = computed<DailyActivity[]>(() => {
     const ds = dailyStatus.value;
     list.push({
       key: 'daily-login',
-      title: t('dailyLoop.dailyLogin.title', 'Điểm Danh'),
+      title: t('home.dailyLoop.dailyLogin.title'),
       status: ds.canClaimToday ? 'claimable' : 'completed',
       statusLabel: ds.canClaimToday
-        ? t('dailyLoop.status.claimable', 'Nhận ngay')
-        : t('dailyLoop.status.completed', 'Xong'),
+        ? t('home.dailyLoop.status.claimable')
+        : t('home.dailyLoop.status.completed'),
       rewardHint: ds.canClaimToday
         ? (ds.currentStreak > 1
-          ? t('dailyLoop.dailyLogin.rewardStreak', { streak: ds.currentStreak, amount: ds.nextRewardLinhThach })
-          : t('dailyLoop.dailyLogin.reward', { amount: ds.nextRewardLinhThach }))
+          ? t('home.dailyLoop.dailyLogin.rewardStreak', { streak: ds.currentStreak, amount: ds.nextRewardLinhThach })
+          : t('home.dailyLoop.dailyLogin.reward', { amount: ds.nextRewardLinhThach }))
         : undefined,
-      route: '/home',
+      route: null,
       glyph: '🎁',
-      ctaLabel: t('dailyLoop.goClaim', 'Nhận'),
+      ctaLabel: t('home.dailyLoop.goClaim'),
     });
   }
 
   // 2. Cultivation
   list.push({
     key: 'cultivate',
-    title: t('dailyLoop.cultivate.title', 'Tu Luyện'),
+    title: t('home.dailyLoop.cultivate.title'),
     status: c.cultivating ? 'active' : 'available',
     statusLabel: c.cultivating
-      ? t('dailyLoop.status.active', 'Đang chạy')
-      : t('dailyLoop.status.available', 'Sẵn sàng'),
+      ? t('home.dailyLoop.status.active')
+      : t('home.dailyLoop.status.available'),
     rewardHint: c.cultivating
-      ? t('dailyLoop.cultivate.rewardActive', 'Đang tích luỹ tu vi mỗi tick')
-      : t('dailyLoop.cultivate.rewardIdle', 'Nhập định để hấp thụ linh khí'),
+      ? t('home.dailyLoop.cultivate.rewardActive')
+      : t('home.dailyLoop.cultivate.rewardIdle'),
     route: '/cultivation',
     glyph: '✦',
     ctaLabel: c.cultivating
-      ? t('dailyLoop.goContinue', 'Tiếp tục')
-      : t('dailyLoop.goStart', 'Bắt đầu'),
+      ? t('home.dailyLoop.goContinue')
+      : t('home.dailyLoop.goStart'),
   });
 
   // 3. Missions claimable
   if (badges.missionClaimable > 0) {
     list.push({
       key: 'missions',
-      title: t('dailyLoop.missions.title', 'Nhiệm Vụ'),
+      title: t('home.dailyLoop.missions.title'),
       status: 'claimable',
-      statusLabel: t('dailyLoop.missions.count', { n: badges.missionClaimable }),
-      rewardHint: t('dailyLoop.missions.reward', 'Linh thạch + EXP'),
+      statusLabel: t('home.dailyLoop.missions.count', { n: badges.missionClaimable }),
+      rewardHint: t('home.dailyLoop.missions.reward'),
       route: '/missions',
       glyph: '✎',
-      ctaLabel: t('dailyLoop.goClaim', 'Nhận'),
+      ctaLabel: t('home.dailyLoop.goClaim'),
     });
   }
 
@@ -124,13 +119,13 @@ const activities = computed<DailyActivity[]>(() => {
   if (questStore.claimableCount > 0) {
     list.push({
       key: 'quests',
-      title: t('dailyLoop.quests.title', 'Thử Thách'),
+      title: t('home.dailyLoop.quests.title'),
       status: 'claimable',
-      statusLabel: t('dailyLoop.quests.count', { n: questStore.claimableCount }),
-      rewardHint: t('dailyLoop.quests.reward', 'Phần thưởng chờ nhận'),
-      route: '/missions',
+      statusLabel: t('home.dailyLoop.quests.count', { n: questStore.claimableCount }),
+      rewardHint: t('home.dailyLoop.quests.reward'),
+      route: '/quests',
       glyph: '📜',
-      ctaLabel: t('dailyLoop.goClaim', 'Nhận'),
+      ctaLabel: t('home.dailyLoop.goClaim'),
     });
   }
 
@@ -140,17 +135,17 @@ const activities = computed<DailyActivity[]>(() => {
     const bossName = bossAction?.params?.name;
     const bossLevel = bossAction?.params?.level;
     const title = bossName
-      ? t('dailyLoop.boss.titleNamed', { name: bossName, level: bossLevel ?? '' })
-      : t('dailyLoop.boss.title', 'Boss Xuất Thế');
+      ? t('home.dailyLoop.boss.titleNamed', { name: bossName, level: bossLevel ?? '' })
+      : t('home.dailyLoop.boss.title');
     list.push({
       key: 'boss',
       title,
       status: 'available',
-      statusLabel: t('dailyLoop.status.available', 'Sẵn sàng'),
-      rewardHint: t('dailyLoop.boss.reward', 'Rơi trang bị + linh thạch hiếm'),
+      statusLabel: t('home.dailyLoop.status.available'),
+      rewardHint: t('home.dailyLoop.boss.reward'),
       route: '/boss',
       glyph: '☠',
-      ctaLabel: t('dailyLoop.goChallenge', 'Thách đấu'),
+      ctaLabel: t('home.dailyLoop.goChallenge'),
     });
   }
 
@@ -158,13 +153,13 @@ const activities = computed<DailyActivity[]>(() => {
   if (game.currentSect) {
     list.push({
       key: 'sect',
-      title: t('dailyLoop.sect.title', 'Tông Môn'),
+      title: t('home.dailyLoop.sect.title'),
       status: 'available',
-      statusLabel: t('dailyLoop.status.available', 'Sẵn sàng'),
-      rewardHint: t('dailyLoop.sect.reward', 'Công hiến + uy danh tông môn'),
+      statusLabel: t('home.dailyLoop.status.available'),
+      rewardHint: t('home.dailyLoop.sect.reward'),
       route: '/sect-war?tab=missions',
       glyph: '⛩',
-      ctaLabel: t('dailyLoop.goJoin', 'Tham gia'),
+      ctaLabel: t('home.dailyLoop.goJoin'),
     });
   }
 
@@ -172,27 +167,28 @@ const activities = computed<DailyActivity[]>(() => {
   if (game.unreadMail > 0) {
     list.push({
       key: 'mail',
-      title: t('dailyLoop.mail.title', 'Hộp Thư'),
+      title: t('home.dailyLoop.mail.title'),
       status: 'available',
-      statusLabel: t('dailyLoop.mail.count', { n: game.unreadMail }),
-      rewardHint: t('dailyLoop.mail.reward', 'Có thể chứa quà tặng'),
+      statusLabel: t('home.dailyLoop.mail.count', { n: game.unreadMail }),
+      rewardHint: t('home.dailyLoop.mail.reward'),
       route: '/mail',
       glyph: '✉',
-      ctaLabel: t('dailyLoop.goRead', 'Đọc'),
+      ctaLabel: t('home.dailyLoop.goRead'),
     });
   }
 
   // 8. Breakthrough ready
-  if (badges.breakthroughReady) {
+  const breakthrough = badges.actions.find((action) => action.key === 'BREAKTHROUGH_READY');
+  if (breakthrough) {
     list.push({
       key: 'breakthrough',
-      title: t('dailyLoop.breakthrough.title', 'Đột Phá'),
+      title: t('home.dailyLoop.breakthrough.title'),
       status: 'claimable',
-      statusLabel: t('dailyLoop.status.claimable', 'Nhận ngay'),
-      rewardHint: t('dailyLoop.breakthrough.reward', 'Thăng cảnh giới + mở khoá tính năng'),
-      route: '/breakthrough',
+      statusLabel: t('home.dailyLoop.status.claimable'),
+      rewardHint: t('home.dailyLoop.breakthrough.reward'),
+      route: breakthrough.route,
       glyph: '⚡',
-      ctaLabel: t('dailyLoop.goAdvance', 'Thăng tiến'),
+      ctaLabel: t('home.dailyLoop.goAdvance'),
     });
   }
 
@@ -214,8 +210,12 @@ function statusClass(status: ActivityStatus): string {
   }
 }
 
-function go(route: string): void {
-  router.push(route).catch(() => null);
+function go(activity: DailyActivity): void {
+  if (activity.key === 'daily-login') {
+    void claimDaily();
+  } else if (activity.route) {
+    router.push(activity.route).catch(() => null);
+  }
 }
 </script>
 
@@ -227,7 +227,7 @@ function go(route: string): void {
   >
     <header class="xt-daily-loop__header">
       <h3 class="xt-daily-loop__title">
-        {{ t('dailyLoop.title', 'Hôm nay làm gì?') }}
+        {{ t('home.dailyLoop.title') }}
       </h3>
       <span class="xt-daily-loop__count">{{ activities.length }}</span>
     </header>
@@ -253,7 +253,8 @@ function go(route: string): void {
             type="button"
             class="xt-daily-loop__go"
             :data-testid="`daily-loop-go-${act.key}`"
-            @click="go(act.route)"
+            :disabled="act.key === 'daily-login' && claimingDailyLogin"
+            @click="go(act)"
           >
             {{ act.ctaLabel }}
           </button>

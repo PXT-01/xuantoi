@@ -43,12 +43,14 @@
  */
 
 import { BOSSES } from './boss';
-import { MONSTERS } from './combat';
+import { MONSTERS, SKILL_BASIC_ATTACK, type DungeonDef, type MonsterDef, type SectKey, type SkillDef } from './combat';
 import { ITEMS } from './items';
+import type { EquipSlot } from './enums';
 import { isMapRegionKey, type RegionKey } from './map-regions';
 import { QUESTS, type QuestStepDef } from './quests';
 import { realmByKey } from './realms';
 import { STORY_DIALOGUES } from './story-dialogues';
+import { getSkillTemplate } from './skill-templates';
 
 /**
  * Reward hint cho FE UI preview. **CATALOG-ONLY** — runtime claim chưa wire
@@ -60,6 +62,120 @@ export interface StoryDungeonRewardHint {
   tienNgoc?: number;
   exp?: number;
   items?: ReadonlyArray<{ itemKey: string; qty: number }>;
+}
+
+export const HAC_LAM_TRIAL_KEY = 'story_dgn_luyenkhi_hac_lam_trial';
+export const MOC_HUYEN_LAM_TRIAL_KEY = 'story_dgn_truc_co_co_thu_ky';
+export const KIM_SON_TRIAL_KEY = 'story_dgn_kim_dan_kim_son_thien_lo';
+
+export type StoryTrialMechanic = 'SHADOW_STRIKE' | 'ROOT_DRAIN' | 'ASSASSIN_STRIKE';
+
+export interface StoryCombatTrialView {
+  turns: number;
+  hp: number;
+  hpMax: number;
+  mp: number;
+  mpMax: number;
+  pillsUsed: number;
+  telegraph: StoryTrialMechanic | null;
+  mechanic?: StoryTrialMechanic;
+  minReserveMp?: number;
+  counterReady: boolean;
+}
+
+export interface StoryCombatDamageRange {
+  min: number;
+  max: number;
+}
+
+export interface StoryCombatPreparation {
+  key: 'burst' | 'endurance';
+  equippedItems: Array<{
+    itemKey: string;
+    slot: EquipSlot;
+    owned: boolean;
+    equipped: boolean;
+  }>;
+  stats: Pick<StoryCombatTrialView, 'hp' | 'hpMax' | 'mp' | 'mpMax'> & {
+    attack: number;
+    defense: number;
+  };
+  basicDamage: StoryCombatDamageRange;
+  skill: ({ key: string; mpCost: number; hpCost: number } & StoryCombatDamageRange) | null;
+  strikeDamage: StoryCombatDamageRange & { guardedMin: number; guardedMax: number };
+  counterDamage: StoryCombatDamageRange;
+  pills: Array<{ itemKey: string; qty: number; hp: number; mp: number }>;
+}
+
+export interface StoryTrialCombatDef {
+  mechanic: StoryTrialMechanic;
+  monsterKey: string;
+  hp: number;
+  attack: number;
+  defense?: number;
+  strikeInterval: number;
+  strikeMultiplier: number;
+  counterMultiplier: number;
+  strikeName: string;
+  telegraphText: string;
+  defeatText: string;
+  reserveMpRatio?: number;
+  reserveDamageMultiplier?: number;
+}
+
+/** Story opponents use realm-entry tuning independent of regional farming. */
+export const HAC_LAM_TRIAL_COMBAT = {
+  mechanic: 'SHADOW_STRIKE',
+  monsterKey: 'tich_linh_anh',
+  hp: 115,
+  attack: 21,
+  strikeInterval: 3,
+  strikeMultiplier: 4.2,
+  guardMultiplier: 0.2,
+  counterMultiplier: 2.25,
+  strikeName: 'Tịch Ảnh Trảm',
+  telegraphText: 'Tịch Linh Ảnh tụ bóng, chuẩn bị Tịch Ảnh Trảm.',
+  defeatText: 'Tịch Linh Ảnh tan biến, để lộ dấu vết Tịch Linh Chủng.',
+} satisfies StoryTrialCombatDef & { guardMultiplier: number };
+
+const STORY_TRIAL_COMBAT = new Map<string, StoryTrialCombatDef>([
+  [HAC_LAM_TRIAL_KEY, HAC_LAM_TRIAL_COMBAT],
+  [MOC_HUYEN_LAM_TRIAL_KEY, {
+    mechanic: 'ROOT_DRAIN',
+    monsterKey: 'co_thu_chi_linh',
+    hp: 115,
+    attack: 23,
+    defense: 11,
+    strikeInterval: 3,
+    strikeMultiplier: 3.8,
+    counterMultiplier: 1,
+    strikeName: 'Mộc Căn Đoạt Khí',
+    telegraphText: 'Cổ Thụ Chi Linh siết rễ, chuẩn bị Mộc Căn Đoạt Khí.',
+    defeatText: 'Cổ Thụ Chi Linh buông rễ, hé lộ ký ức Hoa Thiên Môn.',
+    reserveMpRatio: 0.35,
+    reserveDamageMultiplier: 0.25,
+  }],
+  [KIM_SON_TRIAL_KEY, {
+    mechanic: 'ASSASSIN_STRIKE',
+    monsterKey: 'tich_thien_sat_thu',
+    hp: 145,
+    attack: 28,
+    defense: 14,
+    strikeInterval: 3,
+    strikeMultiplier: 4,
+    counterMultiplier: 1.8,
+    strikeName: 'Tịch Thiên Tuyệt Sát',
+    telegraphText: 'Tịch Thiên Sát Thủ thu thế kiếm, chuẩn bị Tịch Thiên Tuyệt Sát.',
+    defeatText: 'Tịch Thiên Sát Thủ gục xuống, để lộ Thiên Lò Lệnh.',
+  }],
+]);
+
+export function storyTrialConfigByKey(key: string): StoryTrialCombatDef | undefined {
+  return STORY_TRIAL_COMBAT.get(key);
+}
+
+export function skillCanInterruptStoryTrial(skill: SkillDef): boolean {
+  return skill.type !== 'PASSIVE' && skill.key !== SKILL_BASIC_ATTACK.key && skill.atkScale > 0;
 }
 
 export interface StoryDungeonTemplateDef {
@@ -86,6 +202,8 @@ export interface StoryDungeonTemplateDef {
    * chỉ cần quest accepted.
    */
   requiredQuestStep?: string | null;
+  /** Quest step proven by clearing the dungeon. Defaults to the entry step. */
+  completionQuestStep?: string;
   /** Region key — typed union từ `map-regions.ts`. */
   regionKey: RegionKey;
   /**
@@ -141,9 +259,15 @@ export interface StoryDungeonTemplateDef {
  * (phamnhan / luyenkhi / truc_co / kim_dan). Mỗi entry reuse monster +
  * region từ catalog hiện có để **không** invariant test orphan.
  */
+export const HAU_SON_DUNGEON_KEY = 'story_dgn_phamnhan_back_mountain';
+export const HAU_SON_SEARCH_COSTS = {
+  stream: { mp: 15 },
+  tracks: { stamina: 10 },
+} as const;
+
 export const STORY_DUNGEONS: readonly StoryDungeonTemplateDef[] = [
   {
-    key: 'story_dgn_phamnhan_back_mountain',
+    key: HAU_SON_DUNGEON_KEY,
     titleI18nKey: 'story_dungeon.story_dgn_phamnhan_back_mountain.title',
     descriptionI18nKey: 'story_dungeon.story_dgn_phamnhan_back_mountain.description',
     titleVi: 'Hậu Sơn Linh Tuyền Động',
@@ -151,6 +275,7 @@ export const STORY_DUNGEONS: readonly StoryDungeonTemplateDef[] = [
       'Hậu sơn Hoa Thiên Môn — nơi đệ tử mới đối mặt yêu thú nhỏ để chứng minh chí hướng. Lăng Vân Sinh giao dạy cho con đường đầu tiên.',
     requiredQuestKey: 'phamnhan_realm_01',
     requiredQuestStep: 'step_01',
+    completionQuestStep: 'step_02',
     regionKey: 'son_coc',
     recommendedRealm: 'phamnhan',
     minRealmKey: null,
@@ -168,14 +293,15 @@ export const STORY_DUNGEONS: readonly StoryDungeonTemplateDef[] = [
     enabled: true,
   },
   {
-    key: 'story_dgn_luyenkhi_hac_lam_trial',
+    key: HAC_LAM_TRIAL_KEY,
     titleI18nKey: 'story_dungeon.story_dgn_luyenkhi_hac_lam_trial.title',
     descriptionI18nKey: 'story_dungeon.story_dgn_luyenkhi_hac_lam_trial.description',
     titleVi: 'Hắc Lâm Tâm Thử',
     descriptionVi:
-      'Rừng Hắc Lâm âm khí dày đặc — đệ tử Luyện Khí phải vượt qua tâm thử của Tích Linh Ảnh để tiếp tục chính đạo.',
+      'Rừng Hắc Lâm âm khí dày đặc — đệ tử Luyện Khí phải vượt qua tâm thử của Tịch Linh Ảnh để tiếp tục chính đạo.',
     requiredQuestKey: 'luyenkhi_main_01',
-    requiredQuestStep: 'step_02',
+    requiredQuestStep: 'step_01',
+    completionQuestStep: 'step_03',
     regionKey: 'hac_lam',
     recommendedRealm: 'luyenkhi',
     minRealmKey: 'luyenkhi',
@@ -193,14 +319,15 @@ export const STORY_DUNGEONS: readonly StoryDungeonTemplateDef[] = [
     enabled: true,
   },
   {
-    key: 'story_dgn_truc_co_co_thu_ky',
+    key: MOC_HUYEN_LAM_TRIAL_KEY,
     titleI18nKey: 'story_dungeon.story_dgn_truc_co_co_thu_ky.title',
     descriptionI18nKey: 'story_dungeon.story_dgn_truc_co_co_thu_ky.description',
     titleVi: 'Mộc Huyền Lâm — Ký Ức Cổ Thụ',
     descriptionVi:
       'Mộc Huyền Lâm thiên niên — Cổ Thụ Chi Linh giữ ký ức Hoa Thiên Môn cổ. Trúc Cơ tu sĩ tìm tới để mở khoá truyền thừa.',
     requiredQuestKey: 'truc_co_main_01',
-    requiredQuestStep: 'step_03',
+    requiredQuestStep: 'step_02',
+    completionQuestStep: 'step_03',
     regionKey: 'moc_huyen_lam',
     recommendedRealm: 'truc_co',
     minRealmKey: 'truc_co',
@@ -227,14 +354,15 @@ export const STORY_DUNGEONS: readonly StoryDungeonTemplateDef[] = [
     enabled: true,
   },
   {
-    key: 'story_dgn_kim_dan_kim_son_thien_lo',
+    key: KIM_SON_TRIAL_KEY,
     titleI18nKey: 'story_dungeon.story_dgn_kim_dan_kim_son_thien_lo.title',
     descriptionI18nKey: 'story_dungeon.story_dgn_kim_dan_kim_son_thien_lo.description',
     titleVi: 'Kim Sơn Thiên Lò Lệnh',
     descriptionVi:
-      'Kim Sơn Mạch — lò luyện đan cổ Hoa Thiên. Kim Đan tu sĩ phải hạ sát Tích Thiên Sát Thủ để giành lệnh truyền lò.',
+      'Kim Sơn Mạch — lò luyện đan cổ Hoa Thiên. Kim Đan tu sĩ phải hạ Tịch Thiên Sát Thủ để giành lệnh truyền lò.',
     requiredQuestKey: 'kim_dan_main_01',
-    requiredQuestStep: 'step_02',
+    requiredQuestStep: 'step_01',
+    completionQuestStep: 'step_02',
     regionKey: 'kim_son_mach',
     recommendedRealm: 'kim_dan',
     minRealmKey: 'kim_dan',
@@ -261,6 +389,43 @@ export const STORY_DUNGEONS: readonly StoryDungeonTemplateDef[] = [
     enabled: true,
   },
 ];
+
+export function storyTrialDungeonByKey(key: string): DungeonDef | undefined {
+  const combat = storyTrialConfigByKey(key);
+  const template = storyDungeonByKey(key);
+  if (!combat || !template?.enabled) return;
+  return {
+    key,
+    name: template.titleVi,
+    description: template.descriptionVi,
+    recommendedRealm: template.recommendedRealm,
+    regionKey: template.regionKey,
+    monsters: [combat.monsterKey],
+    staminaEntry: 0,
+  };
+}
+
+export function storyTrialMonster(monster: MonsterDef, combat: StoryTrialCombatDef = HAC_LAM_TRIAL_COMBAT): MonsterDef {
+  return {
+    ...monster,
+    hp: combat.hp,
+    atk: combat.attack,
+    def: combat.defense ?? monster.def,
+    expDrop: 0,
+    linhThachDrop: 0,
+  };
+}
+
+export function storyTrialSkillAvailable(skill: SkillDef, sectKey: SectKey | null, realmKey: string): boolean {
+  if (skill.type === 'PASSIVE' || (skill.sect !== null && skill.sect !== sectKey)) return false;
+  const realmOrder = realmByKey(realmKey)?.order ?? 0;
+  if (skill.unlockRealm && realmOrder < (realmByKey(skill.unlockRealm)?.order ?? 0)) return false;
+  return getSkillTemplate(skill.key)?.unlocks.every((requirement) => {
+    if (requirement.kind === 'realm') return realmOrder >= (realmByKey(requirement.ref)?.order ?? 0);
+    if (requirement.kind === 'sect') return requirement.ref === sectKey;
+    return true;
+  }) ?? true;
+}
 
 // ============================================================================
 // Helpers — pure (không runtime). Service consume.
@@ -405,10 +570,12 @@ export function validateStoryDungeonCatalog(): StoryDungeonCatalogIssue[] {
     const quest = QUESTS.find((q) => q.key === t.requiredQuestKey);
     if (!quest) {
       push(`requiredQuestKey ${t.requiredQuestKey} not in QUESTS`);
-    } else if (t.requiredQuestStep) {
-      const stepDef = quest.steps.find((s) => s.id === t.requiredQuestStep);
-      if (!stepDef) {
+    } else {
+      if (t.requiredQuestStep && !quest.steps.some((s) => s.id === t.requiredQuestStep)) {
         push(`requiredQuestStep ${t.requiredQuestStep} not in quest ${quest.key}`);
+      }
+      if (t.completionQuestStep && !quest.steps.some((s) => s.id === t.completionQuestStep)) {
+        push(`completionQuestStep ${t.completionQuestStep} not in quest ${quest.key}`);
       }
     }
     if (!isMapRegionKey(t.regionKey)) push(`regionKey ${t.regionKey} not RegionKey`);

@@ -313,4 +313,10 @@ Mọi mutation ghi `AdminAuditLog` qua `AdminAuditWriter` — `meta` JSON extend
 - Deploy production: `docs/DEPLOY.md`.
 - Bảo mật: `docs/SECURITY.md`.
 - Lỗi thường gặp: `docs/TROUBLESHOOTING.md`.
-- Catalog seed: `docs/SEEDING.md`, `docs/BALANCE.md`.
+- Chi tiết về danh mục seed và công thức cân bằng ở [`SEEDING.md`](./SEEDING.md) và [`BALANCE_MODEL.md`](./BALANCE_MODEL.md).
+
+## Cấp gói tài nguyên
+
+`POST /api/admin/shop-packs/users/:id/grant` nhận `{ packId }`. Route tương thích `POST /api/admin/shop/grant-pack` nhận `{ userId, packId }`. Cần phiên ADMIN và nhân vật đích. Dùng cho QA, bù trừ hoặc kiểm tra migration theo chính sách thưởng.
+
+Quà lấy từ catalog, không khấu trừ Tiên Ngọc của người chơi. Kiểm tra `SHOP_PACK_REWARD` trong ledger và `admin.shop_pack.grant` trong audit. [Chính sách thưởng](./REWARD_POLICY.md)

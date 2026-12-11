@@ -6,12 +6,17 @@
  *   - Handle `push` event: parse JSON payload from server, render
  *     `Notification` via `registration.showNotification`.
  *   - Handle `notificationclick`: focus or open `payload.url`.
+ *   - Remove the legacy API cache when upgrading the service worker.
  *
  * Payload shape (`WebPushPayload` từ `@xuantoi/shared`):
  *   { type, title, body, url?, tag?, ts }
  */
 
 /* eslint-env serviceworker */
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(caches.delete('xuantoi-api'));
+});
 
 self.addEventListener('push', (event) => {
   if (!event.data) return;

@@ -1,13 +1,16 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, Optional } from '@nestjs/common';
 import {
   CurrencyKind,
   Prisma,
   EncounterStatus,
+  StoryDungeonRunStatus,
   type Character,
   type Encounter,
+  type StoryDungeonRun,
 } from '@prisma/client';
 import {
   DUNGEONS,
+  HAC_LAM_TRIAL_COMBAT,
   ELEMENT_LOG_AMPLIFY_THRESHOLD,
   ELEMENT_LOG_DAMPEN_THRESHOLD,
   SPIRITUAL_ROOT_GRADES,
@@ -33,6 +36,12 @@ import {
   rollMonsterLoot,
   simulateActiveTalent,
   skillByKey,
+  skillCanInterruptStoryTrial,
+  storyDungeonByKey,
+  storyTrialConfigByKey,
+  storyTrialDungeonByKey,
+  storyTrialMonster,
+  storyTrialSkillAvailable,
   type DungeonDef,
   type DungeonElementProfile,
   type ElementKey,
@@ -42,8 +51,13 @@ import {
   type SkillDef,
   type SkillTag,
   type SpiritualRootGrade,
+  type StoryCombatDamageRange,
+  type StoryCombatPreparation,
+  type StoryCombatTrialView,
+  type StoryTrialCombatDef,
   type TalentDef,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { CharacterService } from '../character/character.service';
@@ -58,7 +72,7 @@ import { methodStatBonusFor } from '../character/cultivation-method.service';
 import { CultivationMethodV2Service } from '../character/cultivation-method-v2.service';
 import { ArtifactV2Service } from '../character/artifact-v2.service';
 import { aggregateEquippedMethods } from '@xuantoi/shared';
-import { InventoryService } from '../inventory/inventory.service';
+import { InventoryError, InventoryService, type EquipBonusSummary } from '../inventory/inventory.service';
 import { MissionService } from '../mission/mission.service';
 import { QuestService } from '../quest/quest.service';
 import { Phase33StoryService } from '../story-v2/story-v2.service';
@@ -102,6 +116,9 @@ export interface EncounterState {
    * = không có DOT. Reset khi `monsterIndex` thay đổi.
    */
   monsterDot?: EncounterMonsterDot;
+  trial?: StoryCombatTrialView;
+  trialStartHp?: number;
+  reward?: EncounterView['reward'];
 }
 
 export interface EncounterLogLine {
@@ -124,12 +141,146 @@ export interface EncounterView {
   monster: MonsterDef | null;
   monsterHp: number;
   monsterIndex: number;
+  revision: number;
   log: EncounterLogLine[];
   reward: { exp: string; linhThach: string; loot: EncounterRewardLoot[] } | null;
+  trial?: StoryCombatTrialView;
 }
 
 interface ActionInput {
   skillKey?: string;
+  guard?: boolean;
+  itemKey?: string;
+  expectedTurn?: number;
+  expectedRevision?: number;
+}
+
+interface SkillCombatStats {
+  bodyBonus: ReturnType<typeof computeBodyStatBonus>;
+  effPower: number;
+  effDef: number;
+  effSpirit: number;
+  talentMods: PassiveTalentMods;
+  buffMods: BuffMods;
+}
+
+interface SkillDamageModifiers {
+  playerElementMul: number;
+  talentElementMul: number;
+  buffElementMul: number;
+  monsterResistMul: number;
+  equipElementBonus: number;
+  phase142Mul: number;
+  petCombatMul: number;
+}
+
+function rollSkillDamage(
+  attack: number,
+  defense: number,
+  scale: number,
+  mods: SkillDamageModifiers,
+  counterMultiplier: number,
+  rng = Math.random,
+): number {
+  const base = rollDamage(attack, defense, scale, rng);
+  return Math.max(1, Math.round(base * mods.playerElementMul * mods.talentElementMul * mods.buffElementMul *
+    mods.phase142Mul * mods.petCombatMul * counterMultiplier));
+}
+
+function skillReplyDefense({ effSpirit, effPower, effDef }: SkillCombatStats): number {
+  return effSpirit + effPower * 0.3 + effDef;
+}
+
+function rollSkillReply(
+  char: Character,
+  monster: MonsterDef,
+  stats: SkillCombatStats,
+  attackMultiplier: number,
+  damageMultiplier: number,
+  rng = Math.random,
+): number {
+  const base = rollDamage(monster.atk * attackMultiplier, skillReplyDefense(stats), 1, rng);
+  const monsterElement = monster.element ?? null;
+  const elementMul = elementMultiplier(monsterElement, (char.primaryElement ?? null) as ElementKey | null);
+  const reduction = monsterElement ? stats.buffMods.damageReductionByElement.get(monsterElement) ?? 1 : 1;
+  return Math.max(1, Math.round(base * elementMul * reduction * (1 - stats.bodyBonus.bossDamageReduction) * damageMultiplier));
+}
+
+function buffShieldAbsorb(hpMax: number, mods: BuffMods, incoming: number): number {
+  return Math.min(Math.floor(hpMax * mods.shieldHpMaxRatio), incoming);
+}
+
+function skillBloodCost(hpMax: number, skill: SkillDef): number {
+  return skill.selfBloodCost > 0 ? Math.max(1, Math.floor(hpMax * skill.selfBloodCost)) : 0;
+}
+
+function damageRange(roll: (rng: () => number) => number): StoryCombatDamageRange {
+  return { min: roll(() => 0), max: roll(() => 0.999999) };
+}
+
+function trialVitals(character: Character) {
+  const body = computeBodyStatBonus(
+    getBodyRealmByKey(character.bodyRealmKey)?.order ?? 0,
+    character.bodyStage,
+  );
+  return { hp: character.hp, hpMax: character.hpMax + body.hpMax, mp: character.mp, mpMax: character.mpMax };
+}
+
+function trialRuleView(combat: StoryTrialCombatDef, mpMax: number) {
+  return {
+    mechanic: combat.mechanic,
+    ...(combat.reserveMpRatio ? { minReserveMp: Math.ceil(mpMax * combat.reserveMpRatio) } : {}),
+  };
+}
+
+function storyTrialReply(
+  combat: StoryTrialCombatDef | undefined,
+  trial: StoryCombatTrialView | undefined,
+  mp: number,
+  mpMax: number,
+  guard: boolean,
+  canInterrupt: boolean,
+) {
+  const charged = Boolean(combat && trial?.telegraph);
+  const guarded = guard && combat?.mechanic === 'SHADOW_STRIKE';
+  const interrupted = charged && combat?.mechanic === 'ASSASSIN_STRIKE' && canInterrupt;
+  const reserve = combat && trialRuleView(combat, mpMax).minReserveMp;
+  const heldReserve = charged && reserve !== undefined && mp >= reserve;
+  return {
+    attackMultiplier: charged ? combat?.strikeMultiplier ?? 1 : 1,
+    damageMultiplier: guarded ? HAC_LAM_TRIAL_COMBAT.guardMultiplier :
+      heldReserve ? combat?.reserveDamageMultiplier ?? 1 : 1,
+    move: charged ? `giáng ${combat?.strikeName}` : 'phản kích',
+    heldReserve,
+    interrupted,
+    opensCounter: charged && guarded || interrupted,
+  };
+}
+
+function nextTrialTurn(
+  previous: StoryCombatTrialView,
+  character: Character,
+  hp: number,
+  mp: number,
+  status: EncounterStatus,
+  combat: StoryTrialCombatDef,
+  action: { opensCounter: boolean; attacked: boolean; pillKey?: string },
+): StoryCombatTrialView {
+  const turns = previous.turns + 1;
+  const stillActive = status === EncounterStatus.ACTIVE;
+  return {
+    ...trialVitals(character),
+    ...trialRuleView(combat, character.mpMax),
+    hp,
+    mp,
+    turns,
+    pillsUsed: previous.pillsUsed + (action.pillKey ? 1 : 0),
+    telegraph: stillActive && (turns + 1) % combat.strikeInterval === 0
+      ? combat.mechanic
+      : null,
+    counterReady: stillActive && (action.opensCounter ||
+      previous.counterReady && !action.attacked),
+  };
 }
 
 /**
@@ -154,6 +305,10 @@ class CombatError extends Error {
       | 'ALREADY_IN_FIGHT'
       | 'ENCOUNTER_NOT_FOUND'
       | 'ENCOUNTER_ENDED'
+      | 'COMBAT_STATE_CHANGED'
+      | 'INVALID_COMBAT_ACTION'
+      | 'PILL_NOT_AVAILABLE'
+      | 'PILL_NOT_NEEDED'
       | 'SKILL_NOT_USABLE'
       | 'MP_LOW'
       | 'CONTROLLED'
@@ -165,6 +320,8 @@ class CombatError extends Error {
   }
 }
 
+let offsetFormatter: { timeZone: string; format: Intl.DateTimeFormat } | undefined;
+
 /**
  * Phase 12.2.A — Trả về offset của một IANA timezone tại một thời điểm cụ
  * thể, đơn vị phút. UTC → 0, Asia/Ho_Chi_Minh → 420 (UTC+07, không DST).
@@ -172,11 +329,13 @@ class CombatError extends Error {
  * cyclical import (mission depends combat catalog meta).
  */
 function tzOffsetMinutes(tz: string, at: Date): number {
-  const fmt = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    timeZoneName: 'longOffset',
-  });
-  const parts = fmt.formatToParts(at);
+  if (offsetFormatter?.timeZone !== tz) {
+    offsetFormatter = {
+      timeZone: tz,
+      format: new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }),
+    };
+  }
+  const parts = offsetFormatter.format.formatToParts(at);
   const name = parts.find((p) => p.type === 'timeZoneName')?.value ?? '';
   const m = name.match(/GMT([+-])(\d{2}):(\d{2})/);
   if (!m) return 0;
@@ -217,10 +376,10 @@ export class CombatService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimeService,
-    private readonly chars: CharacterService,
+    @Inject(forwardRef(() => CharacterService)) private readonly chars: CharacterService,
     private readonly inventory: InventoryService,
     private readonly currency: CurrencyService,
-    private readonly missions: MissionService,
+    @Inject(forwardRef(() => MissionService)) private readonly missions: MissionService,
     @Optional() private readonly characterSkill?: CharacterSkillService,
     @Optional() private readonly achievements?: AchievementService,
     @Optional() private readonly talents?: TalentService,
@@ -266,64 +425,216 @@ export class CombatService {
     return e ? this.toView(e) : null;
   }
 
-  async start(userId: string, dungeonKey: string): Promise<EncounterView> {
-    const char = await this.prisma.character.findUnique({ where: { userId } });
-    if (!char) throw new CombatError('NO_CHARACTER');
-    const dungeon = dungeonByKey(dungeonKey);
-    if (!dungeon) throw new CombatError('DUNGEON_NOT_FOUND');
+  async getLatest(characterId: string, dungeonKey: string): Promise<EncounterView | null> {
+    if (!dungeonByKey(dungeonKey)) throw new CombatError('DUNGEON_NOT_FOUND');
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { characterId, dungeonKey },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    return encounter ? this.toView(encounter) : null;
+  }
 
-    // Phase 12.2.A — Enforce `DungeonDef.dailyLimit` server-side. Catalog
-    // metadata (PR #397 Phase 10 PR-3 forward-compat) đến giờ chỉ được test
-    // ở shared layer; runtime chưa gate → players grind vô hạn (trái với
-    // BALANCE_MODEL.md §5.2). Đếm encounter row trong cửa sổ DAILY VN tz
-    // (00:00 ICT → 00:00 ICT next day) — bao gồm cả status ABANDONED/LOST/
-    // WON để slot daily đã "tiêu" không refund khi player rút sớm.
-    if (typeof dungeon.dailyLimit === 'number' && dungeon.dailyLimit > 0) {
-      const tz = getCombatResetTz();
-      const dayStart = startOfLocalDay(new Date(), tz);
-      const todayCount = await this.prisma.encounter.count({
-        where: {
-          characterId: char.id,
-          dungeonKey,
-          createdAt: { gte: dayStart },
-        },
-      });
-      if (todayCount >= dungeon.dailyLimit) {
-        throw new CombatError('DUNGEON_DAILY_LIMIT_REACHED');
-      }
+  async getStoryTrialEncounter(
+    db: Prisma.TransactionClient,
+    run: StoryDungeonRun,
+  ): Promise<EncounterView | null> {
+    const encounter = await db.encounter.findFirst({
+      where: { id: run.id, characterId: run.characterId, dungeonKey: run.templateKey },
+    });
+    if (!encounter) return null;
+    const view = this.toView(encounter);
+    if (view.trial && encounter.status === EncounterStatus.ACTIVE) {
+      const character = await db.character.findUniqueOrThrow({ where: { id: run.characterId } });
+      Object.assign(view.trial, trialVitals(character));
     }
+    return view;
+  }
 
-    if (char.stamina < dungeon.staminaEntry) throw new CombatError('STAMINA_LOW');
-
-    const existing = await this.prisma.encounter.findFirst({
-      where: { characterId: char.id, status: EncounterStatus.ACTIVE },
+  /** The story service owns the quest gate and holds the character lock. */
+  async startStoryTrialTx(
+    tx: Prisma.TransactionClient,
+    run: StoryDungeonRun,
+  ): Promise<EncounterView> {
+    const dungeon = storyTrialDungeonByKey(run.templateKey);
+    const config = storyTrialConfigByKey(run.templateKey);
+    const baseMonster = dungeon ? monsterByKey(dungeon.monsters[0]) : undefined;
+    if (!dungeon || !config || !baseMonster) throw new CombatError('DUNGEON_NOT_FOUND');
+    const existing = await this.getStoryTrialEncounter(tx, run);
+    if (existing) return existing;
+    const active = await tx.encounter.findFirst({
+      where: { characterId: run.characterId, status: EncounterStatus.ACTIVE },
+      select: { id: true },
     });
-    if (existing) throw new CombatError('ALREADY_IN_FIGHT');
-
-    const firstMonster = monsterByKey(dungeon.monsters[0]);
-    if (!firstMonster) throw new CombatError('DUNGEON_NOT_FOUND');
-
-    await this.prisma.character.update({
-      where: { id: char.id },
-      data: { stamina: char.stamina - dungeon.staminaEntry },
-    });
-
-    const state: EncounterState = { monsterIndex: 0, monsterHp: firstMonster.hp };
-    const log: EncounterLogLine[] = [
-      {
-        side: 'system',
-        text: `Đạo hữu vào ${dungeon.name}, đối diện ${firstMonster.name} (Lv.${firstMonster.level}).`,
-        ts: Date.now(),
+    if (active) throw new CombatError('ALREADY_IN_FIGHT');
+    const character = await tx.character.findUniqueOrThrow({ where: { id: run.characterId } });
+    const monster = storyTrialMonster(baseMonster, config);
+    const state: EncounterState = {
+      monsterIndex: 0,
+      monsterHp: monster.hp,
+      trialStartHp: character.hp,
+      trial: {
+        ...trialVitals(character),
+        ...trialRuleView(config, character.mpMax),
+        turns: 0,
+        pillsUsed: 0,
+        telegraph: null,
+        counterReady: false,
       },
-    ];
-
-    const enc = await this.prisma.encounter.create({
+    };
+    const log: EncounterLogLine[] = [{
+      side: 'system',
+      text: `${monster.name} lộ diện ở trận tâm.`,
+      ts: Date.now(),
+    }];
+    const encounter = await tx.encounter.create({
       data: {
-        characterId: char.id,
-        dungeonKey,
+        id: run.id,
+        characterId: run.characterId,
+        dungeonKey: dungeon.key,
         state: state as unknown as Prisma.InputJsonValue,
         log: log as unknown as Prisma.InputJsonValue,
       },
+    });
+    return this.toView(encounter);
+  }
+
+  async previewStoryTrial(userId: string, dungeonKey: string): Promise<StoryCombatPreparation[]> {
+    const dungeon = storyTrialDungeonByKey(dungeonKey);
+    const baseMonster = dungeon ? monsterByKey(dungeon.monsters[0]) : undefined;
+    if (!baseMonster) throw new CombatError('DUNGEON_NOT_FOUND');
+    const char = await this.prisma.character.findUnique({ where: { userId } });
+    if (!char) throw new CombatError('NO_CHARACTER');
+    const monster = storyTrialMonster(baseMonster);
+    const sectKey = await this.resolveSectKey(char.sectId);
+    const burstSkill = sectKey === 'tu_la' ? 'huyet_te_chi_thuat' :
+      sectKey === 'thanh_van' ? 'kiem_khi_chem' : 'ngung_thien_chuong';
+    const options = [
+      { key: 'burst', itemKeys: ['so_kiem'], skillKey: burstSkill, pillKey: 'linh_lo_dan' },
+      { key: 'endurance', itemKeys: ['so_kiem', 'pham_giap'], skillKey: null, pillKey: 'huyet_chi_dan' },
+    ] as const;
+    const pillRows = await this.prisma.inventoryItem.groupBy({
+      by: ['itemKey'],
+      where: {
+        characterId: char.id,
+        itemKey: { in: options.map((option) => option.pillKey) },
+        equippedSlot: null,
+        locked: false,
+      },
+      _sum: { qty: true },
+    });
+    const vitals = trialVitals(char);
+    return Promise.all(options.map(async (option) => {
+      const gear = await this.inventory.previewCombatEquipment(char.id, option.itemKeys);
+      const stats = await this.skillCombatStats(char, gear.bonus);
+      const basicMods = await this.skillDamageModifiers(char, monster, SKILL_BASIC_ATTACK, stats, gear.elementBonus);
+      const basic = this.characterSkill
+        ? await this.characterSkill.getEffectiveSkillFor(char.id, SKILL_BASIC_ATTACK) : baselineEffective(SKILL_BASIC_ATTACK);
+      const attackDamage = (scale: number, mods: SkillDamageModifiers, counter = 1) => damageRange((rng) =>
+        rollSkillDamage(stats.effPower, monster.def, scale, mods, counter, rng),
+      );
+      const incomingDamage = (guard: boolean) => damageRange((rng) => {
+        const gross = rollSkillReply(char, monster, stats, HAC_LAM_TRIAL_COMBAT.strikeMultiplier,
+          guard ? HAC_LAM_TRIAL_COMBAT.guardMultiplier : 1, rng);
+        return stats.buffMods.invulnActive ? 0 : gross - buffShieldAbsorb(vitals.hpMax, stats.buffMods, gross);
+      });
+      const unguarded = incomingDamage(false);
+      const guarded = incomingDamage(true);
+      const chosenSkill = option.skillKey ? skillByKey(option.skillKey) : undefined;
+      let skill: StoryCombatPreparation['skill'] = null;
+      if (chosenSkill && storyTrialSkillAvailable(chosenSkill, sectKey, char.realmKey)) {
+        const effective = this.characterSkill
+          ? await this.characterSkill.getEffectiveSkillFor(char.id, chosenSkill) : baselineEffective(chosenSkill);
+        const mods = await this.skillDamageModifiers(char, monster, chosenSkill, stats, gear.elementBonus);
+        skill = {
+          key: chosenSkill.key,
+          mpCost: effective.mpCost,
+          hpCost: skillBloodCost(vitals.hpMax, chosenSkill),
+          ...attackDamage(effective.atkScale, mods),
+        };
+      }
+      const pill = itemByKey(option.pillKey)?.effect;
+      return {
+        key: option.key,
+        equippedItems: gear.equippedItems,
+        stats: { ...vitals, attack: stats.effPower, defense: skillReplyDefense(stats) },
+        basicDamage: attackDamage(basic.atkScale, basicMods),
+        strikeDamage: { ...unguarded, guardedMin: guarded.min, guardedMax: guarded.max },
+        counterDamage: attackDamage(basic.atkScale, basicMods, HAC_LAM_TRIAL_COMBAT.counterMultiplier),
+        skill,
+        pills: [{
+          itemKey: option.pillKey,
+          qty: pillRows.find((entry) => entry.itemKey === option.pillKey)?._sum.qty ?? 0,
+          hp: pill?.hp ?? 0,
+          mp: pill?.mp ?? 0,
+        }],
+      };
+    }));
+  }
+
+  async start(userId: string, dungeonKey: string): Promise<EncounterView> {
+    const owner = await this.prisma.character.findUnique({ where: { userId }, select: { id: true } });
+    if (!owner) throw new CombatError('NO_CHARACTER');
+    const dungeon = dungeonByKey(dungeonKey);
+    if (!dungeon) throw new CombatError('DUNGEON_NOT_FOUND');
+
+    const enc = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, owner.id);
+      const char = await tx.character.findUnique({ where: { id: owner.id } });
+      if (!char) throw new CombatError('NO_CHARACTER');
+
+      // Phase 12.2.A — Enforce `DungeonDef.dailyLimit` server-side. Catalog
+      // metadata (PR #397 Phase 10 PR-3 forward-compat) đến giờ chỉ được test
+      // ở shared layer; runtime chưa gate → players grind vô hạn (trái với
+      // BALANCE_MODEL.md §5.2). Đếm encounter row trong cửa sổ DAILY VN tz
+      // (00:00 ICT → 00:00 ICT next day) — bao gồm cả status ABANDONED/LOST/
+      // WON để slot daily đã "tiêu" không refund khi player rút sớm.
+      if (typeof dungeon.dailyLimit === 'number' && dungeon.dailyLimit > 0) {
+        const tz = getCombatResetTz();
+        const dayStart = startOfLocalDay(new Date(), tz);
+        const todayCount = await tx.encounter.count({
+          where: {
+            characterId: char.id,
+            dungeonKey,
+            createdAt: { gte: dayStart },
+          },
+        });
+        if (todayCount >= dungeon.dailyLimit) {
+          throw new CombatError('DUNGEON_DAILY_LIMIT_REACHED');
+        }
+      }
+
+      if (char.stamina < dungeon.staminaEntry) throw new CombatError('STAMINA_LOW');
+
+      const existing = await tx.encounter.findFirst({
+        where: { characterId: char.id, status: EncounterStatus.ACTIVE },
+      });
+      if (existing) throw new CombatError('ALREADY_IN_FIGHT');
+
+      const firstMonster = monsterByKey(dungeon.monsters[0]);
+      if (!firstMonster) throw new CombatError('DUNGEON_NOT_FOUND');
+
+      await tx.character.update({
+        where: { id: char.id },
+        data: { stamina: char.stamina - dungeon.staminaEntry },
+      });
+
+      const state: EncounterState = { monsterIndex: 0, monsterHp: firstMonster.hp };
+      const log: EncounterLogLine[] = [
+        {
+          side: 'system',
+          text: `Đạo hữu vào ${dungeon.name}, đối diện ${firstMonster.name} (Lv.${firstMonster.level}).`,
+          ts: Date.now(),
+        },
+      ];
+
+      return tx.encounter.create({
+        data: {
+          characterId: char.id,
+          dungeonKey,
+          state: state as unknown as Prisma.InputJsonValue,
+          log: log as unknown as Prisma.InputJsonValue,
+        },
+      });
     });
 
     const charState = await this.chars.findByUser(userId);
@@ -334,64 +645,50 @@ export class CombatService {
   async action(userId: string, encounterId: string, input: ActionInput): Promise<EncounterView> {
     const char = await this.prisma.character.findUnique({ where: { userId } });
     if (!char) throw new CombatError('NO_CHARACTER');
-    if (char.stamina < STAMINA_PER_ACTION) throw new CombatError('STAMINA_LOW');
-
     const enc = await this.prisma.encounter.findUnique({ where: { id: encounterId } });
     if (!enc || enc.characterId !== char.id) throw new CombatError('ENCOUNTER_NOT_FOUND');
-    if (enc.status !== EncounterStatus.ACTIVE) throw new CombatError('ENCOUNTER_ENDED');
-
-    const dungeon = dungeonByKey(enc.dungeonKey);
+    const trialDungeon = storyTrialDungeonByKey(enc.dungeonKey);
+    const config = trialDungeon ? storyTrialConfigByKey(enc.dungeonKey) : undefined;
+    const dungeon = trialDungeon ?? dungeonByKey(enc.dungeonKey);
     if (!dungeon) throw new CombatError('DUNGEON_NOT_FOUND');
     const state = enc.state as unknown as EncounterState;
-    const monster = monsterByKey(dungeon.monsters[state.monsterIndex]);
-    if (!monster) throw new CombatError('DUNGEON_NOT_FOUND');
-
-    // Phase 11.7.D — Active talent fallback: nếu skillKey không phải SkillDef
-    // nhưng là active TalentDef → route sang flow riêng. `skillByKey` null +
-    // `getTalentDef` non-null → talent path. Validate ownership qua
-    // `TalentService.listLearned` + MP cost + execute via simulateActiveTalent.
-    if (input.skillKey) {
-      const directSkill = skillByKey(input.skillKey);
-      if (!directSkill) {
-        const talentDef = getTalentDef(input.skillKey);
-        if (talentDef) {
-          if (talentDef.type !== 'active' || !talentDef.activeEffect) {
-            throw new CombatError('TALENT_NOT_ACTIVE');
-          }
-          return this.actionViaActiveTalent(
-            userId,
-            encounterId,
-            char,
-            enc,
-            dungeon,
-            state,
-            monster,
-            talentDef,
-          );
-        }
+    const revision = ((enc.log as unknown as EncounterLogLine[]) ?? []).length;
+    if (!state.trial && input.expectedRevision !== undefined && input.expectedRevision !== revision) {
+      throw new CombatError('COMBAT_STATE_CHANGED');
+    }
+    if (state.trial) {
+      if ([input.skillKey, input.guard, input.itemKey].filter(Boolean).length > 1 ||
+          (input.guard && config?.mechanic !== 'SHADOW_STRIKE')) {
+        throw new CombatError('INVALID_COMBAT_ACTION');
       }
+      if (input.expectedTurn === undefined || input.expectedTurn > state.trial.turns) {
+        throw new CombatError('COMBAT_STATE_CHANGED');
+      }
+      if (input.expectedTurn < state.trial.turns) return this.toView(enc);
+    } else if (input.guard || input.itemKey) {
+      throw new CombatError('INVALID_COMBAT_ACTION');
     }
+    if (enc.status !== EncounterStatus.ACTIVE) throw new CombatError('ENCOUNTER_ENDED');
+    if (!state.trial && char.stamina < STAMINA_PER_ACTION) throw new CombatError('STAMINA_LOW');
+    const baseMonster = monsterByKey(dungeon.monsters[state.monsterIndex]);
+    if (!baseMonster) throw new CombatError('DUNGEON_NOT_FOUND');
+    const monster = config ? storyTrialMonster(baseMonster, config) : baseMonster;
 
-    const sectKey = await this.resolveSectKey(char.sectId);
-    const skill: SkillDef = input.skillKey
-      ? skillByKey(input.skillKey) ?? SKILL_BASIC_ATTACK
-      : SKILL_BASIC_ATTACK;
-    if (skill.sect !== null && skill.sect !== sectKey) {
-      throw new CombatError('SKILL_NOT_USABLE');
+    try {
+      return await this.resolveTurn(userId, char, enc, dungeon, state, monster, input, config);
+    } catch (error) {
+      if (state.trial && error instanceof CombatError &&
+          (error.code === 'COMBAT_STATE_CHANGED' || error.code === 'ENCOUNTER_ENDED')) {
+        const latest = await this.prisma.encounter.findUnique({ where: { id: encounterId } });
+        const trial = latest && (latest.state as unknown as EncounterState).trial;
+        if (latest && trial && trial.turns > state.trial.turns) return this.toView(latest);
+      }
+      throw error;
     }
+  }
 
-    // Phase 11.2.B — compose mastery effect. Legacy character (no
-    // CharacterSkill row) → masteryLevel = 0 → no bonus. Service không
-    // injected (legacy DI) → fallback baseline.
-    const effective: EffectiveSkill = this.characterSkill
-      ? await this.characterSkill.getEffectiveSkillFor(char.id, skill)
-      : baselineEffective(skill);
-
-    let charHp = char.hp;
-    let charMp = char.mp;
-    if (charMp < effective.mpCost) throw new CombatError('MP_LOW');
-
-    const equip = await this.inventory.equipBonus(char.id);
+  private async skillCombatStats(char: Character, equipOverride?: EquipBonusSummary): Promise<SkillCombatStats> {
+    const equip = equipOverride ?? await this.inventory.equipBonus(char.id);
     const bodyBonus = computeBodyStatBonus(
       getBodyRealmByKey(char.bodyRealmKey)?.order ?? 0,
       char.bodyStage,
@@ -412,16 +709,6 @@ export class CombatService {
     const buffMods: BuffMods = this.buffs
       ? await this.buffs.getMods(char.id)
       : composeBuffMods([]);
-    // Phase 11.X.O — Buff control (root/stun/silence) block player action.
-    // `controlTurnsMax > 0` khi có active control debuff trong DB
-    // (`debuff_root_thuy` 3 turns, `debuff_stun_tho` 1 turn, `debuff_silence_kim`
-    // 2 turns). Identity (0, no-op) khi service không injected hoặc không có
-    // control debuff. Throw EARLY trước mọi state mutation: encounter status,
-    // character HP/MP/stamina, ledger row đều không đụng tới. Player nhận lại
-    // CombatError('CONTROLLED') và phải chờ debuff hết hạn (expiresAt sweep).
-    if (buffMods.controlTurnsMax > 0) {
-      throw new CombatError('CONTROLLED');
-    }
     // Phase 11.9.C — Title flavor stat mods compose. No equipped title or
     // service không injected → identity baseline (atkMul=defMul=spiritMul=1).
     // Multiplicative compose với linh căn × talent × buff (Phase 11.3.C/11.7.C/11.8.C).
@@ -495,10 +782,18 @@ export class CombatService {
     // wiring; suppress unused warning by referencing once.
     void artifactV2Spirit;
 
-    const log: EncounterLogLine[] = [
-      ...((enc.log as unknown as EncounterLogLine[]) ?? []),
-    ];
+    const effSpirit =
+      (char.spirit + equip.spiritBonus) * talentMods.spiritMul * buffMods.spiritMul * titleMods.spiritMul;
+    return { bodyBonus, effPower, effDef, effSpirit, talentMods, buffMods };
+  }
 
+  private async skillDamageModifiers(
+    char: Character,
+    monster: MonsterDef,
+    skill: SkillDef,
+    { effPower, talentMods, buffMods }: SkillCombatStats,
+    gearElementBonus?: (element: ElementKey | null) => number,
+  ): Promise<SkillDamageModifiers> {
     // Phase 11.3.B — Linh căn / Ngũ Hành element wire.
     // characterSkillElementBonus = elementMultiplier(skill,target) + character
     // primary +0.10 / secondary +0.05 nếu skill cùng hệ. Legacy character
@@ -542,14 +837,11 @@ export class CombatService {
       monster.elementalResist,
       skillElement,
     );
-    const equipElementBonus = await this.inventory.equipElementalAtkBonus(
-      char.id,
-      skillElement,
-    );
+    const equipElementBonus = gearElementBonus
+      ? gearElementBonus(skillElement)
+      : await this.inventory.equipElementalAtkBonus(char.id, skillElement);
     const phase142Mul = monsterResistMul * (1 + equipElementBonus);
 
-    // — Player attack (Phase 11.2.B — atkScale + mpCost từ mastery curve)
-    const dmgBase = rollDamage(effPower, monster.def, effective.atkScale);
     // Phase 44.2 — Pet PvE/DUNGEON combat bonus. Công thức contribution:
     //   contribFrac = clamp(petAtk / effPower, 0, dmgCap/100)
     //   petCombatMul = 1 + contribFrac
@@ -571,30 +863,125 @@ export class CombatService {
         petCombatMul = 1.0;
       }
     }
-    const dmg = Math.max(
-      1,
-      Math.round(
-        dmgBase *
-          playerElementMul *
-          talentElementMul *
-          buffElementMul *
-          phase142Mul *
-          petCombatMul,
-      ),
-    );
+    return { playerElementMul, talentElementMul, buffElementMul, monsterResistMul, equipElementBonus, phase142Mul, petCombatMul };
+  }
+
+  private async resolveTurn(
+    userId: string,
+    char: Character,
+    enc: Encounter,
+    dungeon: DungeonDef,
+    state: EncounterState,
+    monster: MonsterDef,
+    input: ActionInput,
+    config: StoryTrialCombatDef | undefined,
+  ): Promise<EncounterView> {
+    const { guard, itemKey } = input;
+    const pill = itemKey ? itemByKey(itemKey) : undefined;
+    if (itemKey && (!pill || !pill.effect ||
+        (pill.kind !== 'PILL_HP' && pill.kind !== 'PILL_MP') ||
+        (!pill.effect.hp && !pill.effect.mp) ||
+        Object.keys(pill.effect).some((key) => key !== 'hp' && key !== 'mp') ||
+        (pill.targetRealmOrder ?? 0) > (realmByKey(char.realmKey)?.order ?? 0))) {
+      throw new CombatError('PILL_NOT_AVAILABLE');
+    }
+
+    // Phase 11.7.D — Active talent fallback: nếu skillKey không phải SkillDef
+    // nhưng là active TalentDef → route sang flow riêng. `skillByKey` null +
+    // `getTalentDef` non-null → talent path. Validate ownership qua
+    // `TalentService.listLearned` + MP cost + execute via simulateActiveTalent.
+    const directSkill = input.skillKey ? skillByKey(input.skillKey) : undefined;
+    if (input.skillKey && !directSkill) {
+      const talentDef = getTalentDef(input.skillKey);
+      if (talentDef) {
+        if (talentDef.type !== 'active' || !talentDef.activeEffect) {
+          throw new CombatError('TALENT_NOT_ACTIVE');
+        }
+        return this.actionViaActiveTalent(
+          userId,
+          char,
+          enc,
+          dungeon,
+          state,
+          monster,
+          talentDef,
+          config,
+        );
+      }
+      if (state.trial) throw new CombatError('SKILL_NOT_USABLE');
+    }
+
+    const sectKey = await this.resolveSectKey(char.sectId);
+    const skill = directSkill ?? SKILL_BASIC_ATTACK;
+    if (skill.sect !== null && skill.sect !== sectKey) {
+      throw new CombatError('SKILL_NOT_USABLE');
+    }
+    if (state.trial && !storyTrialSkillAvailable(skill, sectKey, char.realmKey)) {
+      throw new CombatError('SKILL_NOT_USABLE');
+    }
+
+    // Phase 11.2.B — compose mastery effect. Legacy character (no
+    // CharacterSkill row) → masteryLevel = 0 → no bonus. Service không
+    // injected (legacy DI) → fallback baseline.
+    const effective: EffectiveSkill = this.characterSkill
+      ? await this.characterSkill.getEffectiveSkillFor(char.id, skill)
+      : baselineEffective(skill);
+
+    let charHp = char.hp;
+    let charMp = char.mp;
+    if (charMp < effective.mpCost) throw new CombatError('MP_LOW');
+
+    const stats = await this.skillCombatStats(char);
+    const { bodyBonus, effPower, buffMods, talentMods } = stats;
+    // Phase 11.X.O — Buff control (root/stun/silence) block player action.
+    // `controlTurnsMax > 0` khi có active control debuff trong DB
+    // (`debuff_root_thuy` 3 turns, `debuff_stun_tho` 1 turn, `debuff_silence_kim`
+    // 2 turns). Identity (0, no-op) khi service không injected hoặc không có
+    // control debuff. Throw EARLY trước mọi state mutation: encounter status,
+    // character HP/MP/stamina, ledger row đều không đụng tới. Player nhận lại
+    // CombatError('CONTROLLED') và phải chờ debuff hết hạn (expiresAt sweep).
+    if (buffMods.controlTurnsMax > 0) {
+      throw new CombatError('CONTROLLED');
+    }
+
+    const log: EncounterLogLine[] = [
+      ...((enc.log as unknown as EncounterLogLine[]) ?? []),
+    ];
+
+    const multipliers = await this.skillDamageModifiers(char, monster, skill, stats);
+    const { playerElementMul, monsterResistMul, equipElementBonus } = multipliers;
+    const skillElement = skill.element ?? null;
+    const attacked = !guard && !pill;
+    const counterMultiplier = state.trial?.counterReady ? config?.counterMultiplier ?? 1 : 1;
+    const dmg = attacked ? rollSkillDamage(effPower, monster.def, effective.atkScale, multipliers, counterMultiplier) : 0;
     let monsterHp = state.monsterHp - dmg;
     charMp -= effective.mpCost;
     const effectiveHpMax = char.hpMax + bodyBonus.hpMax;
-    if (skill.selfBloodCost > 0) {
-      const lose = Math.max(1, Math.floor(effectiveHpMax * skill.selfBloodCost));
+    const lose = skillBloodCost(effectiveHpMax, skill);
+    if (lose > 0) {
       charHp = Math.max(1, charHp - lose);
       log.push({ side: 'player', text: `Hi sinh ${lose} HP để dụng ${skill.name}.`, ts: Date.now() });
     }
-    log.push({
-      side: 'player',
-      text: `Đạo hữu tung ${skill.name}, gây ${dmg} sát thương lên ${monster.name}.`,
-      ts: Date.now(),
-    });
+    if (attacked) {
+      log.push({
+        side: 'player',
+        text: `Đạo hữu tung ${skill.name}, gây ${dmg} sát thương lên ${monster.name}.`,
+        ts: Date.now(),
+      });
+    } else if (guard) {
+      log.push({ side: 'player', text: 'Đạo hữu thủ thế.', ts: Date.now() });
+    } else if (pill?.effect) {
+      const nextHp = Math.min(effectiveHpMax, charHp + (pill.effect.hp ?? 0));
+      const nextMp = Math.min(char.mpMax, charMp + (pill.effect.mp ?? 0));
+      if (nextHp <= charHp && nextMp <= charMp) throw new CombatError('PILL_NOT_NEEDED');
+      log.push({
+        side: 'player',
+        text: `Dùng ${pill.name}, hồi ${nextHp - charHp} HP và ${nextMp - charMp} MP.`,
+        ts: Date.now(),
+      });
+      charHp = nextHp;
+      charMp = nextMp;
+    }
 
     // Phase 14.2.C — Skill identity tag dispatch.
     // `skillTags` mặc định `[]` cho legacy skill (backward-compat).
@@ -706,10 +1093,11 @@ export class CombatService {
     // trên. Đính kèm vào nextState ngay từ đầu, sẽ bị reset ở nhánh monster
     // chết (chuyển monster mới hoặc WON).
     let nextState: EncounterState = { ...state, monsterHp, monsterDot: nextMonsterDot };
-    let reward: EncounterView['reward'] = null;
     let expGain = 0n;
     let linhThachGain = 0n;
 
+    const response = storyTrialReply(config, state.trial, charMp, char.mpMax, guard === true,
+      attacked && skillCanInterruptStoryTrial(skill));
     if (monsterHp <= 0) {
       // Phase 11.7.C — Talent expMul (exp_bonus) + dropMul (drop_bonus) wire.
       // Floor để giữ BigInt deterministic, mul = 1 → identity (no change).
@@ -720,7 +1108,8 @@ export class CombatService {
       );
       log.push({
         side: 'system',
-        text: `${monster.name} đổ xuống — đắc thủ ${expDropEff} EXP, ${linhThachDropEff} linh thạch.`,
+        text: config?.defeatText ??
+          `${monster.name} đổ xuống — đắc thủ ${expDropEff} EXP, ${linhThachDropEff} linh thạch.`,
         ts: Date.now(),
       });
       expGain += BigInt(expDropEff);
@@ -749,53 +1138,14 @@ export class CombatService {
           });
         }
       }
-    } else {
-      // — Monster counter-attack (Phase 11.3.B — element vs character primary)
-      // Phase 11.8.C — spiritMul buff wire vào defense calc.
-      // Phase 11.9.C — title spiritMul compose (mythic/legendary title flavor).
-      // Phase 11.4.D — equip.spiritBonus (item base spirit + gem spirit socket
-      // bonus + refine multiplier, đã compute ở `inventory.equipBonus`) cộng
-      // additive vào base spirit, sau đó multiply với buff/title spiritMul.
-      // Cùng pattern (base + flat) × multipliers như atk: line 232.
-      // Phase 11.X.U — talent spiritMul wire. `composePassiveTalentMods`
-      // produces `spiritMul` từ `kind=stat_mod, statTarget=spirit`. Hiện tại
-      // catalog không có talent producer (talent_kim_thien_co=atk,
-      // talent_thuy_long_an=hpMax, talent_tho_son_tuong=def, etc.) → identity
-      // 1.0 → zero balance impact. Wire để pattern coverage nhất quán với
-      // atkMul/defMul/damageBonusByElement/dropMul/expMul đã wire (#251) và
-      // future-proof cho talent spirit producer (vd `talent_huyen_thuy_tam`
-      // future +10% spirit). Service không inject (legacy DI/test fixture)
-      // → talentMods=identity baseline → no-op.
-      const effSpirit =
-        (char.spirit + equip.spiritBonus) *
-        talentMods.spiritMul *
-        buffMods.spiritMul *
-        titleMods.spiritMul;
-      const replyBase = rollDamage(monster.atk, effSpirit + effPower * 0.3 + effDef, 1);
-      const monsterElementMul = elementMultiplier(
-        (monster.element ?? null) as ElementKey | null,
-        (char.primaryElement ?? null) as ElementKey | null,
-      );
-      // Phase 11.8.C — damageReductionByElement buff wire: reduce incoming
-      // damage from monster's element. Identity (1.0) khi no buff hoặc
-      // monster element không match.
-      const monsterElemKey = (monster.element ?? null) as ElementKey | null;
-      const buffDmgReduction =
-        monsterElemKey !== null
-          ? buffMods.damageReductionByElement.get(monsterElemKey) ?? 1
-          : 1;
-      const reply = Math.max(
-        1,
-        Math.round(
-          replyBase *
-            monsterElementMul *
-            buffDmgReduction *
-            (1 - bodyBonus.bossDamageReduction),
-        ),
-      );
+    } else if (!response.interrupted) {
+      const reply = rollSkillReply(char, monster, stats, response.attackMultiplier, response.damageMultiplier);
+      if (response.heldReserve) {
+        log.push({ side: 'system', text: 'Linh lực dự trữ giúp chống lại Mộc Căn Đoạt Khí.', ts: Date.now() });
+      }
       log.push({
         side: 'monster',
-        text: `${monster.name} phản kích, gây ${reply} sát thương.`,
+        text: `${monster.name} ${response.move}, gây ${reply} sát thương.`,
         ts: Date.now(),
       });
       // Phase 11.X.V — Buff invuln (kind=invuln) override: nullify all
@@ -833,8 +1183,7 @@ export class CombatService {
         // shieldHpMaxRatio = 0 → no absorb. Identity (0, no-op) khi service
         // không injected hoặc no shield buff. KHÔNG mutate buff DB row —
         // duration-based, không depletion-based.
-        const shieldAbsorb = Math.floor(effectiveHpMax * buffMods.shieldHpMaxRatio);
-        const absorbed = Math.min(shieldAbsorb, remainingReply);
+        const absorbed = buffShieldAbsorb(effectiveHpMax, buffMods, remainingReply);
         const netReply = remainingReply - absorbed;
         if (absorbed > 0) {
           log.push({
@@ -882,221 +1231,22 @@ export class CombatService {
       }
     }
 
-    // Persist encounter & character.
-    await this.prisma.encounter.update({
-      where: { id: enc.id },
-      data: {
-        status: nextStatus,
-        state: nextState as unknown as Prisma.InputJsonValue,
-        log: log as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    const newStamina = Math.max(0, char.stamina - STAMINA_PER_ACTION);
-    const updateChar: Prisma.CharacterUpdateInput = {
+    return this.settleTurn({
+      userId,
+      character: char,
+      encounter: enc,
+      dungeon,
+      monster,
+      monsterDefeated: monsterHp <= 0,
+      status: nextStatus,
+      state: nextState,
+      log,
       hp: charHp,
       mp: charMp,
-      stamina: newStamina,
-    };
-    if (expGain > 0n) updateChar.exp = { increment: expGain };
-
-    // Bao trong tx để character.update + ledger row + talent cooldown
-    // tick cùng commit/rollback.
-    await this.prisma.$transaction(async (tx) => {
-      await tx.character.update({ where: { id: char.id }, data: updateChar });
-      if (linhThachGain > 0n) {
-        await this.currency.applyTx(tx, {
-          characterId: char.id,
-          currency: CurrencyKind.LINH_THACH,
-          delta: linhThachGain,
-          reason: 'COMBAT_LOOT',
-          refType: 'Encounter',
-          refId: enc.id,
-          meta: {
-            dungeonKey: dungeon.key,
-            status: nextStatus,
-          },
-        });
-      }
-      // Phase 11.7.E — decrement talent active cooldown sau mỗi action
-      // skill flow. Active talent KHÔNG cast turn này vẫn tick down.
-      if (this.talents) {
-        await this.talents.decrementAllCooldowns(tx, char.id);
-      }
+      expGain,
+      linhThachGain,
+      trialAction: { opensCounter: response.opensCounter, attacked, pillKey: pill?.key },
     });
-
-    const lootView: EncounterRewardLoot[] = [];
-    if (nextStatus === EncounterStatus.WON) {
-      // Phase 12.4 — ưu tiên monster.lootTable (boss/elite override)
-      const monsterLoot = rollMonsterLoot(monster.key, 2);
-      const loot = monsterLoot.length > 0 ? monsterLoot : rollDungeonLoot(dungeon.key, 2);
-      if (loot.length > 0) {
-        await this.inventory.grant(char.id, loot, {
-          reason: 'COMBAT_LOOT',
-          refType: 'Encounter',
-          refId: enc.id,
-          extra: { dungeonKey: dungeon.key },
-        });
-        for (const l of loot) {
-          const def = itemByKey(l.itemKey);
-          if (!def) continue;
-          lootView.push({
-            itemKey: l.itemKey,
-            qty: l.qty,
-            itemName: def.name,
-            quality: def.quality,
-          });
-        }
-        log.push({
-          side: 'system',
-          text: `Đắc thủ chiến lợi: ${lootView
-            .map((l) => `${l.itemName} ×${l.qty}`)
-            .join(', ')}.`,
-          ts: Date.now(),
-        });
-        // Cập nhật log lần nữa với dòng loot.
-        await this.prisma.encounter.update({
-          where: { id: enc.id },
-          data: { log: log as unknown as Prisma.InputJsonValue },
-        });
-      }
-
-      // Phase 26.2 — Drop Economy V2 material grant. Chạy SONG SONG với
-      // lootTable cũ (không thay thế). Source = NORMAL_MONSTER / ELITE /
-      // BOSS theo monster type; sourceTier = realmOrderToMaterialTier
-      // (dungeon.recommendedRealm.order). effectiveDropTier =
-      // min(playerTier, sourceTier) chống farm endgame ở map thấp.
-      if (this.dropEconomy) {
-        try {
-          const playerOrder =
-            realmByKey(char.realmKey)?.order ?? 0;
-          const sourceOrder =
-            realmByKey(dungeon.recommendedRealm)?.order ?? playerOrder;
-          const sourceTier = realmOrderToMaterialTier(sourceOrder);
-          const monsterType = inferDropMonsterType(monster.monsterType);
-          const source =
-            monsterType === 'BOSS'
-              ? 'BOSS'
-              : monsterType === 'ELITE'
-                ? 'ELITE'
-                : 'NORMAL_MONSTER';
-          const dropMaterials = await this.dropEconomy.rollAndGrant(char.id, {
-            playerRealmOrder: playerOrder,
-            sourceTier,
-            monsterType,
-            source,
-            refType: 'Encounter',
-            refId: enc.id,
-          });
-          for (const dm of dropMaterials) {
-            const def = itemByKey(dm.itemKey);
-            if (!def) continue;
-            lootView.push({
-              itemKey: dm.itemKey,
-              qty: dm.qty,
-              itemName: def.name,
-              quality: def.quality,
-            });
-          }
-          if (dropMaterials.length > 0) {
-            log.push({
-              side: 'system',
-              text: `Phát hiện nguyên liệu: ${dropMaterials
-                .map((d) => {
-                  const def = itemByKey(d.itemKey);
-                  return `${def?.name ?? d.itemKey} ×${d.qty}`;
-                })
-                .join(', ')}.`,
-              ts: Date.now(),
-            });
-            await this.prisma.encounter.update({
-              where: { id: enc.id },
-              data: { log: log as unknown as Prisma.InputJsonValue },
-            });
-          }
-        } catch {
-          // fail-soft: drop economy lỗi không break combat flow (mirror
-          // legacy lootTable grant). Anomaly scanner sẽ phát hiện qua
-          // ledger gap.
-        }
-      }
-    }
-
-    if (nextStatus === EncounterStatus.WON || nextStatus === EncounterStatus.LOST) {
-      reward = {
-        exp: expGain.toString(),
-        linhThach: linhThachGain.toString(),
-        loot: lootView,
-      };
-    }
-
-    // Mission + Achievement tracking — dựa trên transition. Một turn có thể
-    // vừa kill monster vừa (nếu là quái cuối) clear dungeon. Không throw nếu
-    // mission/achievement lỗi (Phase 11.10.C-2 wire trackEvent vào achievement
-    // bằng cùng goalKind với mission — fail-soft).
-    try {
-      if (monsterHp <= 0) {
-        await this.missions.track(char.id, 'KILL_MONSTER', 1);
-        if (this.achievements) {
-          await this.achievements.trackEvent(char.id, 'KILL_MONSTER', 1);
-        }
-        // Phase 12 Story PR-2 + PR-6 — quest kill step tracking, fail-soft.
-        // Track monster.key (real catalog) **và** monster.questTargetIds[*]
-        // (placeholder ánh xạ vào quest targetId trừu tượng như 'son_thu').
-        if (this.quests) {
-          const trackIds = new Set<string>([monster.key]);
-          for (const id of monster.questTargetIds ?? []) trackIds.add(id);
-          for (const id of trackIds) {
-            await this.quests.track(char.id, 'kill', 'monster', id, 1);
-          }
-        }
-        // Phase 33.3 — Story V2 kill step tracking, fail-soft, additive.
-        // Mirror Phase 12 quest.track pattern. Phase 33 catalog dùng cùng
-        // step.targetId convention (monster.key + questTargetIds[*]).
-        if (this.phase33Story) {
-          const trackIds = new Set<string>([monster.key]);
-          for (const id of monster.questTargetIds ?? []) trackIds.add(id);
-          for (const id of trackIds) {
-            try {
-              await this.phase33Story.track(char.id, 'kill', 'monster', id, 1);
-            } catch {
-              // fail-soft: Story V2 không break Phase 12 combat path.
-            }
-          }
-        }
-        // Phase 33.3 — Story V2 collect step tracking, fail-soft, additive.
-        // Track item grants từ COMBAT_LOOT cho story quests có collect steps.
-        if (this.phase33Story && lootView.length > 0) {
-          for (const l of lootView) {
-            try {
-              await this.phase33Story.track(char.id, 'collect', 'item', l.itemKey, l.qty);
-            } catch {
-              // fail-soft: Story V2 không break Phase 12 combat path.
-            }
-          }
-        }
-      }
-      if (nextStatus === EncounterStatus.WON) {
-        await this.missions.track(char.id, 'CLEAR_DUNGEON', 1);
-        if (this.achievements) {
-          await this.achievements.trackEvent(char.id, 'CLEAR_DUNGEON', 1);
-        }
-        // Phase 44.1 — onboarding auto-track. Fire-and-forget.
-        if (this.onboarding) {
-          void this.onboarding.notifyAction(char.id, 'COMBAT_WIN');
-        }
-      }
-    } catch {
-      // bỏ qua
-    }
-
-    const charState = await this.chars.findByUser(userId);
-    if (charState) this.realtime.emitToUser(userId, 'state:update', charState);
-
-    const finalEnc = await this.prisma.encounter.findUniqueOrThrow({ where: { id: enc.id } });
-    const view = this.toView(finalEnc);
-    view.reward = reward;
-    return view;
   }
 
   /**
@@ -1133,13 +1283,13 @@ export class CombatService {
    */
   private async actionViaActiveTalent(
     userId: string,
-    _encounterId: string,
     char: Character,
     enc: Encounter,
     dungeon: DungeonDef,
     state: EncounterState,
     monster: MonsterDef,
     talent: TalentDef,
+    config: StoryTrialCombatDef | undefined,
   ): Promise<EncounterView> {
     if (!talent.activeEffect) {
       throw new CombatError('TALENT_NOT_ACTIVE');
@@ -1245,7 +1395,8 @@ export class CombatService {
               playerElementMul *
               talentElementMul *
               buffElementMul *
-              phase142Mul,
+              phase142Mul *
+              (state.trial?.counterReady ? config?.counterMultiplier ?? 1 : 1),
           ),
         );
         monsterHp = state.monsterHp - dmg;
@@ -1335,32 +1486,23 @@ export class CombatService {
           text: `Đạo hữu vận ${talent.name} thoát thân khỏi ải.`,
           ts: Date.now(),
         });
-        const newStaminaEarly = Math.max(0, char.stamina - STAMINA_PER_ACTION);
-        // Phase 11.7.E — wrap utility (escape) cũng trong tx để set cooldown
-        // talent vừa cast + decrement cooldown các talent khác cùng atomic.
-        await this.prisma.$transaction(async (tx) => {
-          await tx.character.update({
-            where: { id: char.id },
-            data: { mp: charMp, stamina: newStaminaEarly },
-          });
-          await this.talents!.decrementAllCooldowns(tx, char.id);
-          await this.talents!.setCooldown(
-            tx,
-            char.id,
-            talent.key,
-            talent.activeEffect!.cooldownTurns,
-          );
+        return this.settleTurn({
+          userId,
+          character: char,
+          encounter: enc,
+          dungeon,
+          monster,
+          monsterDefeated: false,
+          status: EncounterStatus.ABANDONED,
+          state,
+          log,
+          hp: charHp,
+          mp: charMp,
+          expGain: 0n,
+          linhThachGain: 0n,
+          castTalent: { key: talent.key, cooldownTurns: talent.activeEffect.cooldownTurns },
+          trialAction: { opensCounter: false, attacked: false },
         });
-        const updated = await this.prisma.encounter.update({
-          where: { id: enc.id },
-          data: {
-            status: EncounterStatus.ABANDONED,
-            log: log as unknown as Prisma.InputJsonValue,
-          },
-        });
-        const charState = await this.chars.findByUser(userId);
-        if (charState) this.realtime.emitToUser(userId, 'state:update', charState);
-        return this.toView(updated);
       }
     }
 
@@ -1368,12 +1510,15 @@ export class CombatService {
     let nextState: EncounterState = { ...state, monsterHp };
     let expGain = 0n;
     let linhThachGain = 0n;
-    let reward: EncounterView['reward'] = null;
 
+    const response = storyTrialReply(config, state.trial, charMp, char.mpMax, false, false);
+    const chargedMustReply = state.trial?.telegraph &&
+      (config?.mechanic !== 'SHADOW_STRIKE' || talent.activeEffect.kind !== 'cc');
     if (monsterHp <= 0) {
       log.push({
         side: 'system',
-        text: `${monster.name} đổ xuống — đắc thủ ${monster.expDrop} EXP, ${monster.linhThachDrop} linh thạch.`,
+        text: config?.defeatText ??
+          `${monster.name} đổ xuống — đắc thủ ${monster.expDrop} EXP, ${monster.linhThachDrop} linh thạch.`,
         ts: Date.now(),
       });
       expGain += BigInt(monster.expDrop);
@@ -1398,17 +1543,20 @@ export class CombatService {
           });
         }
       }
-    } else if (!skipMonsterReply) {
+    } else if (!skipMonsterReply || chargedMustReply) {
       // Monster counter-attack (damage path, monster còn sống).
-      const replyBase = rollDamage(monster.atk, char.spirit + char.power * 0.3, 1);
+      const replyBase = rollDamage(monster.atk * response.attackMultiplier, char.spirit + char.power * 0.3, 1);
       const monsterElementMul = elementMultiplier(
         (monster.element ?? null) as ElementKey | null,
         (char.primaryElement ?? null) as ElementKey | null,
       );
-      const reply = Math.max(1, Math.round(replyBase * monsterElementMul));
+      const reply = Math.max(1, Math.round(replyBase * monsterElementMul * response.damageMultiplier));
+      if (response.heldReserve) {
+        log.push({ side: 'system', text: 'Linh lực dự trữ giúp chống lại Mộc Căn Đoạt Khí.', ts: Date.now() });
+      }
       log.push({
         side: 'monster',
-        text: `${monster.name} phản kích, gây ${reply} sát thương.`,
+        text: `${monster.name} ${response.move}, gây ${reply} sát thương.`,
         ts: Date.now(),
       });
       charHp -= reply;
@@ -1423,151 +1571,286 @@ export class CombatService {
       }
     }
 
-    // Persist encounter & character.
-    await this.prisma.encounter.update({
-      where: { id: enc.id },
-      data: {
-        status: nextStatus,
-        state: nextState as unknown as Prisma.InputJsonValue,
-        log: log as unknown as Prisma.InputJsonValue,
-      },
-    });
-
-    const newStamina = Math.max(0, char.stamina - STAMINA_PER_ACTION);
-    const updateChar: Prisma.CharacterUpdateInput = {
+    return this.settleTurn({
+      userId,
+      character: char,
+      encounter: enc,
+      dungeon,
+      monster,
+      monsterDefeated: monsterHp <= 0,
+      status: nextStatus,
+      state: nextState,
+      log,
       hp: charHp,
       mp: charMp,
-      stamina: newStamina,
+      expGain,
+      linhThachGain,
+      castTalent: { key: talent.key, cooldownTurns: talent.activeEffect.cooldownTurns },
+      trialAction: { opensCounter: false, attacked: talent.activeEffect.kind === 'damage' },
+    });
+  }
+
+  private async settleTurn({
+    userId,
+    character,
+    encounter,
+    dungeon,
+    monster,
+    monsterDefeated,
+    status,
+    state,
+    log,
+    hp,
+    mp,
+    expGain,
+    linhThachGain,
+    castTalent,
+    trialAction,
+  }: {
+    userId: string;
+    character: Character;
+    encounter: Encounter;
+    dungeon: DungeonDef;
+    monster: MonsterDef;
+    monsterDefeated: boolean;
+    status: EncounterStatus;
+    state: EncounterState;
+    log: EncounterLogLine[];
+    hp: number;
+    mp: number;
+    expGain: bigint;
+    linhThachGain: bigint;
+    castTalent?: { key: string; cooldownTurns: number };
+    trialAction: { opensCounter: boolean; attacked: boolean; pillKey?: string };
+  }): Promise<EncounterView> {
+    const { id: characterId, realmKey, stamina } = character;
+    const { id: encounterId } = encounter;
+    const rewardMeta = {
+      dungeonKey: dungeon.key,
+      ...(castTalent ? { talentKey: castTalent.key } : {}),
+    };
+
+    const previous = encounter.state as unknown as EncounterState;
+    const config = previous.trial && storyTrialConfigByKey(dungeon.key);
+    if (previous.trial && config) {
+      state = {
+        ...state,
+        trialStartHp: previous.trialStartHp,
+        trial: nextTrialTurn(previous.trial, character, hp, mp, status, config, trialAction),
+      };
+      if (state.trial?.telegraph) {
+        log.push({ side: 'monster', text: config.telegraphText, ts: Date.now() });
+      }
+      if (trialAction.opensCounter && state.trial?.counterReady) {
+        const text = config.mechanic === 'ASSASSIN_STRIKE'
+          ? 'Kỹ năng cắt ngang Tịch Thiên Tuyệt Sát. Sát thủ lộ sơ hở cho đòn phản công.'
+          : 'Thủ thế thành công. Trận tâm lộ sơ hở cho đòn phản công.';
+        log.push({ side: 'system', text, ts: Date.now() });
+      }
+    }
+
+    const updateChar: Prisma.CharacterUpdateInput = {
+      hp: previous.trial && status === EncounterStatus.LOST
+        ? Math.max(hp, Math.min(character.hpMax, previous.trialStartHp ?? hp))
+        : hp,
+      mp,
+      ...(previous.trial ? {} : { stamina: Math.max(0, stamina - STAMINA_PER_ACTION) }),
     };
     if (expGain > 0n) updateChar.exp = { increment: expGain };
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.character.update({ where: { id: char.id }, data: updateChar });
+    // Bao trong tx để character.update + ledger row + talent cooldown
+    // tick cùng commit/rollback.
+    const { savedEncounter, lootView } = await this.prisma.$transaction(async (tx) => {
+      await this.lockTurn(tx, characterId, encounter);
+      if (trialAction.pillKey) {
+        try {
+          await this.inventory.consumeOneByItemKeyTx(tx, characterId, trialAction.pillKey, {
+            reason: 'USE',
+            refType: 'Encounter',
+            refId: encounterId,
+            extra: { turn: state.trial?.turns },
+          });
+        } catch (error) {
+          if (error instanceof InventoryError && error.code === 'INVENTORY_ITEM_NOT_FOUND') {
+            throw new CombatError('PILL_NOT_AVAILABLE');
+          }
+          throw error;
+        }
+      }
+      const changed = await tx.character.updateMany({
+        where: { id: characterId, hp: character.hp, mp: character.mp, ...(previous.trial ? {} : { stamina }) },
+        data: updateChar,
+      });
+      if (changed.count !== 1) throw new CombatError('COMBAT_STATE_CHANGED');
       if (linhThachGain > 0n) {
         await this.currency.applyTx(tx, {
-          characterId: char.id,
+          characterId,
           currency: CurrencyKind.LINH_THACH,
           delta: linhThachGain,
           reason: 'COMBAT_LOOT',
           refType: 'Encounter',
-          refId: enc.id,
-          meta: {
-            dungeonKey: dungeon.key,
-            status: nextStatus,
-            talentKey: talent.key,
-          },
+          refId: encounterId,
+          meta: { ...rewardMeta, status },
         });
       }
-      // Phase 11.7.E — Talent active cooldown persist:
-      //   1. Decrement -1 cooldown của mọi active talent đang còn cooldown
-      //      (talent KHÔNG cast turn này vẫn tick down).
-      //   2. Set cooldown talent vừa cast = `talent.activeEffect.cooldownTurns`.
-      //      Thứ tự: decrement TRƯỚC set — đảm bảo talent vừa cast nhận đúng
-      //      cooldown đầy đủ (không bị decrement trên cooldown vừa set).
-      await this.talents!.decrementAllCooldowns(tx, char.id);
-      await this.talents!.setCooldown(
-        tx,
-        char.id,
-        talent.key,
-        talent.activeEffect!.cooldownTurns,
-      );
-    });
+      // Tick existing cooldowns before setting the full cooldown for this cast.
+      if (this.talents) {
+        await this.talents.decrementAllCooldowns(tx, characterId);
+        if (castTalent) {
+          await this.talents.setCooldown(tx, characterId, castTalent.key, castTalent.cooldownTurns);
+        }
+      }
 
-    const lootView: EncounterRewardLoot[] = [];
-    if (nextStatus === EncounterStatus.WON) {
-      // Phase 12.4 — ưu tiên monster.lootTable (boss/elite override)
-      const monsterLoot = rollMonsterLoot(monster.key, 2);
-      const loot = monsterLoot.length > 0 ? monsterLoot : rollDungeonLoot(dungeon.key, 2);
-      if (loot.length > 0) {
-        await this.inventory.grant(char.id, loot, {
-          reason: 'COMBAT_LOOT',
-          refType: 'Encounter',
-          refId: enc.id,
-          extra: { dungeonKey: dungeon.key, talentKey: talent.key },
-        });
-        for (const l of loot) {
-          const def = itemByKey(l.itemKey);
-          if (!def) continue;
-          lootView.push({
-            itemKey: l.itemKey,
-            qty: l.qty,
-            itemName: def.name,
-            quality: def.quality,
+      const lootView: EncounterRewardLoot[] = [];
+      if (status === EncounterStatus.WON && !previous.trial) {
+        // Phase 12.4 — ưu tiên monster.lootTable (boss/elite override)
+        const monsterLoot = rollMonsterLoot(monster.key, 2);
+        const loot = monsterLoot.length > 0 ? monsterLoot : rollDungeonLoot(dungeon.key, 2);
+        if (loot.length > 0) {
+          await this.inventory.grantTx(tx, characterId, loot, {
+            reason: 'COMBAT_LOOT',
+            refType: 'Encounter',
+            refId: encounterId,
+            extra: rewardMeta,
+          });
+          for (const l of loot) {
+            const def = itemByKey(l.itemKey);
+            if (!def) continue;
+            lootView.push({
+              itemKey: l.itemKey,
+              qty: l.qty,
+              itemName: def.name,
+              quality: def.quality,
+            });
+          }
+          log.push({
+            side: 'system',
+            text: `Đắc thủ chiến lợi: ${lootView
+              .map((l) => `${l.itemName} ×${l.qty}`)
+              .join(', ')}.`,
+            ts: Date.now(),
           });
         }
-        log.push({
-          side: 'system',
-          text: `Đắc thủ chiến lợi: ${lootView
-            .map((l) => `${l.itemName} ×${l.qty}`)
-            .join(', ')}.`,
-          ts: Date.now(),
-        });
-        await this.prisma.encounter.update({
-          where: { id: enc.id },
-          data: { log: log as unknown as Prisma.InputJsonValue },
-        });
-      }
-    }
 
-    if (nextStatus === EncounterStatus.WON || nextStatus === EncounterStatus.LOST) {
-      reward = {
-        exp: expGain.toString(),
-        linhThach: linhThachGain.toString(),
-        loot: lootView,
-      };
-    }
-
-    // Mission + achievement tracking — fail-soft.
-    try {
-      if (monsterHp <= 0) {
-        await this.missions.track(char.id, 'KILL_MONSTER', 1);
-        if (this.achievements) {
-          await this.achievements.trackEvent(char.id, 'KILL_MONSTER', 1);
-        }
-        // Phase 12 Story PR-2 + PR-6 — quest kill step tracking, fail-soft.
-        // Track monster.key (real catalog) **và** monster.questTargetIds[*]
-        // (placeholder ánh xạ vào quest targetId trừu tượng như 'son_thu').
-        if (this.quests) {
-          const trackIds = new Set<string>([monster.key]);
-          for (const id of monster.questTargetIds ?? []) trackIds.add(id);
-          for (const id of trackIds) {
-            await this.quests.track(char.id, 'kill', 'monster', id, 1);
+        // Phase 26.2 — Drop Economy V2 material grant. Chạy SONG SONG với
+        // lootTable cũ (không thay thế). Source = NORMAL_MONSTER / ELITE /
+        // BOSS theo monster type; sourceTier = realmOrderToMaterialTier
+        // (dungeon.recommendedRealm.order). effectiveDropTier =
+        // min(playerTier, sourceTier) chống farm endgame ở map thấp.
+        // Combat skills are the existing source of Drop Economy V2 materials.
+        if (!castTalent && this.dropEconomy) {
+          const playerOrder =
+            realmByKey(realmKey)?.order ?? 0;
+          const sourceOrder =
+            realmByKey(dungeon.recommendedRealm)?.order ?? playerOrder;
+          const sourceTier = realmOrderToMaterialTier(sourceOrder);
+          const monsterType = inferDropMonsterType(monster.monsterType);
+          const source =
+            monsterType === 'BOSS'
+              ? 'BOSS'
+              : monsterType === 'ELITE'
+                ? 'ELITE'
+                : 'NORMAL_MONSTER';
+          const dropMaterials = await this.dropEconomy.rollAndGrantTx(tx, characterId, {
+            playerRealmOrder: playerOrder,
+            sourceTier,
+            monsterType,
+            source,
+            refType: 'Encounter',
+            refId: encounterId,
+          });
+          for (const dm of dropMaterials) {
+            const def = itemByKey(dm.itemKey);
+            if (!def) continue;
+            lootView.push({
+              itemKey: dm.itemKey,
+              qty: dm.qty,
+              itemName: def.name,
+              quality: def.quality,
+            });
+          }
+          if (dropMaterials.length > 0) {
+            log.push({
+              side: 'system',
+              text: `Phát hiện nguyên liệu: ${dropMaterials
+                .map((d) => {
+                  const def = itemByKey(d.itemKey);
+                  return `${def?.name ?? d.itemKey} ×${d.qty}`;
+                })
+                .join(', ')}.`,
+              ts: Date.now(),
+            });
           }
         }
-        // Phase 33.3 — Story V2 kill step tracking, fail-soft, additive.
-        // Mirror Phase 12 quest.track pattern. Phase 33 catalog dùng cùng
-        // step.targetId convention (monster.key + questTargetIds[*]).
-        if (this.phase33Story) {
-          const trackIds = new Set<string>([monster.key]);
-          for (const id of monster.questTargetIds ?? []) trackIds.add(id);
-          for (const id of trackIds) {
-            try {
-              await this.phase33Story.track(char.id, 'kill', 'monster', id, 1);
-            } catch {
-              // fail-soft: Story V2 không break Phase 12 combat path.
+      }
+
+      if (previous.trial && status !== EncounterStatus.ACTIVE) {
+        await this.finishStoryTrialTx(tx, encounter, status);
+      }
+      if (!previous.trial && (status === EncounterStatus.WON || status === EncounterStatus.LOST)) {
+        state.reward = { exp: expGain.toString(), linhThach: linhThachGain.toString(), loot: lootView };
+      }
+      const savedEncounter = await tx.encounter.update({
+        where: { id: encounterId },
+        data: {
+          status,
+          state: state as unknown as Prisma.InputJsonValue,
+          log: log as unknown as Prisma.InputJsonValue,
+        },
+      });
+      return { savedEncounter, lootView };
+    });
+
+    // Mission + Achievement tracking — dựa trên transition. Một turn có thể
+    // vừa kill monster vừa (nếu là quái cuối) clear dungeon. Không throw nếu
+    // mission/achievement lỗi (Phase 11.10.C-2 wire trackEvent vào achievement
+    // bằng cùng goalKind với mission — fail-soft).
+    try {
+      if (monsterDefeated) {
+        await this.missions.track(characterId, 'KILL_MONSTER', 1);
+        if (this.achievements) {
+          await this.achievements.trackEvent(characterId, 'KILL_MONSTER', 1);
+        }
+        // Quest and Story V2 can use the catalog key or an abstract target ID.
+        if (this.quests || this.phase33Story) {
+          const trackIds = new Set([monster.key, ...(monster.questTargetIds ?? [])]);
+          if (this.quests) {
+            for (const id of trackIds) {
+              await this.quests.track(characterId, 'kill', 'monster', id, 1);
+            }
+          }
+          if (this.phase33Story) {
+            for (const id of trackIds) {
+              try {
+                await this.phase33Story.track(characterId, 'kill', 'monster', id, 1);
+              } catch {
+                // Continue tracking the remaining targets on failure.
+              }
             }
           }
         }
         // Phase 33.3 — Story V2 collect step tracking, fail-soft, additive.
         // Track item grants từ COMBAT_LOOT cho story quests có collect steps.
-        if (this.phase33Story && lootView.length > 0) {
+        if (this.phase33Story) {
           for (const l of lootView) {
             try {
-              await this.phase33Story.track(char.id, 'collect', 'item', l.itemKey, l.qty);
+              await this.phase33Story.track(characterId, 'collect', 'item', l.itemKey, l.qty);
             } catch {
               // fail-soft: Story V2 không break Phase 12 combat path.
             }
           }
         }
       }
-      if (nextStatus === EncounterStatus.WON) {
-        await this.missions.track(char.id, 'CLEAR_DUNGEON', 1);
+      if (status === EncounterStatus.WON) {
+        await this.phase33Story?.track(characterId, 'dungeon_clear', 'dungeon', dungeon.key, 1)
+          .catch(() => undefined);
+        await this.missions.track(characterId, 'CLEAR_DUNGEON', 1);
         if (this.achievements) {
-          await this.achievements.trackEvent(char.id, 'CLEAR_DUNGEON', 1);
+          await this.achievements.trackEvent(characterId, 'CLEAR_DUNGEON', 1);
         }
         // Phase 44.1 — onboarding auto-track. Fire-and-forget.
         if (this.onboarding) {
-          void this.onboarding.notifyAction(char.id, 'COMBAT_WIN');
+          void this.onboarding.notifyAction(characterId, 'COMBAT_WIN');
         }
       }
     } catch {
@@ -1577,10 +1860,44 @@ export class CombatService {
     const charState = await this.chars.findByUser(userId);
     if (charState) this.realtime.emitToUser(userId, 'state:update', charState);
 
-    const finalEnc = await this.prisma.encounter.findUniqueOrThrow({ where: { id: enc.id } });
-    const view = this.toView(finalEnc);
-    view.reward = reward;
-    return view;
+    return this.toView(savedEncounter);
+  }
+
+  private async finishStoryTrialTx(
+    tx: Prisma.TransactionClient,
+    encounter: Encounter,
+    status: EncounterStatus,
+  ): Promise<void> {
+    const template = storyDungeonByKey(encounter.dungeonKey);
+    const config = storyTrialConfigByKey(encounter.dungeonKey);
+    const run = await tx.storyDungeonRun.findUniqueOrThrow({ where: { id: encounter.id } });
+    if (!template || !config || run.characterId !== encounter.characterId || run.templateKey !== template.key ||
+        run.status !== StoryDungeonRunStatus.ACTIVE) {
+      throw new CombatError('ENCOUNTER_ENDED');
+    }
+    if (status !== EncounterStatus.WON) {
+      await tx.storyDungeonRun.update({
+        where: { id: run.id },
+        data: { status: StoryDungeonRunStatus.FAILED },
+      });
+      return;
+    }
+    const clearedAt = new Date();
+    const previousKills = Array.isArray(run.killedMonsters) ? run.killedMonsters : [];
+    const monsterKey = config.monsterKey;
+    const killedMonsters = previousKills.some((entry) =>
+      entry && typeof entry === 'object' && !Array.isArray(entry) && entry.monsterKey === monsterKey,
+    ) ? previousKills : [...previousKills, { monsterKey, killedAt: clearedAt.toISOString() }];
+    await tx.storyDungeonRun.update({
+      where: { id: run.id },
+      data: {
+        status: StoryDungeonRunStatus.CLEARED,
+        currentStep: Math.max(1, run.currentStep + 1),
+        clearedAt,
+        killedMonsters: killedMonsters as Prisma.InputJsonValue,
+      },
+    });
+    await this.quests?.recordStoryDungeonClear(encounter.characterId, template, tx);
   }
 
   async abandon(userId: string, encounterId: string): Promise<EncounterView> {
@@ -1594,14 +1911,38 @@ export class CombatService {
       ...((enc.log as unknown as EncounterLogLine[]) ?? []),
       { side: 'system', text: 'Đạo hữu rút lui khỏi ải.', ts: Date.now() },
     ];
-    const updated = await this.prisma.encounter.update({
-      where: { id: enc.id },
-      data: {
-        status: EncounterStatus.ABANDONED,
-        log: log as unknown as Prisma.InputJsonValue,
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await this.lockTurn(tx, char.id, enc);
+      const state = enc.state as unknown as EncounterState;
+      if (state.trial) {
+        state.trial = { ...state.trial, ...trialVitals(char), telegraph: null, counterReady: false };
+        await this.finishStoryTrialTx(tx, enc, EncounterStatus.ABANDONED);
+      }
+      return tx.encounter.update({
+        where: { id: enc.id },
+        data: {
+          status: EncounterStatus.ABANDONED,
+          ...(state.trial ? { state: state as unknown as Prisma.InputJsonValue } : {}),
+          log: log as unknown as Prisma.InputJsonValue,
+        },
+      });
     });
     return this.toView(updated);
+  }
+
+  private async lockTurn(
+    tx: Prisma.TransactionClient,
+    characterId: string,
+    expected: Encounter,
+  ): Promise<void> {
+    await lockCharacter(tx, characterId);
+    const current = await tx.encounter.findUnique({ where: { id: expected.id } });
+    if (!current || current.status !== EncounterStatus.ACTIVE) throw new CombatError('ENCOUNTER_ENDED');
+    // Include the log because multiple actions can share the same timestamp.
+    if (current.updatedAt.getTime() !== expected.updatedAt.getTime() ||
+        JSON.stringify(current.log) !== JSON.stringify(expected.log)) {
+      throw new CombatError('COMBAT_STATE_CHANGED');
+    }
   }
 
   private toView(e: {
@@ -1611,12 +1952,16 @@ export class CombatService {
     state: Prisma.JsonValue;
     log: Prisma.JsonValue;
   }): EncounterView {
-    const dungeon = dungeonByKey(e.dungeonKey);
+    const storyTrial = storyTrialDungeonByKey(e.dungeonKey);
+    const dungeon = storyTrial ?? dungeonByKey(e.dungeonKey);
     if (!dungeon) {
       throw new CombatError('DUNGEON_NOT_FOUND');
     }
     const st = (e.state as unknown as EncounterState) ?? { monsterIndex: 0, monsterHp: 0 };
-    const monster = monsterByKey(dungeon.monsters[st.monsterIndex]) ?? null;
+    const log = (e.log as unknown as EncounterLogLine[]) ?? [];
+    const baseMonster = monsterByKey(dungeon.monsters[st.monsterIndex]);
+    const config = storyTrial && storyTrialConfigByKey(e.dungeonKey);
+    const monster = baseMonster && config ? storyTrialMonster(baseMonster, config) : baseMonster ?? null;
     return {
       id: e.id,
       dungeon,
@@ -1624,8 +1969,10 @@ export class CombatService {
       monster,
       monsterHp: st.monsterHp,
       monsterIndex: st.monsterIndex,
-      log: ((e.log as unknown as EncounterLogLine[]) ?? []).slice(-30),
-      reward: null,
+      revision: log.length,
+      log: log.slice(-30),
+      reward: st.reward ?? null,
+      ...(st.trial && config ? { trial: { ...st.trial, ...trialRuleView(config, st.trial.mpMax) } } : {}),
     };
   }
 

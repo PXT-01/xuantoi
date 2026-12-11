@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
-import { realmByKey, getMapRegionByKey } from '@xuantoi/shared';
+import { useRoute, useRouter } from 'vue-router';
+import { realmByKey, getMapRegionByKey, HAC_LAM_TRIAL_KEY, HAU_SON_DUNGEON_KEY, HAU_SON_SEARCH_COSTS } from '@xuantoi/shared';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useStoryDungeonStore } from '@/stores/storyDungeon';
@@ -13,8 +13,15 @@ import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
 import StoryDungeonRunPanel from '@/components/StoryDungeonRunPanel.vue';
 import StoryDungeonDialoguePanel from '@/components/StoryDungeonDialoguePanel.vue';
 import StoryDungeonRewardModal from '@/components/StoryDungeonRewardModal.vue';
+import StoryTrialCombatPanel from '@/components/StoryTrialCombatPanel.vue';
+import StoryTrialPreparation from '@/components/StoryTrialPreparation.vue';
+import MButton from '@/components/ui/MButton.vue';
+import { TRIAL_PILL_RECIPE_ROUTE } from '@/utils/storyItemGuidance';
+import { storyDungeonDestination, storyDungeonMap } from '@/lib/explorationWorld';
+import type { StoryTrialChoice } from '@/api/combat';
 import type {
   StoryDungeonClaimResult,
+  StoryDungeonSearchPath,
   StoryDungeonView as StoryDungeonViewModel,
 } from '@/api/storyDungeon';
 
@@ -40,6 +47,7 @@ const game = useGameStore();
 const store = useStoryDungeonStore();
 const toast = useToastStore();
 const router = useRouter();
+const route = useRoute();
 const { t } = useI18n();
 
 const loading = computed(() => store.loading);
@@ -48,14 +56,22 @@ const lastError = computed(() => store.lastError);
 const dungeons = computed(() => store.dungeons);
 const activeRun = computed(() => store.activeRun);
 const submittingKey = computed(() => store.submittingKey);
+const actionError = computed(() => store.submittingError);
+const busy = computed(() => submittingKey.value !== null || loading.value || lastError.value !== null);
+const searchMp = HAU_SON_SEARCH_COSTS.stream.mp;
+const searchStamina = HAU_SON_SEARCH_COSTS.tracks.stamina;
+const availableMp = computed(() => game.character?.mp ?? 0);
+const availableStamina = computed(() => game.character?.stamina ?? 0);
 
 type StatusFilter = 'all' | 'available' | 'locked' | 'cleared';
 const statusFilter = ref<StatusFilter>('all');
 const FILTERS: StatusFilter[] = ['all', 'available', 'locked', 'cleared'];
 
 const filteredDungeons = computed<StoryDungeonViewModel[]>(() => {
-  if (statusFilter.value === 'all') return dungeons.value;
-  return dungeons.value.filter((d) => d.status === statusFilter.value);
+  const rows = statusFilter.value === 'all'
+    ? dungeons.value : dungeons.value.filter((d) => d.status === statusFilter.value);
+  const focus = rows.find((row) => row.key === route.query.dungeon);
+  return focus ? [focus, ...rows.filter((row) => row.key !== focus.key)] : rows;
 });
 
 const totalCount = computed(() => store.totalCount);
@@ -98,10 +114,10 @@ function isActiveOnDungeon(d: StoryDungeonViewModel): boolean {
 }
 
 function startDisabled(d: StoryDungeonViewModel): boolean {
-  if (submittingKey.value !== null) return true;
+  if (submittingKey.value !== null || loading.value) return true;
   if (d.status !== 'available') return true;
   // Đang trong active run khác templateKey → block (server cũng reject ALREADY_IN_RUN).
-  if (activeRun.value && activeRun.value.templateKey !== d.key) return true;
+  if (activeRun.value && activeRun.value.status !== 'FAILED' && activeRun.value.templateKey !== d.key) return true;
   return false;
 }
 
@@ -109,7 +125,19 @@ function errorText(code: string): string {
   return t(`storyDungeon.errors.${code}`, t('storyDungeon.errors.UNKNOWN'));
 }
 
+function focusRunPanel(): void {
+  const panel = document.querySelector<HTMLElement>('[data-testid="story-dungeon-run-panel"]');
+  panel?.focus({ preventScroll: true });
+  panel?.scrollIntoView?.({ block: 'start' });
+}
+
 async function onStart(d: StoryDungeonViewModel): Promise<void> {
+  if (submittingKey.value) return;
+  if (d.combatTrial && activeRun.value?.encounter?.status === 'ACTIVE'
+      && activeRun.value.templateKey === d.key && !lastError.value) {
+    focusRunPanel();
+    return;
+  }
   try {
     await store.start(d.key);
     toast.push({
@@ -117,9 +145,13 @@ async function onStart(d: StoryDungeonViewModel): Promise<void> {
       text: t('storyDungeon.startToast', { name: d.titleVi }),
     });
     // Auto-mở entry dialogue panel nếu template có (UX hint).
-    if (d.entryDialogueKey) {
+    if (d.entryDialogueKey && d.key !== HAU_SON_DUNGEON_KEY) {
       dialogueNodeId.value = d.entryDialogueKey;
       dialogueNpcFallback.value = d.titleVi;
+    }
+    if (d.combatTrial || d.key === HAU_SON_DUNGEON_KEY) {
+      await nextTick();
+      focusRunPanel();
     }
   } catch (e) {
     const code =
@@ -130,7 +162,19 @@ async function onStart(d: StoryDungeonViewModel): Promise<void> {
   }
 }
 
+async function onTrialAction(choice: StoryTrialChoice): Promise<void> {
+  try {
+    const encounter = await store.actInTrial(choice);
+    if (encounter && encounter.status !== 'ACTIVE') {
+      await game.fetchState().catch(() => null);
+    }
+  } catch {
+    // The story store reloads the server snapshot and exposes the error beside combat controls.
+  }
+}
+
 async function onAdvance(): Promise<void> {
+  if (submittingKey.value || loading.value || lastError.value) return;
   try {
     const next = await store.advance();
     if (next.currentStep >= next.totalSteps) {
@@ -156,16 +200,30 @@ async function onAdvance(): Promise<void> {
   }
 }
 
-async function onClear(): Promise<void> {
+function showCleared(cleared: { templateKey: string }): void {
+  toast.push({ type: 'success', text: t('storyDungeon.clearToast') });
+  const tpl = dungeons.value.find((d) => d.key === cleared.templateKey);
+  if (tpl?.clearDialogueKey) {
+    dialogueNodeId.value = tpl.clearDialogueKey;
+    dialogueNpcFallback.value = tpl.titleVi;
+  }
+}
+
+async function onSearch(path: StoryDungeonSearchPath): Promise<void> {
+  if (busy.value) return;
   try {
-    const cleared = await store.clear();
-    toast.push({ type: 'success', text: t('storyDungeon.clearToast') });
-    // Auto-mở clear dialogue nếu template có.
-    const tpl = dungeons.value.find((d) => d.key === cleared.templateKey);
-    if (tpl?.clearDialogueKey) {
-      dialogueNodeId.value = tpl.clearDialogueKey;
-      dialogueNpcFallback.value = tpl.titleVi;
-    }
+    showCleared(await store.search(path));
+  } catch {
+    toast.push({ type: 'error', text: errorText(actionError.value ?? 'UNKNOWN') });
+  } finally {
+    await game.fetchState().catch(() => null);
+  }
+}
+
+async function onClear(): Promise<void> {
+  if (submittingKey.value || loading.value || lastError.value) return;
+  try {
+    showCleared(await store.clear());
   } catch (e) {
     const code =
       (e as { code?: string }).code ??
@@ -176,9 +234,11 @@ async function onClear(): Promise<void> {
 }
 
 async function onClaim(): Promise<void> {
+  if (submittingKey.value || loading.value || lastError.value) return;
   try {
     const result = await store.claim();
     claimModal.value = result;
+    await game.fetchState().catch(() => null);
     toast.push({
       type: 'success',
       text: t('storyDungeon.claimToast', {
@@ -271,7 +331,7 @@ onMounted(async () => {
         <button
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-800/60 hover:bg-gray-700/60 transition"
           data-testid="cross-nav-story"
-          @click="$router.push('/story')"
+          @click="$router.push('/story-v2')"
         >
           <span>{{ t('storyDungeon.crossNav.story') }}</span>
           <span class="text-gray-500 hidden sm:inline">{{ t('storyDungeon.crossNav.storyDesc') }}</span>
@@ -291,12 +351,58 @@ onMounted(async () => {
         v-if="activeRun"
         :run="activeRun"
         :template="activeRunTemplate"
-        :submitting-key="submittingKey"
+        :submitting-key="submittingKey ?? (loading || lastError ? 'load' : null)"
         @advance="onAdvance"
         @clear="onClear"
         @claim="onClaim"
+        @retry="activeRunTemplate && onStart(activeRunTemplate)"
         @open-dialogue="onOpenDialogue"
-      />
+      >
+        <template #search>
+          <div class="space-y-2" data-testid="story-dungeon-search" :aria-busy="busy">
+            <p class="text-sm text-ink-200">{{ t('storyDungeon.search.choose') }}</p>
+            <div class="flex flex-wrap items-center gap-2">
+              <MButton
+                :disabled="busy || availableMp < searchMp"
+                data-testid="story-dungeon-search-stream"
+                @click="onSearch('stream')"
+              >
+                {{ t('storyDungeon.search.stream', { cost: searchMp }) }}
+              </MButton>
+              <MButton
+                :disabled="busy || availableStamina < searchStamina"
+                data-testid="story-dungeon-search-tracks"
+                @click="onSearch('tracks')"
+              >
+                {{ t('storyDungeon.search.tracks', { cost: searchStamina }) }}
+              </MButton>
+            </div>
+            <p class="text-xs text-ink-300">{{ t('storyDungeon.search.resources', { mp: availableMp, stamina: availableStamina }) }}</p>
+            <p v-if="submittingKey === 'search'" role="status" class="text-xs text-ink-300">{{ t('common.loading') }}</p>
+            <p v-else-if="actionError" role="alert" class="text-xs text-rose-200">{{ errorText(actionError) }}</p>
+          </div>
+        </template>
+        <template #combat>
+          <StoryTrialCombatPanel
+            v-if="activeRun.encounter?.trial"
+            :key="activeRun.encounter.id"
+            :encounter="activeRun.encounter"
+            :submitting="busy"
+            :action-error="actionError"
+            @action="onTrialAction"
+          />
+          <button
+            v-else-if="activeRun.status === 'ACTIVE' && activeRunTemplate"
+            type="button"
+            class="px-3 py-1.5 rounded border border-amber-400/50 bg-amber-700/40 text-amber-100 hover:bg-amber-700/60 transition text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="submittingKey !== null || loading || lastError !== null"
+            data-testid="story-dungeon-run-resume"
+            @click="onStart(activeRunTemplate)"
+          >
+            {{ t('storyDungeon.resume') }}
+          </button>
+        </template>
+      </StoryDungeonRunPanel>
 
       <!-- Filter bar -->
       <nav
@@ -332,9 +438,11 @@ onMounted(async () => {
       <div
         v-else-if="lastError"
         class="bg-rose-900/30 border border-rose-400/30 rounded p-4 text-sm text-rose-100"
-        data-testid="story-dungeon-error"
       >
-        {{ errorText(lastError) }}
+        <p role="alert" data-testid="story-dungeon-error">{{ errorText(lastError) }}</p>
+        <button type="button" class="mt-2 underline hover:text-rose-50 disabled:opacity-50" :disabled="loading" @click="store.load">
+          {{ t('common.retry') }}
+        </button>
       </div>
 
       <div
@@ -357,8 +465,8 @@ onMounted(async () => {
         <li
           v-for="d in filteredDungeons"
           :key="d.key"
-          class="bg-ink-700/30 border border-ink-300/20 rounded p-4 space-y-2"
-          :class="{ 'opacity-70': d.status === 'locked' }"
+          class="xt-material-panel xt-expedition-card border border-ink-300/20 rounded p-4 space-y-2"
+          :class="{ 'opacity-70': d.status === 'locked', 'ring-1 ring-amber-400/60': d.key === route.query.dungeon }"
           :data-testid="`story-dungeon-row-${d.key}`"
         >
           <header class="flex items-baseline justify-between gap-2 flex-wrap">
@@ -379,6 +487,31 @@ onMounted(async () => {
           </header>
 
           <p class="text-xs text-ink-300 leading-relaxed">{{ d.descriptionVi }}</p>
+
+          <p
+            v-if="d.key === HAC_LAM_TRIAL_KEY && d.combatTrial && d.status === 'available' && !isActiveOnDungeon(d)"
+            class="text-xs text-ink-200"
+          >
+            {{ t('storyDungeon.trial.preparationHint') }}
+            <router-link
+              to="/inventory"
+              class="text-amber-200 underline hover:text-amber-100"
+              data-testid="story-dungeon-prepare"
+            >
+              {{ t('storyDungeon.trial.prepare') }}
+            </router-link>
+            <router-link
+              :to="TRIAL_PILL_RECIPE_ROUTE"
+              class="ml-2 text-emerald-200 underline hover:text-emerald-100"
+              data-testid="story-dungeon-brew-for-trial"
+            >
+              {{ t('inventory.itemGuide.links.brewBloodPill') }}
+            </router-link>
+          </p>
+          <StoryTrialPreparation
+            v-if="d.key === HAC_LAM_TRIAL_KEY && d.combatTrial && d.status === 'available' && (!isActiveOnDungeon(d) || activeRun?.status === 'FAILED')"
+            :dungeon-key="d.key"
+          />
 
           <dl class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-ink-300">
             <div>
@@ -414,6 +547,11 @@ onMounted(async () => {
           </dl>
 
           <div class="flex items-center justify-end gap-2 flex-wrap">
+            <RouterLink
+              v-if="storyDungeonMap(d.key)"
+              :to="storyDungeonDestination(d.key, isActiveOnDungeon(d) && activeRun?.status === 'CLEARED')"
+              class="text-sm text-emerald-200 underline"
+            >{{ t('exploration.storyMap.visit') }}</RouterLink>
             <span
               v-if="d.oneTime"
               class="text-[10px] uppercase tracking-widest text-ink-400"
@@ -421,7 +559,7 @@ onMounted(async () => {
               {{ t('storyDungeon.oneTimeBadge') }}
             </span>
             <span
-              v-if="isActiveOnDungeon(d)"
+              v-if="isActiveOnDungeon(d) && activeRun?.status === 'ACTIVE'"
               class="text-xs px-2 py-0.5 rounded bg-amber-700/40 text-amber-100 border border-amber-400/40"
               :data-testid="`story-dungeon-active-${d.key}`"
             >
@@ -434,7 +572,11 @@ onMounted(async () => {
               :data-testid="`story-dungeon-start-${d.key}`"
               @click="onStart(d)"
             >
-              {{ isActiveOnDungeon(d) ? t('storyDungeon.resume') : t('storyDungeon.start') }}
+              {{
+                isActiveOnDungeon(d)
+                  ? t(activeRun?.status === 'FAILED' ? 'home.storyGuide.retryDungeon' : 'storyDungeon.resume')
+                  : t('storyDungeon.start')
+              }}
             </button>
           </div>
         </li>

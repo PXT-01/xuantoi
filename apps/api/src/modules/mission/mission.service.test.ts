@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MISSIONS, missionByKey } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
+import { RealtimeService } from '../realtime/realtime.service';
+import { MissionWsEmitter } from './mission-ws.emitter';
 import {
   MissionError,
   MissionService,
@@ -124,10 +127,12 @@ describe('MissionService — ensureRows & listForUser', () => {
     expect(rows.length).toBe(MISSIONS.length);
   });
 
-  it('listForUser: trả đủ catalog + completable=false ban đầu', async () => {
+  it('listForUser: chỉ hiện nhiệm vụ phù hợp cảnh giới, chưa thể nhận thưởng ban đầu', async () => {
     const u = await makeUserChar(prisma);
     const list = await missions.listForUser(u.userId);
-    expect(list.length).toBe(MISSIONS.length);
+    expect(list.map(({ key }) => key)).toEqual(
+      MISSIONS.filter((m) => (m.requiredRealmOrder ?? 0) <= 1).map((m) => m.key),
+    );
     expect(list.every((m) => m.currentAmount === 0)).toBe(true);
     expect(list.every((m) => !m.claimed)).toBe(true);
     expect(list.every((m) => !m.completable)).toBe(true);
@@ -146,6 +151,71 @@ describe('MissionService — ensureRows & listForUser', () => {
 });
 
 describe('MissionService — track', () => {
+  it('tracks daily and weekly progress before the Vietnam reset in a non-UTC PostgreSQL session', async () => {
+    const { userId, characterId } = await makeUserChar(prisma, { realmKey: 'nguyen_anh' });
+    const dailyKey = 'daily_phase21_story_27';
+    const weeklyKey = 'weekly_phase21_story_26';
+    const reset = '2026-11-29T17:00:00.000Z';
+    vi.stubEnv('MISSION_RESET_TZ', 'Asia/Ho_Chi_Minh');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-29T13:00:00.000Z'));
+    try {
+      const changes = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT set_config('TimeZone', 'Asia/Bangkok', true)`;
+        await lockCharacter(tx, characterId);
+        return missions.trackRealmBreakthroughTx(tx, characterId, 'nguyen_anh');
+      });
+      expect(changes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ missionKey: dailyKey, currentAmount: 1, period: 'DAILY' }),
+        expect.objectContaining({ missionKey: weeklyKey, currentAmount: 1, period: 'WEEKLY' }),
+      ]));
+      const beforeReset = await missions.listForUser(userId);
+      expect(beforeReset.find((m) => m.key === dailyKey)).toMatchObject({ currentAmount: 1, windowEnd: reset });
+      expect(beforeReset.find((m) => m.key === weeklyKey)).toMatchObject({ currentAmount: 1, windowEnd: reset });
+
+      vi.setSystemTime(new Date(reset));
+      const afterReset = await missions.listForUser(userId);
+      expect(afterReset.find((m) => m.key === dailyKey)).toMatchObject({ currentAmount: 0 });
+      expect(afterReset.find((m) => m.key === weeklyKey)).toMatchObject({ currentAmount: 0 });
+      expect(afterReset.find((m) => m.key === 'once_breakthrough_nguyen_anh')).toMatchObject({ currentAmount: 1 });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('counts a minor advancement toward daily and weekly goals while leaving realm milestones intact', async () => {
+    const character = await makeUserChar(prisma, { realmKey: 'truc_co', realmStage: 2 });
+    await missions.track(character.characterId, 'BREAKTHROUGH', 1, { periodOnly: true });
+    const rows = new Map((await missions.listForUser(character.userId)).map((row) => [row.key, row.currentAmount]));
+    expect(rows.get('daily_phase21_story_38')).toBe(1);
+    expect(rows.get('weekly_phase21_story_26')).toBe(1);
+    expect(rows.get('once_first_breakthrough')).toBe(0);
+    expect(rows.get('once_breakthrough_truc_co')).toBe(0);
+  });
+
+  it('counts both simultaneous events and rejects a completed mission from another realm or window', async () => {
+    const u = await makeUserChar(prisma, { realmKey: 'luyenkhi' });
+    const mission = missionByKey('daily_kill_monster_5')!;
+    await missions.ensureRows(u.characterId);
+    const where = { characterId_missionKey: { characterId: u.characterId, missionKey: mission.key } };
+    await Promise.all([1, 2].map(() => missions.track(u.characterId, 'KILL_MONSTER')));
+    expect(await prisma.missionProgress.findUnique({ where })).toMatchObject({ currentAmount: 2 });
+
+    await prisma.missionProgress.update({
+      where,
+      data: { currentAmount: mission.goalAmount, windowEnd: new Date(Date.now() - 60_000) },
+    });
+    await expect(missions.claim(u.userId, mission.key)).rejects.toMatchObject({ code: 'NOT_READY' });
+
+    const locked = missionByKey('daily_phase21_story_17')!;
+    await prisma.missionProgress.update({
+      where: { characterId_missionKey: { characterId: u.characterId, missionKey: locked.key } },
+      data: { currentAmount: locked.goalAmount },
+    });
+    await expect(missions.claim(u.userId, locked.key)).rejects.toMatchObject({ code: 'NOT_READY' });
+  });
+
   it('track CULTIVATE_SECONDS: cộng đúng vào daily + weekly cùng goalKind', async () => {
     const u = await makeUserChar(prisma);
     await missions.track(u.characterId, 'CULTIVATE_SECONDS', 300);
@@ -243,6 +313,31 @@ describe('MissionService — track', () => {
 });
 
 describe('MissionService — claim', () => {
+  it('emits once after a successful claim and keeps the reward committed on replay', async () => {
+    const realtime = new RealtimeService();
+    const tracked = makeMissionService(prisma, new MissionWsEmitter(realtime));
+    const player = await makeUserChar(prisma);
+    const missionKey = 'once_first_breakthrough';
+    const where = { characterId_missionKey: { characterId: player.characterId, missionKey } };
+    await tracked.track(player.characterId, 'BREAKTHROUGH');
+    const committedReads: Promise<boolean>[] = [];
+    const emit = vi.spyOn(realtime, 'emitToUser').mockImplementation(() => {
+      committedReads.push(prisma.missionProgress.findUniqueOrThrow({ where }).then((row) => row.claimed));
+    });
+
+    await tracked.claim(player.userId, missionKey);
+    await expect(tracked.claim(player.userId, missionKey)).rejects.toMatchObject({ code: 'ALREADY_CLAIMED' });
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(player.userId, 'mission:progress', {
+      characterId: player.characterId,
+      changes: [{
+        missionKey, period: 'ONCE', currentAmount: 1, goalAmount: 1,
+        completable: false, claim: { windowEnd: null },
+      }],
+    });
+    await expect(Promise.all(committedReads)).resolves.toEqual([true]);
+  });
+
   it('claim NOT_READY: chưa đủ goalAmount', async () => {
     const u = await makeUserChar(prisma);
     await expect(

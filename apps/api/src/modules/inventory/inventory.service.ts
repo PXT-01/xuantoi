@@ -1,5 +1,5 @@
 import { forwardRef, Inject, Injectable, Optional } from '@nestjs/common';
-import type { EquipSlot, Prisma } from '@prisma/client';
+import type { EquipSlot, InventoryItem, Prisma } from '@prisma/client';
 import {
   applyBuildBonusRatio,
   buffForItem,
@@ -24,6 +24,7 @@ import {
   type RolledLoot,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { RealtimeService } from '../realtime/realtime.service';
 import { BuffService } from '../character/buff.service';
 import { CharacterService } from '../character/character.service';
@@ -40,6 +41,7 @@ export type ItemLedgerReason =
   | 'BOSS_REWARD'
   | 'MARKET_BUY'
   | 'MARKET_SELL'
+  | 'ALCHEMY_INPUT'
   | 'MISSION_CLAIM'
   | 'MAIL_CLAIM'
   | 'GIFTCODE_REDEEM'
@@ -271,6 +273,7 @@ export type ItemLedgerReason =
   | 'PET_ADMIN_REVOKE'
   | 'SEASON_REWARD'
   | 'HOMESTEAD_FIELD_HARVEST'
+  | 'WORLD_GATHER'
   | 'HOMESTEAD_GARDEN_CLAIM';
 
 export interface ItemLedgerMeta {
@@ -365,6 +368,9 @@ export interface EquipBonusSummary {
   spiritBonus: number;
 }
 
+type CombatEquipment = Pick<InventoryItem, 'id' | 'itemKey' | 'equippedSlot' |
+  'sockets' | 'refineLevel' | 'substatsJson' | 'enchantElement' | 'enchantLevel'>;
+
 @Injectable()
 export class InventoryService {
   constructor(
@@ -439,10 +445,49 @@ export class InventoryService {
    * có. Trang bị không có `equipmentTier` (legacy / pre Phase 23.2) sẽ contribute
    * baseline atk/def nhưng KHÔNG kích set/resonance (classifier bỏ qua).
    */
-  async equipBonus(characterId: string): Promise<EquipBonusSummary> {
-    const equipped = await this.prisma.inventoryItem.findMany({
+  async equipBonus(characterId: string, db: Pick<Prisma.TransactionClient, 'inventoryItem'> = this.prisma): Promise<EquipBonusSummary> {
+    const equipped = await db.inventoryItem.findMany({
       where: { characterId, equippedSlot: { not: null } },
     });
+    return this.composeCombatEquipment(equipped);
+  }
+
+  async previewCombatEquipment(characterId: string, itemKeys: readonly string[]) {
+    const rows = await this.prisma.inventoryItem.findMany({
+      where: { characterId, OR: [{ equippedSlot: { not: null } }, { itemKey: { in: [...itemKeys] } }] },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const equipped = new Map<EquipSlot, CombatEquipment>();
+    for (const row of rows) {
+      if (row.equippedSlot) equipped.set(row.equippedSlot, row);
+    }
+    const equippedItems = [];
+    for (const itemKey of itemKeys) {
+      const slot = itemByKey(itemKey)?.slot;
+      if (!slot) continue;
+      const row = rows.find((entry) => entry.itemKey === itemKey && entry.equippedSlot === slot) ??
+        rows.find((entry) => entry.itemKey === itemKey);
+      equipped.set(slot, {
+        id: row?.id ?? itemKey,
+        itemKey,
+        equippedSlot: slot,
+        sockets: row?.sockets ?? [],
+        refineLevel: row?.refineLevel ?? 0,
+        substatsJson: row?.substatsJson ?? null,
+        enchantElement: row?.enchantElement ?? null,
+        enchantLevel: row?.enchantLevel ?? 0,
+      });
+      equippedItems.push({ itemKey, slot, owned: row !== undefined, equipped: row?.equippedSlot === slot });
+    }
+    const effectiveEquipment = [...equipped.values()];
+    return {
+      equippedItems,
+      bonus: this.composeCombatEquipment(effectiveEquipment),
+      elementBonus: (element: ElementKey | null) => this.composeAttackElementBonus(effectiveEquipment, element),
+    };
+  }
+
+  private composeCombatEquipment(equipped: readonly CombatEquipment[]): EquipBonusSummary {
     let atk = 0;
     let def = 0;
     let hpMaxBonus = 0;
@@ -651,7 +696,11 @@ export class InventoryService {
     const equipped = await this.prisma.inventoryItem.findMany({
       where: { characterId, equippedSlot: { not: null } },
     });
-    if (equipped.length === 0) return 0;
+    return this.composeAttackElementBonus(equipped, skillElement);
+  }
+
+  private composeAttackElementBonus(equipped: readonly CombatEquipment[], skillElement: ElementKey | null): number {
+    if (skillElement === null || equipped.length === 0) return 0;
     const bonuses = equipped
       .map((r) => itemByKey(r.itemKey)?.bonuses)
       .filter((b): b is NonNullable<typeof b> => b !== undefined);
@@ -783,7 +832,7 @@ export class InventoryService {
     if (!def) throw new InventoryError('ITEM_NOT_FOUND');
 
     const rows = await tx.inventoryItem.findMany({
-      where: { characterId, itemKey, equippedSlot: null },
+      where: { characterId, itemKey, equippedSlot: null, locked: false, qty: { gt: 0 } },
       orderBy: { createdAt: 'asc' },
     });
     const total = rows.reduce((s, r) => s + r.qty, 0);
@@ -796,14 +845,14 @@ export class InventoryService {
       remaining -= take;
       if (r.qty === take) {
         const delResult = await tx.inventoryItem.deleteMany({
-          where: { id: r.id, qty: take },
+          where: { id: r.id, qty: take, locked: false, equippedSlot: null },
         });
         if (delResult.count === 0) {
           throw new InventoryError('INSUFFICIENT_QTY');
         }
       } else {
         const decResult = await tx.inventoryItem.updateMany({
-          where: { id: r.id, qty: { gte: take } },
+          where: { id: r.id, qty: { gte: take }, locked: false, equippedSlot: null },
           data: { qty: { decrement: take } },
         });
         if (decResult.count === 0) {
@@ -826,14 +875,21 @@ export class InventoryService {
   ): Promise<void> {
     const def = itemByKey(itemKey);
     if (!def) throw new InventoryError('ITEM_NOT_FOUND');
+    const usable = {
+      characterId,
+      itemKey,
+      equippedSlot: null,
+      locked: false,
+      qty: { gt: 0 },
+    };
     const candidate = await tx.inventoryItem.findFirst({
-      where: { characterId, itemKey, equippedSlot: null, qty: { gt: 0 } },
+      where: usable,
       orderBy: { createdAt: 'asc' },
       select: { id: true },
     });
     if (!candidate) throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
     const decResult = await tx.inventoryItem.updateMany({
-      where: { id: candidate.id, qty: { gt: 0 } },
+      where: { id: candidate.id, ...usable },
       data: { qty: { decrement: 1 } },
     });
     if (decResult.count === 0) {
@@ -947,37 +1003,31 @@ export class InventoryService {
   }
 
   async equip(userId: string, inventoryItemId: string): Promise<InventoryView[]> {
-    const char = await this.prisma.character.findUnique({ where: { userId } });
+    const char = await this.prisma.character.findUnique({ where: { userId }, select: { id: true } });
     if (!char) throw new InventoryError('NO_CHARACTER');
-    const inv = await this.prisma.inventoryItem.findUnique({
-      where: { id: inventoryItemId },
-    });
-    if (!inv || inv.characterId !== char.id) {
-      throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
-    }
-    const def = itemByKeyWithProgression(inv.itemKey);
-    if (!def) throw new InventoryError('ITEM_NOT_FOUND');
-    if (!def.slot) throw new InventoryError('NOT_EQUIPPABLE');
-    const realmOrder = (realmByKey(char.realmKey)?.order ?? -1) + 1;
-    if (!canEquipItemAtRealm(def, realmOrder)) {
-      throw new InventoryError('EQUIPMENT_REALM_LOCKED');
-    }
-
-    await this.prisma.$transaction(async (tx) => {
-      // Tháo món hiện tại ở slot này (nếu có)
-      const cur = await tx.inventoryItem.findFirst({
-        where: { characterId: char.id, equippedSlot: def.slot ?? undefined },
-      });
-      if (cur && cur.id !== inv.id) {
-        await tx.inventoryItem.update({
-          where: { id: cur.id },
-          data: { equippedSlot: null },
-        });
+    const slot = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      const current = await tx.character.findUnique({ where: { id: char.id }, select: { realmKey: true } });
+      if (!current) throw new InventoryError('NO_CHARACTER');
+      const inv = await tx.inventoryItem.findUnique({ where: { id: inventoryItemId } });
+      if (!inv || inv.characterId !== char.id || inv.qty <= 0) {
+        throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
       }
+      const def = itemByKeyWithProgression(inv.itemKey);
+      if (!def) throw new InventoryError('ITEM_NOT_FOUND');
+      if (!def.slot) throw new InventoryError('NOT_EQUIPPABLE');
+      if (!canEquipItemAtRealm(def, (realmByKey(current.realmKey)?.order ?? -1) + 1)) {
+        throw new InventoryError('EQUIPMENT_REALM_LOCKED');
+      }
+      await tx.inventoryItem.updateMany({
+        where: { characterId: char.id, equippedSlot: def.slot, id: { not: inv.id } },
+        data: { equippedSlot: null },
+      });
       await tx.inventoryItem.update({
         where: { id: inv.id },
-        data: { equippedSlot: def.slot ?? null },
+        data: { equippedSlot: def.slot },
       });
+      return def.slot;
     });
 
     await this.refreshState(userId);
@@ -985,79 +1035,68 @@ export class InventoryService {
     // thành công. Chỉ flip task `d2_equip_weapon` khi slot = WEAPON; các
     // slot khác (ARMOR/BELT/...) không trigger task. recordAction wrap
     // try-catch nội bộ → upstream KHÔNG fail khi onboarding lỗi.
-    if (def.slot === 'WEAPON' && this.onboarding) {
+    if (slot === 'WEAPON' && this.onboarding) {
       void this.onboarding.notifyAction(char.id, 'EQUIP_WEAPON');
     }
     return this.list(char.id);
   }
 
   async unequip(userId: string, slot: EquipSlot): Promise<InventoryView[]> {
-    const char = await this.prisma.character.findUnique({ where: { userId } });
+    const char = await this.prisma.character.findUnique({ where: { userId }, select: { id: true } });
     if (!char) throw new InventoryError('NO_CHARACTER');
-    const cur = await this.prisma.inventoryItem.findFirst({
-      where: { characterId: char.id, equippedSlot: slot },
-    });
-    if (!cur) throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
-    await this.prisma.inventoryItem.update({
-      where: { id: cur.id },
-      data: { equippedSlot: null },
+    await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      const updated = await tx.inventoryItem.updateMany({
+        where: { characterId: char.id, equippedSlot: slot },
+        data: { equippedSlot: null },
+      });
+      if (!updated.count) throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
     });
     await this.refreshState(userId);
     return this.list(char.id);
   }
 
   async use(userId: string, inventoryItemId: string): Promise<InventoryView[]> {
-    const char = await this.prisma.character.findUnique({ where: { userId } });
-    if (!char) throw new InventoryError('NO_CHARACTER');
-    const inv = await this.prisma.inventoryItem.findUnique({
-      where: { id: inventoryItemId },
-    });
-    if (!inv || inv.characterId !== char.id) {
-      throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
-    }
-    // Phase QOL-1 — locked row KHÔNG được consume (anti-misclick).
-    // Caller phải `unlock()` trước.
-    if (inv.locked) {
-      throw new InventoryError('INVENTORY_ITEM_LOCKED');
-    }
-    const def = itemByKey(inv.itemKey);
-    if (!def) throw new InventoryError('ITEM_NOT_FOUND');
-    if (!def.effect) throw new InventoryError('NOT_USABLE');
-
-    const updates: Record<string, unknown> = {};
-    if (def.effect.hp) {
-      updates.hp = Math.min(char.hpMax, char.hp + def.effect.hp);
-    }
-    if (def.effect.mp) {
-      updates.mp = Math.min(char.mpMax, char.mp + def.effect.mp);
-    }
-    if (def.effect.stamina) {
-      updates.stamina = Math.min(char.staminaMax, char.stamina + def.effect.stamina);
-    }
-    if (def.effect.exp) {
-      updates.exp = { increment: BigInt(def.effect.exp) };
-    }
-    if (def.effect.bodyExp) {
-      updates.bodyExp = { increment: BigInt(def.effect.bodyExp) };
-    }
-    if (def.effect.bodyInjuryReductionMinutes && char.bodyInjuryUntil) {
-      const reduced = new Date(
-        char.bodyInjuryUntil.getTime() - def.effect.bodyInjuryReductionMinutes * 60_000,
-      );
-      updates.bodyInjuryUntil = reduced > new Date() ? reduced : null;
-    }
-
-    // Phase 11.10.E — Pill/elixir buff effect. Pre-resolve BuffDef trước khi
-    // mở tx để fail-fast nếu catalog drift (item declared `buffKey` nhưng
-    // buff không tồn tại) — tránh decrement inventory rồi mới phát hiện.
-    const buffDef = def.effect.buffKey ? buffForItem(inv.itemKey) : undefined;
-    if (def.effect.buffKey && !buffDef) {
-      // Catalog drift: item.effect.buffKey trỏ tới buff không tồn tại.
-      // Hard fail KHÔNG decrement — guard against silent loss of pill.
-      throw new InventoryError('ITEM_NOT_FOUND');
-    }
-
+    const owner = await this.prisma.character.findUnique({ where: { userId }, select: { id: true } });
+    if (!owner) throw new InventoryError('NO_CHARACTER');
     await this.prisma.$transaction(async (tx) => {
+      // Use the same lock as combat so an outside potion cannot overwrite a committed turn.
+      await lockCharacter(tx, owner.id);
+      const char = await tx.character.findUnique({ where: { id: owner.id } });
+      if (!char) throw new InventoryError('NO_CHARACTER');
+      const inv = await tx.inventoryItem.findUnique({ where: { id: inventoryItemId } });
+      if (!inv || inv.characterId !== char.id) throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
+      if (inv.locked) throw new InventoryError('INVENTORY_ITEM_LOCKED');
+      const def = itemByKey(inv.itemKey);
+      if (!def) throw new InventoryError('ITEM_NOT_FOUND');
+      if (!def.effect) throw new InventoryError('NOT_USABLE');
+
+      const updates: Record<string, unknown> = {};
+      if (def.effect.hp) {
+        updates.hp = Math.min(char.hpMax, char.hp + def.effect.hp);
+      }
+      if (def.effect.mp) {
+        updates.mp = Math.min(char.mpMax, char.mp + def.effect.mp);
+      }
+      if (def.effect.stamina) {
+        updates.stamina = Math.min(char.staminaMax, char.stamina + def.effect.stamina);
+      }
+      if (def.effect.exp) {
+        updates.exp = { increment: BigInt(def.effect.exp) };
+      }
+      if (def.effect.bodyExp) {
+        updates.bodyExp = { increment: BigInt(def.effect.bodyExp) };
+      }
+      if (def.effect.bodyInjuryReductionMinutes && char.bodyInjuryUntil) {
+        const reduced = new Date(
+          char.bodyInjuryUntil.getTime() - def.effect.bodyInjuryReductionMinutes * 60_000,
+        );
+        updates.bodyInjuryUntil = reduced > new Date() ? reduced : null;
+      }
+
+      const buffDef = def.effect.buffKey ? buffForItem(inv.itemKey) : undefined;
+      if (def.effect.buffKey && !buffDef) throw new InventoryError('ITEM_NOT_FOUND');
+
       // Atomic decrement guard concurrent use() race trên cùng inventoryItemId
       // (player double-click / network retry / bot grind). `updateMany` với
       // filter `qty > 0` + `decrement: 1` đảm bảo chỉ N thread đầu tiên (với
@@ -1066,7 +1105,7 @@ export class InventoryService {
       // JS variable (đọc trước tx) → 2 thread cùng update qty=N-1 = item duplication
       // EXPLOITABLE (tiêu effect 2 lần nhưng chỉ trừ 1 đan).
       const decResult = await tx.inventoryItem.updateMany({
-        where: { id: inv.id, qty: { gt: 0 } },
+        where: { id: inv.id, qty: { gt: 0 }, locked: false },
         data: { qty: { decrement: 1 } },
       });
       if (decResult.count === 0) {
@@ -1098,7 +1137,7 @@ export class InventoryService {
     });
 
     await this.refreshState(userId);
-    return this.list(char.id);
+    return this.list(owner.id);
   }
 
   /**
@@ -1128,30 +1167,20 @@ export class InventoryService {
     inventoryItemId: string,
     locked: boolean,
   ): Promise<InventoryView> {
-    const char = await this.prisma.character.findUnique({ where: { userId } });
+    const char = await this.prisma.character.findUnique({ where: { userId }, select: { id: true } });
     if (!char) throw new InventoryError('NO_CHARACTER');
-    const inv = await this.prisma.inventoryItem.findUnique({
-      where: { id: inventoryItemId },
-    });
-    if (!inv || inv.characterId !== char.id) {
-      throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
-    }
-    if (inv.locked === locked) {
-      // Idempotent — vẫn trả view hiện tại.
-      const item =
-        itemByKeyWithProgression(inv.itemKey) ?? itemOrGemByKey(inv.itemKey);
+    return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      const inv = await tx.inventoryItem.findUnique({ where: { id: inventoryItemId } });
+      if (!inv || inv.characterId !== char.id) throw new InventoryError('INVENTORY_ITEM_NOT_FOUND');
+      const item = itemByKeyWithProgression(inv.itemKey) ?? itemOrGemByKey(inv.itemKey);
       if (!item) throw new InventoryError('ITEM_NOT_FOUND');
-      return this.toView(inv, item);
-    }
-    const updated = await this.prisma.inventoryItem.update({
-      where: { id: inv.id },
-      data: { locked },
+      const updated = inv.locked === locked ? inv : await tx.inventoryItem.update({
+        where: { id: inv.id },
+        data: { locked },
+      });
+      return this.toView(updated, item);
     });
-    const item =
-      itemByKeyWithProgression(updated.itemKey) ??
-      itemOrGemByKey(updated.itemKey);
-    if (!item) throw new InventoryError('ITEM_NOT_FOUND');
-    return this.toView(updated, item);
   }
 
   /**
@@ -1173,6 +1202,7 @@ export class InventoryService {
     );
     if (ids.length === 0) return { changed: 0, total: 0 };
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
       const rows = await tx.inventoryItem.findMany({
         where: { id: { in: ids } },
         select: { id: true, characterId: true, locked: true },

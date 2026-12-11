@@ -7,6 +7,7 @@ import { CharacterModule } from '../character/character.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { QuestModule } from '../quest/quest.module';
 import { Phase33StoryModule } from '../story-v2/story-v2.module';
+import { CombatModule } from '../combat/combat.module';
 
 /**
  * Phase 12.8.A + 12.8.B — Story Dungeon module.
@@ -27,6 +28,7 @@ import { Phase33StoryModule } from '../story-v2/story-v2.module';
     InventoryModule,
     QuestModule,
     Phase33StoryModule,
+    CombatModule,
   ],
   controllers: [StoryDungeonController],
   providers: [StoryDungeonService, PrismaService],

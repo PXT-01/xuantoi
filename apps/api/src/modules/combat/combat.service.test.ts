@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EncounterStatus } from '@prisma/client';
+import { dungeonByKey, monsterByKey } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { CharacterService } from '../character/character.service';
@@ -10,7 +11,7 @@ import { TitleService } from '../character/title.service';
 import { AchievementService } from '../character/achievement.service';
 import { TalentService } from '../character/talent.service';
 import { BuffService } from '../character/buff.service';
-import { CombatService } from './combat.service';
+import { CombatService, startOfLocalDay } from './combat.service';
 import {
   TEST_DATABASE_URL,
   makeMissionService,
@@ -50,6 +51,57 @@ afterAll(async () => {
 });
 
 describe('CombatService', () => {
+  it('charges stamina for only one simultaneous start', async () => {
+    const u = await makeUserChar(prisma, { stamina: 100 });
+    const outcomes = await Promise.allSettled([1, 2].map(() => combat.start(u.userId, 'son_coc')));
+    expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await prisma.encounter.count({ where: { characterId: u.characterId } })).toBe(1);
+    const character = await prisma.character.findUniqueOrThrow({ where: { id: u.characterId } });
+    expect(character.stamina).toBe(90);
+  });
+
+  it('rejects a stale turn and reloads the stored result for its owner', async () => {
+    const user = await makeUserChar(prisma, { stamina: 100, power: 200 });
+    const other = await makeUserChar(prisma);
+    const started = await combat.start(user.userId, 'son_coc');
+    const first = await combat.action(user.userId, started.id, { expectedRevision: started.revision });
+    expect(first.monsterIndex).toBe(1);
+    await expect(combat.action(user.userId, started.id, { expectedRevision: started.revision }))
+      .rejects.toMatchObject({ code: 'COMBAT_STATE_CHANGED' });
+    expect(await combat.getLatest(other.characterId, 'son_coc')).toBeNull();
+    expect(await combat.getLatest(user.characterId, 'son_coc')).toEqual(first);
+
+    const second = await combat.action(user.userId, started.id, { expectedRevision: first.revision });
+    const final = await combat.action(user.userId, started.id, { expectedRevision: second.revision });
+    expect(final).toMatchObject({ status: 'WON', reward: { exp: '45', linhThach: '15' } });
+    expect(await combat.getLatest(user.characterId, 'son_coc')).toEqual(final);
+    expect(await prisma.currencyLedger.count({ where: { refId: started.id, reason: 'COMBAT_LOOT' } })).toBe(3);
+  });
+
+  it('rolls back a failed payout and pays the final turn once', async () => {
+    const u = await makeUserChar(prisma, { power: 1000, exp: 0n, linhThach: 0n });
+    const dungeon = dungeonByKey('son_coc')!;
+    const monsterIndex = dungeon.monsters.length - 1;
+    const monster = monsterByKey(dungeon.monsters[monsterIndex])!;
+    const encounter = await prisma.encounter.create({
+      data: { characterId: u.characterId, dungeonKey: dungeon.key, state: { monsterIndex, monsterHp: 1 } },
+    });
+    const fail = vi.spyOn(CurrencyService.prototype, 'applyTx').mockRejectedValueOnce(new Error('payout failed'));
+    try {
+      await expect(combat.action(u.userId, encounter.id, {})).rejects.toThrow('payout failed');
+    } finally {
+      fail.mockRestore();
+    }
+    expect(await prisma.encounter.findUnique({ where: { id: encounter.id } })).toMatchObject({ status: 'ACTIVE' });
+
+    const outcomes = await Promise.allSettled([1, 2].map(() => combat.action(u.userId, encounter.id, {})));
+    expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const character = await prisma.character.findUniqueOrThrow({ where: { id: u.characterId } });
+    expect(character.exp).toBe(BigInt(monster.expDrop));
+    expect(character.linhThach).toBe(BigInt(monster.linhThachDrop));
+    expect(await prisma.currencyLedger.count({ where: { refId: encounter.id, reason: 'COMBAT_LOOT' } })).toBe(1);
+  });
+
   it('start: trừ stamina + tạo encounter ACTIVE', async () => {
     const u = await makeUserChar(prisma, { stamina: 100 });
     const enc = await combat.start(u.userId, 'son_coc');
@@ -123,8 +175,13 @@ describe('CombatService', () => {
     const enc = await combat.start(u.userId, 'son_coc');
     const view = await combat.action(u.userId, enc.id, {});
     expect(view.status).toBe(EncounterStatus.LOST);
+    expect(await combat.getLatest(u.characterId, 'son_coc')).toEqual(view);
     const c = await prisma.character.findUniqueOrThrow({ where: { id: u.characterId } });
     expect(c.hp).toBe(1);
+    expect(await prisma.currencyLedger.count({ where: { refId: enc.id, reason: 'COMBAT_LOOT' } })).toBe(0);
+    const retry = await combat.start(u.userId, 'son_coc');
+    expect(retry.id).not.toBe(enc.id);
+    expect(retry).toMatchObject({ status: 'ACTIVE', monsterIndex: 0, reward: null });
   });
 
   it('action: encounter đã ENDED → ENCOUNTER_ENDED', async () => {
@@ -143,6 +200,16 @@ describe('CombatService', () => {
 
   // — Phase 12.2.A — DungeonDef.dailyLimit enforcement ---------------------
   describe('Daily limit enforcement (Phase 12.2.A)', () => {
+    it('reuses the formatter with date-specific offsets and switches time zones', () => {
+      const winter = new Date('2026-01-15T19:00:00Z');
+      const summer = new Date('2026-07-15T19:00:00Z');
+      expect(startOfLocalDay(winter, 'America/New_York').toISOString()).toBe('2026-01-15T05:00:00.000Z');
+      expect(startOfLocalDay(summer, 'America/New_York').toISOString()).toBe('2026-07-15T04:00:00.000Z');
+      expect(startOfLocalDay(winter, 'Asia/Ho_Chi_Minh').toISOString()).toBe('2026-01-15T17:00:00.000Z');
+      expect(startOfLocalDay(winter, 'UTC').toISOString()).toBe('2026-01-15T00:00:00.000Z');
+      expect(startOfLocalDay(winter, 'Asia/Ho_Chi_Minh').toISOString()).toBe('2026-01-15T17:00:00.000Z');
+    });
+
     /** son_coc.dailyLimit=5 ; staminaEntry=10. */
     const SON_COC_LIMIT = 5;
     /** cuu_la_dien.dailyLimit=1 — dùng test "limit reached after 1 entry". */
@@ -3085,7 +3152,7 @@ describe('CombatService', () => {
 // player kill quái real (vd `son_thu_lon`).
 //
 // Chapter 1 critical path: `phamnhan_main_01` step_03 + `phamnhan_grind_01`
-// step_01 (kill `son_thu` placeholder × 3 / × 10) — match `son_thu_lon` trong
+// step_01 (kill `son_thu` placeholder × 1 / × 10) — match `son_thu_lon` trong
 // dungeon `son_coc`.
 // ─────────────────────────────────────────────────────────────────────────────
 describe('CombatService → QuestService auto-track integration (Phase 12 Story PR-6)', () => {
@@ -3155,7 +3222,7 @@ describe('CombatService → QuestService auto-track integration (Phase 12 Story 
     });
     await questService.listForUser(u.userId);
     await questService.accept(u.userId, 'phamnhan_grind_01');
-    // phamnhan_main_01 step_03 cũng kill `son_thu` × 3 — accept trước khi clear.
+    // phamnhan_main_01 step_03 cũng theo dõi Sơn Thử — accept trước khi clear.
     // Need to progress talk steps trước (step_01 + step_02 talk LVS + MTY).
     await questService.accept(u.userId, 'phamnhan_main_01');
     await questService.progress(u.userId, {
@@ -3203,8 +3270,7 @@ describe('CombatService → QuestService auto-track integration (Phase 12 Story 
     expect(mainProgress.step_01).toBe(1);
     expect(mainProgress.step_02).toBe(1);
     expect(mainProgress.step_03).toBe(1);
-    // Quest chưa COMPLETED (step_03 cần count=3).
-    expect(mainRow.status).toBe('ACCEPTED');
+    expect(mainRow.status).toBe('COMPLETED');
   });
 
   it('kill da_quan (questTargetIds=[son_tac_dau_muc]) → KHÔNG progress phamnhan_grind_01 (mismatch placeholder)', async () => {
@@ -3280,8 +3346,7 @@ describe('CombatService → QuestService auto-track integration (Phase 12 Story 
       stepId: 'step_02',
     });
 
-    // Cần kill 3 son_thu_lon, nhưng son_coc chỉ có 1 son_thu_lon mỗi instance.
-    // Spin 3 instance liên tiếp.
+    // Hai lượt sau xác minh mạng dư khi chính tuyến đã hoàn tất.
     for (let run = 0; run < 3; run += 1) {
       const enc = await combatWithQuests.start(u.userId, 'son_coc');
       let view = enc;
@@ -3300,7 +3365,7 @@ describe('CombatService → QuestService auto-track integration (Phase 12 Story 
     });
     expect(row.status).toBe('COMPLETED');
     const progress = row.stepProgress as Record<string, number>;
-    expect(progress.step_03).toBe(3); // cap tại count=3, không vượt.
+    expect(progress.step_03).toBe(1);
   });
 });
 

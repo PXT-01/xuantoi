@@ -94,6 +94,81 @@ async function makePartyWith(
 
 const VALID_BOSS = 'yeu_vuong_tho_huyet';
 
+describe('2D co-op arena', () => {
+  it('serializes creation and turns, requires two participants and keeps old write actions away from the arena', async () => {
+    const leader = await makePlayer();
+    const member = await makePlayer();
+    const outsider = await makePlayer();
+    await makePartyWith(leader.userId, [member.userId]);
+    const created = await Promise.allSettled([service.createArena(leader.userId), service.createArena(leader.userId)]);
+    expect(created.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(created.find((entry) => entry.status === 'rejected')).toMatchObject({ reason: { code: 'RUN_ALREADY_EXISTS' } });
+    const lobby = await service.getArena(leader.userId);
+    const runId = lobby.run!.id;
+    const start = { userId: leader.userId, runId, revision: 0, action: 'START' as const };
+    await expect(service.arenaAction(start)).rejects.toMatchObject({ code: 'NOT_ENOUGH_MEMBERS' });
+    await expect(service.getArena(outsider.userId, runId)).rejects.toMatchObject({ code: 'NOT_PARTY_MEMBER' });
+    await expect(service.recordContribution({
+      userId: leader.userId, runId, damageDone: 20, supportScore: 0, survivalSeconds: 31,
+    })).rejects.toMatchObject({ code: 'ARENA_ONLY' });
+    await expect(service.finishRun({ leaderUserId: leader.userId, runId, result: 'CLEARED' })).rejects.toMatchObject({ code: 'ARENA_ONLY' });
+    await service.joinRun({ userId: member.userId, runId });
+    const active = await service.arenaAction(start);
+    const revision = active.arena!.revision;
+    await expect(service.arenaAction({ userId: member.userId, runId, revision, action: 'STRIKE' }))
+      .rejects.toMatchObject({ code: 'NOT_YOUR_TURN' });
+    const action = { userId: leader.userId, runId, revision, action: 'STRIKE' as const };
+    await Promise.all([service.arenaAction(action), service.arenaAction(action)]);
+    const played = await service.getArena(leader.userId, runId);
+    expect(played.arena?.turns).toBe(1);
+    expect(played.arena?.actorUserId).toBe(member.userId);
+    expect(played.myContribution?.actionCount).toBe(1);
+  });
+
+  it('retreats without a payout, wins a fresh run and restores its claim without a duplicate ledger entry', async () => {
+    const leader = await makePlayer();
+    const member = await makePlayer();
+    await makePartyWith(leader.userId, [member.userId]);
+    const start = async () => {
+      const lobby = await service.createArena(leader.userId);
+      await service.joinRun({ userId: member.userId, runId: lobby.run!.id });
+      return service.arenaAction({ userId: leader.userId, runId: lobby.run!.id, revision: 0, action: 'START' });
+    };
+    const abandoned = await start();
+    const failedId = abandoned.run!.id;
+    const failed = await service.arenaAction({ userId: leader.userId, runId: failedId, revision: abandoned.arena!.revision, action: 'RETREAT' });
+    expect(failed.run?.status).toBe('FAILED');
+    expect(failed.myReward).toBeNull();
+    expect((await service.getArena(member.userId)).run?.id).toBe(failedId);
+
+    let battle = await start();
+    const runId = battle.run!.id;
+    expect(runId).not.toBe(failedId);
+    let defenses = 0;
+    while (battle.run?.status === 'IN_PROGRESS') {
+      const state = battle.arena!;
+      if (state.heavy) defenses++;
+      battle = await service.arenaAction({
+        userId: state.actorUserId!, runId, revision: state.revision, action: state.heavy ? 'GUARD' : 'STRIKE',
+      });
+    }
+    expect(defenses).toBeGreaterThan(0);
+    expect(battle.run?.status).toBe('CLEARED');
+    expect(battle.arena?.bossHp).toBe(0);
+    const restored = await service.getArena(leader.userId);
+    expect(restored.run?.id).toBe(runId);
+    expect(restored.pendingRunIds).toContain(runId);
+    expect(restored.myReward?.status).toBe('PENDING');
+    const claims = await Promise.allSettled([
+      service.claimReward({ userId: leader.userId, runId }),
+      service.claimReward({ userId: leader.userId, runId }),
+    ]);
+    expect(claims.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect((await service.getArena(leader.userId, runId)).myReward?.status).toBe('CLAIMED');
+    expect(await prisma.currencyLedger.count({ where: { characterId: leader.characterId, reason: 'COOP_BOSS_REWARD' } })).toBe(1);
+  });
+});
+
 describe('Phase 20.2 — createRun', () => {
   it('leader tạo run thành công, auto-join làm participant', async () => {
     const leader = await makePlayer();

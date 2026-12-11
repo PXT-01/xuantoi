@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { CurrencyKind, Prisma, Role, TopupStatus } from '@prisma/client';
 import {
   ELEMENTS,
@@ -7,7 +7,7 @@ import {
   REPUTATION_GROUPS,
   TITLES,
   SPIRITUAL_ROOT_GRADES,
-  expCostForStage,
+  advanceRealmStages,
   getCultivationMethodDef,
   getSpiritualRootGradeDef,
   itemByKey,
@@ -16,6 +16,7 @@ import {
   type SpiritualRootGrade,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { CharacterService } from '../character/character.service';
 import { CurrencyError, CurrencyService } from '../character/currency.service';
 import { EconomyAnomalyScannerService } from '../economy/economy-anomaly-scanner.service';
@@ -125,6 +126,7 @@ export class AdminService {
     private readonly inventory: InventoryService,
     private readonly quests: QuestService,
     @Optional()
+    @Inject(MissionService)
     private readonly missions: MissionService | null = null,
     /**
      * Phase 16.6 — admin grant alert hook. `@Optional` để các unit test
@@ -132,10 +134,13 @@ export class AdminService {
      * scanner. Test cần kiểm hook (Phase 16.6) sẽ pass scanner instance.
      */
     @Optional()
+    @Inject(EconomyAnomalyScannerService)
     private readonly anomalyScanner: EconomyAnomalyScannerService | null = null,
     @Optional()
+    @Inject(AchievementService)
     private readonly achievements: AchievementService | null = null,
     @Optional()
+    @Inject(GemService)
     private readonly gems: GemService | null = null,
   ) {}
 
@@ -625,36 +630,30 @@ export class AdminService {
     if (actorRole !== 'ADMIN' && targetUser.role !== 'PLAYER') {
       throw new AdminError('FORBIDDEN');
     }
-    const target = await this.prisma.character.findUnique({
+    const owner = await this.prisma.character.findUnique({
       where: { userId: targetUserId },
-      select: { id: true, exp: true, realmKey: true, realmStage: true },
+      select: { id: true },
     });
-    if (!target) throw new AdminError('NOT_FOUND');
+    if (!owner) throw new AdminError('NOT_FOUND');
 
-    // Auto-advance stage 1..8 trong cùng realm — mirror
-    // `CultivationProcessor` line 134-140 logic. Bảo đảm grant-exp seed
-    // KHÔNG bypass server authority: state cuối tương đương player tu luyện
-    // tự nhiên đến khi exp = delta. Stage 9 PHẢI thủ công qua
-    // `POST /character/breakthrough` (quy tắc gameplay: peak breakthrough
-    // luôn manual). Auto-advance stop ở stage 9, exp tích luỹ tiếp như
-    // cultivation tick natural behavior.
-    let exp = target.exp + delta;
-    let realmStage = target.realmStage;
-    let cap = expCostForStage(target.realmKey, realmStage);
-    while (cap !== null && exp >= cap && realmStage < 9) {
-      exp -= cap;
-      realmStage += 1;
-      cap = expCostForStage(target.realmKey, realmStage);
-    }
-
-    await this.prisma.character.update({
-      where: { id: target.id },
-      data: { exp, realmStage },
+    const { exp, realmStage } = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, owner.id);
+      const target = await tx.character.findUnique({
+        where: { id: owner.id },
+        select: { exp: true, realmKey: true, realmStage: true },
+      });
+      if (!target) throw new AdminError('NOT_FOUND');
+      const progress = advanceRealmStages(target.realmKey, target.realmStage, target.exp + delta);
+      return tx.character.update({
+        where: { id: owner.id },
+        data: { exp: progress.exp, realmStage: progress.realmStage },
+        select: { exp: true, realmStage: true },
+      });
     });
 
     await this.audit(actorId, 'admin.exp.grant', {
       targetUserId,
-      characterId: target.id,
+      characterId: owner.id,
       deltaExp: delta.toString(),
       reason,
       realmStageAfter: realmStage,

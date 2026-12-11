@@ -226,7 +226,7 @@ onMounted(async () => {
       <template v-else>
         <div class="space-y-4">
           <article
-            class="bg-ink-700/30 border border-ink-300/20 rounded p-4 space-y-3"
+            class="xt-material-panel xt-root-plaque border border-ink-300/20 rounded p-4 space-y-3"
             data-testid="spiritual-root-grade-card"
           >
             <header class="flex items-baseline justify-between gap-2 flex-wrap">
@@ -276,7 +276,7 @@ onMounted(async () => {
           </article>
 
           <article
-            class="bg-ink-700/30 border border-ink-300/20 rounded p-4 space-y-4"
+            class="xt-material-panel border border-ink-300/20 rounded p-4 space-y-4"
             data-testid="elemental-build-panel"
           >
             <header class="flex items-baseline justify-between gap-2 flex-wrap">

@@ -71,8 +71,8 @@ async function onBuy(
     <XTLuxHero
       :eyebrow="t('luxHero.monetizationDacQuyen.eyebrow')"
       :label="t('luxHero.monetizationDacQuyen.label')"
-      :title="t('dacQuyen.pageTitle', 'Đặc Quyền')"
-      :subtitle="t('dacQuyen.pageSubtitle', '')"
+      :title="t('dacQuyen.title', 'Đặc Quyền')"
+      :subtitle="t('dacQuyen.subtitle')"
       tone="gold"
       watermark-letter="T"
       :breadcrumb="t('luxHero.monetizationDacQuyen.breadcrumb')"

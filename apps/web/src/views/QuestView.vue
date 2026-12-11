@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { SON_COC_CAVE_PATH, SON_COC_DUNGEON, storyDungeonDestination } from '@/lib/explorationWorld';
+import { storyNpcDestination } from '@/lib/marketStalls';
+import { useRoute, useRouter } from 'vue-router';
 import {
   findDungeonsForQuestPlaceholder,
+  itemByKey,
+  storyDungeonsForQuest,
+  storyChapterByKey,
+  storyTrialConfigByKey,
   NPC_RELATIONSHIP_QUEST_CHAINS,
 } from '@xuantoi/shared';
 import { useAuthStore } from '@/stores/auth';
@@ -18,6 +24,7 @@ import XTListStagger from '@/components/xianxia/XTListStagger.vue';
 import XTPullRefresh from '@/components/xianxia/XTPullRefresh.vue';
 import type { QuestKind, QuestProgressView } from '@/api/quest';
 import type { StoryDungeonView } from '@/api/storyDungeon';
+import { isBreakthroughReady } from '@/utils/realmProgress';
 
 /**
  * Phase 12 Story Runtime MVP (PR-5) — Quest list view.
@@ -37,7 +44,17 @@ const questStore = useQuestStore();
 const storyDungeonStore = useStoryDungeonStore();
 const toast = useToastStore();
 const router = useRouter();
-const { t } = useI18n();
+const route = useRoute();
+const { t, locale } = useI18n();
+
+function localized(vi: string, en?: string): string {
+  return locale.value === 'en' ? en ?? vi : vi;
+}
+
+function chapterName(key: string): string | undefined {
+  const chapter = storyChapterByKey(key);
+  return chapter ? localized(chapter.titleVi, chapter.titleEn) : undefined;
+}
 
 const loading = computed(() => questStore.loading);
 const loaded = computed(() => questStore.loaded);
@@ -107,11 +124,60 @@ function relationshipChainFor(
  * hoặc `null` nếu không có dungeon nào (orphan placeholder hoặc step không
  * phải kill+monster).
  */
-function dungeonHintFor(step: QuestProgressView['steps'][number]): string | null {
-  if (step.kind !== 'kill' || step.targetType !== 'monster') return null;
+function isStoryTrialKill(q: QuestProgressView, targetId: string): boolean {
+  return storyDungeonsForQuest(q.key).some((dungeon) => storyTrialConfigByKey(dungeon.key)?.monsterKey === targetId);
+}
+
+function dungeonHintFor(q: QuestProgressView, step: QuestProgressView['steps'][number]): string | null {
+  if (step.kind !== 'kill' || step.targetType !== 'monster' || isStoryTrialKill(q, step.targetId)) return null;
   const dungeons = findDungeonsForQuestPlaceholder(step.targetId);
   if (dungeons.length === 0) return null;
   return dungeons.map((d) => d.name).join(', ');
+}
+
+function npcForStoryStep(q: QuestProgressView, step: QuestProgressView['steps'][number]): string | null {
+  if (!isActiveStep(q, step)) return null;
+  if (q.key === 'phamnhan_main_01' && step.kind === 'talk') return step.targetId;
+  if (q.key === 'phamnhan_realm_01' && (step.kind === 'explore' || step.kind === 'talk')) {
+    return q.giverNpcKey;
+  }
+  if (q.key === 'luyenkhi_main_01' && (step.kind === 'explore' || step.kind === 'talk')) {
+    return q.giverNpcKey;
+  }
+  return null;
+}
+
+function isActiveStep(q: QuestProgressView, step: QuestProgressView['steps'][number]): boolean {
+  return q.status === 'ACCEPTED' && q.steps.find((candidate) => !candidate.done)?.id === step.id;
+}
+
+function dungeonDestination(q: QuestProgressView, step: QuestProgressView['steps'][number]) {
+  const dungeon = isActiveStep(q, step) && step.kind === 'kill'
+    && !isStoryTrialKill(q, step.targetId) && storyDungeonForQuest(q)?.status !== 'available'
+    ? findDungeonsForQuestPlaceholder(step.targetId)[0]?.key
+    : undefined;
+  if (dungeon === SON_COC_DUNGEON.query.dungeon) return SON_COC_CAVE_PATH;
+  return dungeon ? { path: '/dungeon', query: { dungeon } } : undefined;
+}
+
+function selectedChoice(step: QuestProgressView['steps'][number]) {
+  return step.choiceOptions?.find((choice) => choice.key === step.selectedChoiceKey);
+}
+
+async function onProgress(
+  q: QuestProgressView,
+  step: QuestProgressView['steps'][number],
+  choiceKey?: string,
+): Promise<void> {
+  try {
+    await questStore.progress(q.key, step.id, choiceKey);
+    if (storyDungeonForQuest(q)) await storyDungeonStore.load();
+  } catch {
+    toast.push({
+      type: 'error',
+      text: t(`quest.progressErrors.${questStore.submittingError}`, t('quest.errors.UNKNOWN')),
+    });
+  }
 }
 
 /**
@@ -127,20 +193,41 @@ function storyDungeonForQuest(q: QuestProgressView): StoryDungeonView | null {
   return storyDungeonStore.findDungeonForQuest(q.key) ?? null;
 }
 
+function isDungeonProof(q: QuestProgressView, stepId: string): boolean {
+  return storyDungeonsForQuest(q.key).some((dungeon) => dungeon.completionQuestStep === stepId);
+}
+
 function shouldShowStoryDungeonCta(q: QuestProgressView): boolean {
+  const run = storyDungeonStore.activeRun;
+  if (run?.status === 'CLEARED' && run.templateKey === storyDungeonForQuest(q)?.key) return true;
   // Hiển thị CTA cho ACCEPTED + AVAILABLE (player có context vào dungeon).
   // Ẩn cho LOCKED / CLAIMED — player đã đi qua hoặc chưa unlock quest.
   if (q.status !== 'ACCEPTED' && q.status !== 'AVAILABLE') return false;
   const sd = storyDungeonForQuest(q);
   if (!sd) return false;
+  if ((q.key === 'phamnhan_realm_01' || sd.combatTrial) && sd.status === 'locked') return false;
   // Quest gate đã pass nhưng character chưa đủ realm → server returns
   // status='locked'. Vẫn show CTA để player biết tồn tại bí cảnh — page
   // story-dungeons sẽ render lý do locked.
   return true;
 }
 
-function gotoStoryDungeons(): void {
-  router.push('/story-dungeons');
+function storyDungeonCtaLabel(q: QuestProgressView): string {
+  const run = storyDungeonStore.activeRun;
+  if (run && run.templateKey === storyDungeonForQuest(q)?.key) {
+    if (run.status === 'CLEARED') return t('quest.storyDungeonClaim');
+    if (run.status === 'FAILED') return t('home.storyGuide.retryDungeon');
+    if (run.status === 'ACTIVE') return t('home.storyGuide.resume');
+  }
+  return t('quest.storyDungeonCta');
+}
+
+const firstBreakthroughReady = computed(() => isBreakthroughReady(game.character));
+
+function gotoStoryDungeons(q: QuestProgressView): void {
+  const dungeon = storyDungeonForQuest(q);
+  router.push(storyDungeonDestination(dungeon?.key, storyDungeonStore.activeRun?.templateKey === dungeon?.key
+    && storyDungeonStore.activeRun?.status === 'CLEARED'));
 }
 
 async function refresh(): Promise<void> {
@@ -151,6 +238,7 @@ async function refresh(): Promise<void> {
 async function onAccept(q: QuestProgressView): Promise<void> {
   try {
     await questStore.accept(q.key);
+    if (storyDungeonForQuest(q)) await storyDungeonStore.load();
     toast.push({
       type: 'success',
       text: t('quest.acceptOk', { quest: q.name }),
@@ -170,6 +258,7 @@ async function onAccept(q: QuestProgressView): Promise<void> {
 async function onClaim(q: QuestProgressView): Promise<void> {
   try {
     const result = await questStore.claim(q.key);
+    await game.fetchState().catch(() => null);
     toast.push({
       type: 'success',
       text: t('quest.claimOk', {
@@ -192,6 +281,12 @@ async function onClaim(q: QuestProgressView): Promise<void> {
 
 /** Toggle expand details cho 1 quest (steps + rewards). */
 const expandedKey = ref<string | null>(null);
+watch(() => [route.query.focus, questStore.loaded] as const, ([focus, ready]) => {
+  if (ready && typeof focus === 'string' && questStore.findQuest(focus)) {
+    setFilter(null);
+    expandedKey.value = focus;
+  }
+}, { immediate: true });
 function toggleExpand(key: string): void {
   expandedKey.value = expandedKey.value === key ? null : key;
 }
@@ -343,7 +438,8 @@ onMounted(async () => {
           <li
             v-for="(q, idx) in filteredQuests"
             :key="q.key"
-            class="bg-ink-700/30 border border-ink-300/20 rounded p-4 space-y-2 xt-hover-lift"
+            class="xt-material-panel xt-journal-entry border p-4 space-y-2"
+            :data-quest-status="q.status"
             :data-testid="`quest-row-${q.key}`"
             :style="{ '--xt-list-index': idx }"
           >
@@ -355,11 +451,11 @@ onMounted(async () => {
                   {{ t(`quest.kind.${q.kind}`) }}
                 </span>
                 <span
-                  v-if="q.chapterKey"
+                  v-if="q.chapterKey && chapterName(q.chapterKey)"
                   class="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border border-violet-400/40 text-violet-200"
                   :data-testid="`quest-chapter-tag-${q.key}`"
                 >
-                  {{ t('quest.chapterTag', { chapter: q.chapterKey }) }}
+                  {{ t('quest.chapterTag', { chapter: chapterName(q.chapterKey) }) }}
                 </span>
                 <span
                   v-if="relationshipChainFor(q)"
@@ -369,7 +465,7 @@ onMounted(async () => {
                 >
                   {{ t('npcAffinity.chains.tag') }}
                 </span>
-                <h3 class="font-bold text-amber-100">{{ q.name }}</h3>
+                <h3 class="font-bold text-amber-100">{{ localized(q.name, q.nameEn) }}</h3>
               </div>
               <span
                 class="text-xs px-2 py-0.5 rounded"
@@ -386,13 +482,13 @@ onMounted(async () => {
               </span>
             </header>
 
-            <p class="text-xs text-ink-300 leading-relaxed">{{ q.description }}</p>
+            <p class="text-xs text-ink-300 leading-relaxed">{{ localized(q.description, q.descriptionEn) }}</p>
             <div class="grid gap-1 sm:grid-cols-2 text-[11px] text-ink-400">
               <div v-if="q.objective" :data-testid="`quest-objective-${q.key}`">
-                <span class="text-ink-300">{{ t('quest.objective') }}:</span> {{ q.objective }}
+                <span class="text-ink-300">{{ t('quest.objective') }}</span> · {{ localized(q.objective, q.objectiveEn) }}
               </div>
               <div v-if="q.requirement" :data-testid="`quest-requirement-${q.key}`">
-                <span class="text-ink-300">{{ t('quest.requirement') }}:</span> {{ q.requirement }}
+                <span class="text-ink-300">{{ t('quest.requirement') }}</span> · {{ localized(q.requirement, q.requirementEn) }}
               </div>
               <div v-if="q.giverNpcKey" :data-testid="`quest-npc-${q.key}`">
                 <span class="text-ink-300">{{ t('quest.npc') }}:</span> {{ q.giverNpcKey }}
@@ -421,9 +517,28 @@ onMounted(async () => {
                 type="button"
                 class="text-[11px] px-2 py-0.5 rounded border border-violet-400/50 bg-violet-700/30 text-violet-100 hover:bg-violet-700/50 transition"
                 :data-testid="`quest-story-dungeon-cta-${q.key}`"
-                @click="gotoStoryDungeons()"
+                @click="gotoStoryDungeons(q)"
               >
-                📜 {{ t('quest.storyDungeonCta') }}
+                {{ storyDungeonCtaLabel(q) }}
+              </button>
+
+              <router-link
+                v-if="q.status === 'CLAIMED' && q.key === 'phamnhan_realm_01' && game.character?.realmKey === 'phamnhan'"
+                :to="firstBreakthroughReady ? '/breakthrough' : { path: '/inventory', query: { item: 'co_thien_dan' } }"
+                class="text-sm text-amber-200 underline hover:text-amber-100"
+                data-testid="quest-first-breakthrough"
+              >
+                {{ t(firstBreakthroughReady ? 'home.storyGuide.openBreakthrough' : 'quest.useFirstPill') }}
+              </router-link>
+
+              <button
+                v-if="q.key === 'luyenkhi_main_01' && q.status === 'CLAIMED' && questStore.findQuest('phase21_ch01_main_01')?.status === 'AVAILABLE'"
+                type="button"
+                class="text-sm text-amber-200 underline hover:text-amber-100"
+                data-testid="quest-open-volume-one"
+                @click="router.push({ path: '/quests', query: { focus: 'phase21_ch01_main_01' } })"
+              >
+                {{ t('home.storyGuide.volumeOne') }}
               </button>
 
               <button
@@ -492,18 +607,58 @@ onMounted(async () => {
                       {{ t(`quest.stepKind.${step.kind}`) }}
                     </span>
                     <span :class="step.done ? 'line-through text-ink-400' : ''">
-                      {{ step.description }}
+                      {{ localized(step.description, step.descriptionEn) }}
                     </span>
                     <span class="ml-2 text-amber-200">
                       {{ step.currentCount }}/{{ step.count }}
                     </span>
                     <span
-                      v-if="dungeonHintFor(step)"
+                      v-if="dungeonHintFor(q, step)"
                       class="block ml-6 text-[11px] text-emerald-300/80"
                       :data-testid="`quest-step-hint-${q.key}-${step.id}`"
                     >
-                      📍 {{ t('quest.stepHint.foundIn', { dungeons: dungeonHintFor(step) }) }}
+                      📍 {{ t('quest.stepHint.foundIn', { dungeons: dungeonHintFor(q, step) }) }}
                     </span>
+                    <router-link
+                      v-if="npcForStoryStep(q, step)"
+                      :to="storyNpcDestination(npcForStoryStep(q, step))"
+                      class="block ml-6 mt-1 text-emerald-200 underline"
+                      :data-testid="`quest-step-npc-${q.key}-${step.id}`"
+                    >
+                      {{ t('quest.stepHint.talkToNpc') }}
+                    </router-link>
+                    <router-link
+                      v-else-if="dungeonDestination(q, step)"
+                      :to="dungeonDestination(q, step)!"
+                      :data-testid="'quest-dungeon-travel-' + q.key"
+                      class="block ml-6 mt-1 text-emerald-200 underline"
+                    >
+                      {{ t('quest.stepActions.travel') }}
+                    </router-link>
+                    <div v-else-if="isActiveStep(q, step) && step.choiceOptions?.length" class="ml-6 space-y-2">
+                      <button
+                        v-for="choice in step.choiceOptions"
+                        :key="choice.key"
+                        type="button"
+                        class="block text-left text-emerald-200 underline disabled:opacity-40"
+                        :disabled="submittingKey !== null"
+                        @click="onProgress(q, step, choice.key)"
+                      >
+                        {{ localized(choice.labelVi, choice.labelEn) }}
+                      </button>
+                    </div>
+                    <p v-else-if="selectedChoice(step)" class="ml-6 text-emerald-200">
+                      {{ localized(selectedChoice(step)?.consequenceVi ?? '', selectedChoice(step)?.consequenceEn) }}
+                    </p>
+                    <button
+                      v-else-if="isActiveStep(q, step) && !isDungeonProof(q, step.id) && step.kind !== 'kill' && (step.kind !== 'collect' || itemByKey(step.targetId))"
+                      type="button"
+                      class="block ml-6 mt-1 text-emerald-200 underline disabled:opacity-40"
+                      :disabled="submittingKey !== null"
+                      @click="onProgress(q, step)"
+                    >
+                      {{ t(`quest.stepActions.${step.kind}`) }}
+                    </button>
                   </li>
                 </ul>
               </div>
@@ -530,7 +685,7 @@ onMounted(async () => {
                     :key="it.itemKey"
                     class="text-amber-100"
                   >
-                    {{ t('quest.reward.item', { itemKey: it.itemKey, qty: it.qty }) }}
+                    {{ t('quest.reward.item', { itemKey: itemByKey(it.itemKey)?.name ?? it.itemKey, qty: it.qty }) }}
                   </li>
                 </ul>
               </div>

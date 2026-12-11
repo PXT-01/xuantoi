@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import {
   EQUIP_SLOTS,
   QUALITY_COLOR,
@@ -55,16 +55,34 @@ import EquipmentUpgradePanel from '@/components/EquipmentUpgradePanel.vue';
 import EquipmentEconomyPanel from '@/components/EquipmentEconomyPanel.vue';
 import EquipmentBuildPanel from '@/components/EquipmentBuildPanel.vue';
 import PhapBaoPanel from '@/components/PhapBaoPanel.vue';
+import StoryItemLinks from '@/components/StoryItemLinks.vue';
 import { extractApiErrorCodeOrDefault } from '@/lib/apiError';
+import { isBreakthroughReady } from '@/utils/realmProgress';
+import { storyItemGuidance } from '@/utils/storyItemGuidance';
 
 const auth = useAuthStore();
 const game = useGameStore();
 const toast = useToastStore();
 const router = useRouter();
+const route = useRoute();
 const { t } = useI18n();
 
 const items = ref<InventoryView[]>([]);
 const submitting = ref(false);
+const loadingInventory = ref(true);
+const inventoryLoadFailed = ref(false);
+const focusedItem = computed(() => {
+  const key = route.query.item;
+  if (typeof key !== 'string') return;
+  const item = itemByKey(key);
+  return item?.effect || item?.slot ? item : undefined;
+});
+const ownedFocusedItem = computed(() => {
+  if (!focusedItem.value) return;
+  const owned = items.value.filter((row) => row.itemKey === focusedItem.value?.key && row.qty > 0);
+  return owned.find((row) => row.equippedSlot) ?? owned.find((row) => !row.locked) ?? owned[0];
+});
+const readyToBreakThrough = computed(() => isBreakthroughReady(game.character));
 /** Phase 23.3 — bump khi equip/unequip/refine/socket/reforge xong để build panel refetch. */
 const buildRefreshKey = ref(0);
 /** Phase 23.5 — bump để Pháp Bảo panel refetch sau khi equip/unequip/refine. */
@@ -186,9 +204,12 @@ function loadShowLockedOnly(): boolean {
 
 const sortPreset = ref<SortPresetKey>(loadSortPreset());
 const showLockedOnly = ref<boolean>(loadShowLockedOnly());
+const inventoryPage = ref(1);
+const INVENTORY_PAGE_SIZE = 36;
 
 function onSortPresetChange(v: SortPresetKey): void {
   sortPreset.value = v;
+  inventoryPage.value = 1;
   try {
     localStorage.setItem(SORT_STORAGE_KEY, v);
   } catch {
@@ -198,6 +219,7 @@ function onSortPresetChange(v: SortPresetKey): void {
 
 function onShowLockedOnlyChange(v: boolean): void {
   showLockedOnly.value = v;
+  inventoryPage.value = 1;
   try {
     localStorage.setItem(SHOW_LOCKED_ONLY_KEY, v ? '1' : '0');
   } catch {
@@ -230,6 +252,16 @@ const unequipped = computed(() => {
     ? filterInventory(raw, { locked: true })
     : raw;
   return sortInventory(filtered, SORT_PRESETS[sortPreset.value].slice());
+});
+const inventoryPageCount = computed(
+  () => Math.max(1, Math.ceil(unequipped.value.length / INVENTORY_PAGE_SIZE)),
+);
+const visibleInventoryRows = computed(() => {
+  const start = (inventoryPage.value - 1) * INVENTORY_PAGE_SIZE;
+  return unequipped.value.slice(start, start + INVENTORY_PAGE_SIZE);
+});
+watch(inventoryPageCount, (count) => {
+  inventoryPage.value = Math.min(inventoryPage.value, count);
 });
 
 function bonusText(item: ItemDef): string {
@@ -343,19 +375,24 @@ onMounted(async () => {
   }
   await game.fetchState().catch(() => null);
   game.bindSocket();
-  try {
-    items.value = await listInventory();
-  } catch {
-    toast.push({ type: 'error', text: t('inventory.loadFailToast') });
-  }
+  await loadInventory();
 });
 
-async function refreshInventory(): Promise<void> {
+async function loadInventory(): Promise<void> {
+  loadingInventory.value = true;
+  inventoryLoadFailed.value = false;
   try {
     items.value = await listInventory();
   } catch {
+    inventoryLoadFailed.value = true;
     toast.push({ type: 'error', text: t('inventory.loadFailToast') });
+  } finally {
+    loadingInventory.value = false;
   }
+}
+
+async function refreshInventory(): Promise<void> {
+  await loadInventory();
   buildRefreshKey.value += 1;
 }
 
@@ -414,6 +451,7 @@ async function onUse(it: InventoryView): Promise<void> {
   try {
     items.value = await useItem(it.id);
     toast.push({ type: 'success', text: t('inventory.useToast', { name: it.item.name }) });
+    await game.fetchState().catch(() => null);
   } catch (e) {
     handleErr(e);
   } finally {
@@ -669,9 +707,68 @@ function handleErr(e: unknown): void {
       </nav>
     </div>
 
-    <div class="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)]">
+    <section
+      v-if="focusedItem"
+      class="xt-material-panel flex flex-wrap items-center gap-3 mb-4 border border-amber-400/40 p-4"
+      data-testid="inventory-focused-pill"
+      :aria-busy="loadingInventory || submitting"
+    >
+      <div class="mr-auto">
+        <p class="font-semibold text-amber-100">{{ focusedItem.name }}</p>
+        <p class="text-xs text-ink-200">
+          {{ focusedItem.slot ? bonusText(focusedItem) : effectText(focusedItem) }}
+          <span v-if="ownedFocusedItem"> · {{ t('inventory.focusedPill.owned', { n: ownedFocusedItem.qty }) }}</span>
+        </p>
+        <p v-if="loadingInventory" role="status" class="text-xs text-ink-300">{{ t('common.loadingData') }}</p>
+        <p v-else-if="inventoryLoadFailed" role="alert" class="text-xs text-rose-200">{{ t('inventory.loadFailToast') }}</p>
+        <p v-else-if="!ownedFocusedItem && (!focusedItem.effect?.exp || !readyToBreakThrough)" role="status" class="text-xs text-ink-300">
+          {{ t('inventory.focusedPill.empty') }}
+        </p>
+        <p v-else-if="ownedFocusedItem?.equippedSlot" role="status" class="text-xs text-emerald-200">
+          {{ t('inventory.itemGuide.equipped') }}
+        </p>
+        <p v-else-if="ownedFocusedItem?.locked && !focusedItem.slot" role="status" class="text-xs text-ink-300">
+          {{ t('inventory.errors.INVENTORY_ITEM_LOCKED') }}
+        </p>
+        <p v-else-if="ownedFocusedItem && equipmentLockText(ownedFocusedItem)" class="text-xs text-amber-200">
+          {{ equipmentLockText(ownedFocusedItem) }}
+        </p>
+        <StoryItemLinks v-if="!ownedFocusedItem" :item-key="focusedItem.key" sources-only />
+      </div>
+      <MButton v-if="inventoryLoadFailed" :loading="loadingInventory" @click="loadInventory">
+        {{ t('common.retry') }}
+      </MButton>
+      <MButton
+        v-else-if="ownedFocusedItem && focusedItem.slot && !ownedFocusedItem.equippedSlot"
+        :loading="submitting"
+        :disabled="loadingInventory || Boolean(equipmentLockText(ownedFocusedItem))"
+        data-testid="inventory-equip-focused"
+        @click="onEquip(ownedFocusedItem)"
+      >
+        {{ t('inventory.equip') }}
+      </MButton>
+      <MButton
+        v-else-if="ownedFocusedItem && focusedItem.effect && !focusedItem.slot"
+        :loading="submitting"
+        :disabled="loadingInventory || ownedFocusedItem.locked"
+        data-testid="inventory-use-focused"
+        @click="onUse(ownedFocusedItem)"
+      >
+        {{ t('inventory.use') }}
+      </MButton>
+      <router-link
+        v-if="focusedItem.effect?.exp && !loadingInventory && !inventoryLoadFailed"
+        :to="readyToBreakThrough ? '/breakthrough' : '/cultivation'"
+        class="text-sm text-amber-200 underline hover:text-amber-100"
+        data-testid="inventory-pill-cultivation"
+      >
+        {{ t(readyToBreakThrough ? 'home.storyGuide.openBreakthrough' : 'inventory.focusedPill.cultivate') }}
+      </router-link>
+    </section>
+
+    <div class="xt-workbench">
       <!-- Bộ trang bị + Phase 23.3 Build summary -->
-      <section class="rounded border border-ink-300/40 bg-ink-700/30 p-4 space-y-2">
+      <section class="xt-material-panel xt-workbench__rack border p-4 space-y-2">
         <h3 class="text-base font-bold mb-2">{{ t('inventory.gearTitle') }}</h3>
         <div
           v-for="slot in EQUIP_SLOTS"
@@ -746,10 +843,10 @@ function handleErr(e: unknown): void {
       </section>
 
       <!-- Danh sách item chưa đeo -->
-      <section class="space-y-3">
+      <section class="xt-workbench__ledger min-w-0 space-y-3">
         <!-- Phase QOL-1 — sort preset + show-locked filter (persisted localStorage). -->
         <div
-          class="flex flex-wrap items-center gap-3 rounded border border-ink-300/30 bg-ink-700/20 p-2"
+          class="xt-material-panel xt-action-strip flex flex-wrap items-center gap-3 border p-3"
           data-testid="inventory-sort-controls"
         >
           <label class="flex items-center gap-2 text-xs text-ink-200">
@@ -808,11 +905,44 @@ function handleErr(e: unknown): void {
             </li>
           </ul>
         </XTBottomSheet>
+        <nav
+          v-if="inventoryPageCount > 1"
+          class="flex flex-wrap items-center gap-2 text-xs text-ink-200"
+          :aria-label="t('inventory.title')"
+        >
+          <MButton
+            data-testid="inventory-page-prev"
+            :disabled="inventoryPage <= 1"
+            @click="inventoryPage -= 1"
+          >
+            {{ t('common.pagePrev') }}
+          </MButton>
+          <label class="flex items-center gap-2">
+            {{ t('common.page') }}
+            <select
+              v-model.number="inventoryPage"
+              class="rounded border border-ink-300/40 bg-ink-700 px-2 py-2 text-ink-100"
+              data-testid="inventory-page-select"
+            >
+              <option v-for="page in inventoryPageCount" :key="page" :value="page">
+                {{ page }} / {{ inventoryPageCount }}
+              </option>
+            </select>
+          </label>
+          <MButton
+            data-testid="inventory-page-next"
+            :disabled="inventoryPage >= inventoryPageCount"
+            @click="inventoryPage += 1"
+          >
+            {{ t('common.pageNext') }}
+          </MButton>
+          <span class="text-ink-300">{{ t('common.total') }} {{ unequipped.length }}</span>
+        </nav>
         <div v-if="unequipped.length === 0" class="text-ink-300 italic">
           {{ t('inventory.emptyAll') }}
         </div>
         <div
-          v-for="it in unequipped"
+          v-for="it in visibleInventoryRows"
           :key="it.id"
           class="rounded border border-ink-300/40 bg-ink-700/30 p-3 flex flex-col gap-3"
         >
@@ -887,6 +1017,7 @@ function handleErr(e: unknown): void {
               <p v-else-if="it.item.effect" class="text-xs text-amber-200">
                 {{ effectText(it.item) }}
               </p>
+              <StoryItemLinks v-if="storyItemGuidance(it.itemKey)" :item-key="it.itemKey" />
               <!-- Phase 11.4.C — Gem row metadata (element, compatible slots, bonus). -->
               <div v-if="isGemRow(it)" class="space-y-0.5">
                 <p
@@ -937,7 +1068,7 @@ function handleErr(e: unknown): void {
               <MButton v-if="it.item.slot" :loading="submitting" @click="onEquip(it)">
                 {{ t('inventory.equip') }}
               </MButton>
-              <MButton v-if="it.item.effect" :loading="submitting" @click="onUse(it)">
+              <MButton v-if="it.item.effect" :disabled="it.locked" :loading="submitting" @click="onUse(it)">
                 {{ t('inventory.use') }}
               </MButton>
               <!-- Phase 11.2.D — Skill book consume button. Gate bởi kind==='SKILL_BOOK' + catalog tồn tại. -->

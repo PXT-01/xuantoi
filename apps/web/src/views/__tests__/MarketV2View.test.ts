@@ -223,6 +223,21 @@ describe('MarketV2View', () => {
     expect(wrapper.find('[data-testid="claim-box-empty"]').exists()).toBe(true);
   });
 
+  it('keeps queued rewards visible when the auction list is unavailable', async () => {
+    apiMocks.listAuctions.mockRejectedValueOnce({ code: 'FEATURE_DISABLED' });
+    apiMocks.listClaimBox.mockResolvedValueOnce([
+      { id: 'saved-reward', source: 'AUCTION_SELL', status: 'PENDING', currency: 'LINH_THACH', amount: '9007199254740993' },
+    ]);
+    const wrapper = mount(MarketV2View, { global: { plugins: [i18n] } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="auctions-load-error"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="tab-claimBox"]').trigger('click');
+    expect(wrapper.get('[data-testid="claim-card"]').text()).toContain('9007199254740993');
+    await wrapper.get('[data-testid="claim-btn"]').trigger('click');
+    await flushPromises();
+    expect(apiMocks.claimEntry).toHaveBeenCalledWith('saved-reward');
+  });
+
   it('cross-navigation buttons navigate to correct routes', async () => {
     const wrapper = mount(MarketV2View, { global: { plugins: [i18n] } });
     await flushPromises();

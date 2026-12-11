@@ -43,26 +43,20 @@
  *                                                        (state đã đổi
  *                                                        — verify
  *                                                        reactive),
- *                                                        có CULTIVATE
- *                                                        _IDLE (empty
- *                                                        fallback vì
- *                                                        cultivating
- *                                                        =false +
- *                                                        actions.length
- *                                                        ===0 trước
- *                                                        empty fallback).
+ *                                                        BOSS_ACTIVE nếu
+ *                                                        có boss hợp lệ,
+ *                                                        còn lại CULTIVATE_IDLE.
  *   8. `POST /api/character/cultivate {cultivating:true}` — toggle on.
  *   9. `GET /api/me/next-actions`                      → 200, CULTIVATE
  *                                                        _IDLE KHÔNG
  *                                                        còn (cultivating
- *                                                        =true), actions
- *                                                        =[] (empty).
+ *                                                        =true), chỉ có
+ *                                                        BOSS_ACTIVE khi
+ *                                                        có boss hợp lệ.
  *  10. `POST /api/character/cultivate {cultivating:false}` — toggle off.
- *  11. `GET /api/me/next-actions`                      → 200, CULTIVATE
- *                                                        _IDLE returns
- *                                                        again
- *                                                        (verify state
- *                                                        toggle reactive).
+ *  11. `GET /api/me/next-actions`                      → 200, CULTIVATE_IDLE
+ *                                                        trở lại khi
+ *                                                        không có boss.
  *  12. `POST /api/_auth/logout` + GET /me/next-actions → 401.
  *
  * State machine reactivity invariant:
@@ -310,6 +304,54 @@ function assertActionShape(action, label) {
   assert(typeof action.route === 'string' && action.route.startsWith('/'), `${label}: route phải string bắt đầu /, got ${action.route}`);
 }
 
+async function listActiveBosses() {
+  const now = Date.now();
+  const r = await http('/api/boss/active');
+  assertStatus(r, 200, 'GET /boss/active');
+  const bosses = r.body?.data?.bosses;
+  assert(Array.isArray(bosses), 'GET /boss/active: missing bosses array');
+  return bosses.filter((boss) => boss.status === 'ACTIVE' && Date.parse(boss.expiresAt) > now);
+}
+
+async function assertPostClaimActions(cultivating, label) {
+  const before = await listActiveBosses();
+  const r = await http('/api/me/next-actions');
+  assertStatus(r, 200, label);
+  const after = await listActiveBosses();
+  const actions = r.body?.data?.actions;
+  assert(Array.isArray(actions), `${label}: missing actions array`);
+  const keys = actionKeys(actions);
+  const boss = findAction(actions, 'BOSS_ACTIVE');
+
+  if (boss) {
+    assert(keys.length === 1, `${label}: BOSS_ACTIVE must be the only action, got ${keys.join(', ')}`);
+    assertActionShape(boss, label);
+    assert(boss.priority === 3 && boss.route === '/boss', `${label}: invalid BOSS_ACTIVE priority or route`);
+    assert(
+      [...before, ...after].some((active) => active.name === boss.params.name && active.level === boss.params.level),
+      `${label}: BOSS_ACTIVE must identify an active boss`,
+    );
+    return;
+  }
+
+  // A spawn or expiry between requests may change which branch is observable.
+  assert(before.length === 0 || after.length === 0, `${label}: expected BOSS_ACTIVE while the boss stack was occupied`);
+  if (cultivating) {
+    assert(keys.length === 0, `${label}: expected no actions while cultivating, got ${keys.join(', ')}`);
+    return;
+  }
+  assert(
+    keys.length === 1 && keys[0] === 'CULTIVATE_IDLE',
+    `${label}: expected CULTIVATE_IDLE as the sole fallback, got ${keys.join(', ')}`,
+  );
+  const [idle] = actions;
+  assertActionShape(idle, label);
+  assert(
+    idle.priority === 5 && idle.route === '/cultivation' && Object.keys(idle.params).length === 0,
+    `${label}: invalid CULTIVATE_IDLE priority, route or params`,
+  );
+}
+
 // -----------------------------------------------------------------------------
 // Main flow.
 // -----------------------------------------------------------------------------
@@ -397,26 +439,8 @@ async function main() {
     assert(d?.claimed === true, `POST /daily-login/claim: expect claimed=true, got ${d?.claimed}`);
   });
 
-  // 7. GET /me/next-actions sau claim → DAILY_LOGIN_AVAILABLE biến mất
-  //    (reactive — service re-query DB dailyLoginClaim).
-  await step('GET /me/next-actions — sau claim DAILY_LOGIN_AVAILABLE biến mất (reactive)', async () => {
-    const r = await http('/api/me/next-actions');
-    assertStatus(r, 200, 'GET post-claim');
-    const actions = r.body?.data?.actions;
-    const keys = actionKeys(actions);
-    assert(
-      !keys.includes('DAILY_LOGIN_AVAILABLE'),
-      `GET post-claim: DAILY_LOGIN_AVAILABLE phải biến mất sau claim, got keys=${JSON.stringify(keys)}`,
-    );
-    assertPrioritySorted(actions);
-    // CULTIVATE_IDLE empty fallback chỉ kích hoạt khi !cultivating &&
-    // actions.length === 0 (BEFORE empty fallback push).
-    // Fresh char default cultivating=false → expect CULTIVATE_IDLE present.
-    const ciAction = findAction(actions, 'CULTIVATE_IDLE');
-    assert(ciAction, `GET post-claim: CULTIVATE_IDLE phải xuất hiện (cultivating=false + actions empty), got keys=${JSON.stringify(keys)}`);
-    assertActionShape(ciAction, 'GET post-claim CULTIVATE_IDLE');
-    assert(ciAction.priority === 5, `GET post-claim: CULTIVATE_IDLE priority=5, got ${ciAction.priority}`);
-    assert(ciAction.route === '/', `GET post-claim: CULTIVATE_IDLE route='/', got '${ciAction.route}'`);
+  await step('GET /me/next-actions — sau claim ưu tiên boss hoặc gợi ý nhập định', async () => {
+    await assertPostClaimActions(false, 'GET post-claim');
   });
 
   // 8. POST /character/cultivate {cultivating:true} — toggle on.
@@ -430,21 +454,8 @@ async function main() {
     assert(c?.cultivating === true, `POST cultivate on: expect character.cultivating=true, got ${c?.cultivating}`);
   });
 
-  // 9. GET /me/next-actions sau toggle on → CULTIVATE_IDLE biến mất, actions=[].
-  await step('GET /me/next-actions — cultivating=true CULTIVATE_IDLE biến mất, actions=[]', async () => {
-    const r = await http('/api/me/next-actions');
-    assertStatus(r, 200, 'GET cultivating-on');
-    const actions = r.body?.data?.actions;
-    assert(Array.isArray(actions), 'GET cultivating-on: actions phải array');
-    const keys = actionKeys(actions);
-    assert(
-      !keys.includes('CULTIVATE_IDLE'),
-      `GET cultivating-on: CULTIVATE_IDLE phải biến mất khi cultivating=true, got keys=${JSON.stringify(keys)}`,
-    );
-    assert(
-      actions.length === 0,
-      `GET cultivating-on: expect actions=[] (no other urgent actions), got length=${actions.length} keys=${JSON.stringify(keys)}`,
-    );
+  await step('GET /me/next-actions — đang nhập định chỉ hiển thị boss hợp lệ', async () => {
+    await assertPostClaimActions(true, 'GET cultivating-on');
   });
 
   // 10. POST /character/cultivate {cultivating:false} — toggle off.
@@ -458,22 +469,8 @@ async function main() {
     assert(c?.cultivating === false, `POST cultivate off: expect character.cultivating=false, got ${c?.cultivating}`);
   });
 
-  // 11. GET /me/next-actions sau toggle off → CULTIVATE_IDLE returns
-  //     (verify state machine reactive 2 chiều).
-  await step('GET /me/next-actions — toggle off CULTIVATE_IDLE returns (reactive 2 chiều)', async () => {
-    const r = await http('/api/me/next-actions');
-    assertStatus(r, 200, 'GET cultivating-off');
-    const actions = r.body?.data?.actions;
-    const keys = actionKeys(actions);
-    const ciAction = findAction(actions, 'CULTIVATE_IDLE');
-    assert(ciAction, `GET cultivating-off: CULTIVATE_IDLE phải returns sau toggle off, got keys=${JSON.stringify(keys)}`);
-    assertActionShape(ciAction, 'GET cultivating-off CULTIVATE_IDLE');
-    // DAILY_LOGIN_AVAILABLE vẫn KHÔNG xuất hiện (đã claim hôm nay).
-    assert(
-      !keys.includes('DAILY_LOGIN_AVAILABLE'),
-      `GET cultivating-off: DAILY_LOGIN_AVAILABLE vẫn KHÔNG xuất hiện (đã claim), got keys=${JSON.stringify(keys)}`,
-    );
-    assertPrioritySorted(actions);
+  await step('GET /me/next-actions — dừng nhập định khôi phục gợi ý khi trống', async () => {
+    await assertPostClaimActions(false, 'GET cultivating-off');
   });
 
   // 12. logout + GET → 401 UNAUTHENTICATED.

@@ -9,6 +9,7 @@ import {
   type RefineAttemptResult,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { CurrencyService } from './currency.service';
 
 /**
@@ -66,6 +67,7 @@ export class RefineService {
     rng: () => number = Math.random,
   ): Promise<RefineAttemptOutcome> {
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const equipment = await tx.inventoryItem.findUnique({
         where: { id: equipmentInventoryItemId },
       });
@@ -73,6 +75,7 @@ export class RefineService {
       if (equipment.characterId !== characterId) {
         throw new RefineError('EQUIPMENT_NOT_FOUND');
       }
+      if (equipment.locked) throw new RefineError('INVENTORY_ITEM_LOCKED');
       const equipmentDef = itemByKey(equipment.itemKey);
       if (!equipmentDef) throw new RefineError('EQUIPMENT_NOT_FOUND');
       if (!equipmentDef.slot) throw new RefineError('NOT_REFINABLE');
@@ -91,6 +94,8 @@ export class RefineService {
             characterId,
             itemKey: REFINE_PROTECTION_ITEM_KEY,
             equippedSlot: null,
+            locked: false,
+            qty: { gt: 0 },
           },
         });
         if (!protectionRow || protectionRow.qty < 1) {
@@ -104,6 +109,8 @@ export class RefineService {
           characterId,
           itemKey: def.materialKey,
           equippedSlot: null,
+          locked: false,
+          qty: { gte: def.materialQty },
         },
       });
       if (!materialRow || materialRow.qty < def.materialQty) {
@@ -126,14 +133,12 @@ export class RefineService {
       });
 
       // Consume material always.
-      if (materialRow.qty === def.materialQty) {
-        await tx.inventoryItem.delete({ where: { id: materialRow.id } });
-      } else {
-        await tx.inventoryItem.update({
-          where: { id: materialRow.id },
-          data: { qty: materialRow.qty - def.materialQty },
-        });
-      }
+      const materialSpent = await tx.inventoryItem.updateMany({
+        where: { id: materialRow.id, locked: false, equippedSlot: null, qty: { gte: def.materialQty } },
+        data: { qty: { decrement: def.materialQty } },
+      });
+      if (!materialSpent.count) throw new RefineError('INSUFFICIENT_MATERIAL');
+      await tx.inventoryItem.deleteMany({ where: { id: materialRow.id, qty: 0 } });
       await tx.itemLedger.create({
         data: {
           characterId,
@@ -152,20 +157,20 @@ export class RefineService {
             characterId,
             itemKey: REFINE_PROTECTION_ITEM_KEY,
             equippedSlot: null,
+            locked: false,
+            qty: { gt: 0 },
           },
         });
         if (!protectionRow || protectionRow.qty < 1) {
           // Race-condition guard (mặc dù đã verify ở trên).
           throw new RefineError('INSUFFICIENT_PROTECTION');
         }
-        if (protectionRow.qty === 1) {
-          await tx.inventoryItem.delete({ where: { id: protectionRow.id } });
-        } else {
-          await tx.inventoryItem.update({
-            where: { id: protectionRow.id },
-            data: { qty: protectionRow.qty - 1 },
-          });
-        }
+        const protectionSpent = await tx.inventoryItem.updateMany({
+          where: { id: protectionRow.id, locked: false, equippedSlot: null, qty: { gt: 0 } },
+          data: { qty: { decrement: 1 } },
+        });
+        if (!protectionSpent.count) throw new RefineError('INSUFFICIENT_PROTECTION');
+        await tx.inventoryItem.deleteMany({ where: { id: protectionRow.id, qty: 0 } });
         await tx.itemLedger.create({
           data: {
             characterId,
@@ -193,6 +198,16 @@ export class RefineService {
       if (result.broken) {
         // Item phá hỏng — delete row hoàn toàn.
         await tx.inventoryItem.delete({ where: { id: equipment.id } });
+        await tx.itemLedger.create({
+          data: {
+            characterId,
+            itemKey: equipment.itemKey,
+            qtyDelta: -equipment.qty,
+            reason: 'REFINE_BREAK',
+            refType: 'InventoryItem',
+            refId: equipment.id,
+          },
+        });
         broken = true;
       } else {
         await tx.inventoryItem.update({
@@ -235,6 +250,7 @@ export class RefineError extends Error {
   constructor(
     public code:
       | 'EQUIPMENT_NOT_FOUND'
+      | 'INVENTORY_ITEM_LOCKED'
       | 'NOT_REFINABLE'
       | 'MAX_LEVEL_REACHED'
       | 'INSUFFICIENT_MATERIAL'

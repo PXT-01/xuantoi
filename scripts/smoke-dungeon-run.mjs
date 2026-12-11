@@ -9,24 +9,25 @@
  * thật — auto-resolve 1 encounter / call (kill monster + advance), nên
  * positive flow chạy được mà không cần spin combat thật.
  *
- * Steps (16):
+ * Steps (18):
  *  1. GET  /api/dungeons/me                      (no auth)              → 401.
  *  2. POST /api/dungeons/son_coc/start           (no auth)              → 401.
  *  3. POST /api/dungeon-runs/run-x/next          (no auth)              → 401.
  *  4. POST /api/dungeon-runs/run-x/claim         (no auth)              → 401.
  *  5. POST /api/_auth/register                                         — fresh user.
  *  6. GET  /api/dungeons/me                      (pre-onboard)          → 404 NO_CHARACTER.
- *  7. POST /api/character/onboard                                      — fresh char (luyenkhi tier).
- *  8. GET  /api/dungeons/me                      (post-onboard)         → 200 list, son_coc unlocked.
+ *  7. POST /api/character/onboard                                      — fresh Phàm Nhân.
+ *  8. GET  /api/dungeons/me                      (post-onboard)         → 200 list, Sơn Cốc locked.
  *  9. POST /api/dungeons/fake_xxx/start                                → 404 DUNGEON_NOT_FOUND.
- * 10. POST /api/dungeons/cuu_la_dien/start                             → 403 DUNGEON_LOCKED_REALM
- *                                                                        (luyenkhi không đủ nguyen_anh).
- * 11. POST /api/dungeons/son_coc/start                                 → 200 ACTIVE run.
- * 12. POST /api/dungeon-runs/{run.id}/claim     (chưa COMPLETED)       → 409 RUN_NOT_COMPLETED.
- * 13. POST /api/dungeon-runs/{run.id}/next      ×3                     → cuối cùng COMPLETED.
- * 14. POST /api/dungeon-runs/{run.id}/next      (sau COMPLETED)        → 409 RUN_NOT_ACTIVE.
- * 15. POST /api/dungeon-runs/{run.id}/claim                            → 200 granted reward.
- * 16. POST /api/dungeon-runs/{run.id}/claim     (double claim)         → 409 RUN_ALREADY_CLAIMED.
+ * 10. POST /api/dungeons/cuu_la_dien/start                             → 403 DUNGEON_LOCKED_REALM.
+ * 11. POST /api/admin/users/:id/set-realm                              — seed the dungeon's required realm.
+ * 12. GET  /api/dungeons/me                                           → target dungeon unlocked.
+ * 13. POST /api/dungeons/son_coc/start                                 → 200 ACTIVE run.
+ * 14. POST /api/dungeon-runs/{run.id}/claim     (chưa COMPLETED)       → 409 RUN_NOT_COMPLETED.
+ * 15. POST /api/dungeon-runs/{run.id}/next      ×3                     → cuối cùng COMPLETED.
+ * 16. POST /api/dungeon-runs/{run.id}/next      (sau COMPLETED)        → 409 RUN_NOT_ACTIVE.
+ * 17. POST /api/dungeon-runs/{run.id}/claim                            → 200 granted reward.
+ * 18. POST /api/dungeon-runs/{run.id}/claim     (double claim)         → 409 RUN_ALREADY_CLAIMED.
  *
  * Env vars:
  *   SMOKE_API_BASE     — default "http://localhost:3000".
@@ -34,10 +35,12 @@
  *   SMOKE_VERBOSE      — "1" để log request/response.
  *   SMOKE_SECT_KEY     — default "thanh_van".
  *   SMOKE_DUNGEON_KEY  — default "son_coc" (luyenkhi tier, 3 encounter, daily=5).
+ *   SMOKE_ADMIN_EMAIL, SMOKE_ADMIN_PASSWORD — credentials for the realm setup.
  *
  * Yêu cầu:
  *   - `pnpm infra:up`
  *   - `pnpm --filter @xuantoi/api exec prisma migrate deploy`
+ *   - `pnpm --filter @xuantoi/api bootstrap`
  *   - `pnpm --filter @xuantoi/api dev` (API listen :3000)
  *   - Tab khác: `node scripts/smoke-dungeon-run.mjs`
  *
@@ -51,6 +54,8 @@ const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
 const VERBOSE = process.env.SMOKE_VERBOSE === '1';
 const SECT_KEY = process.env.SMOKE_SECT_KEY ?? 'thanh_van';
 const DUNGEON_KEY = process.env.SMOKE_DUNGEON_KEY ?? 'son_coc';
+const ADMIN_EMAIL = process.env.SMOKE_ADMIN_EMAIL ?? 'admin@example.com';
+const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD ?? 'change-me-bootstrap-pass';
 
 /** @type {Map<string, string>} */
 const cookieJar = new Map();
@@ -140,6 +145,8 @@ function rid() {
 const email = `smoke-dungeon-${rid()}@xt.local`;
 const password = `Smoke!Dgn1${rid()}`;
 const charName = `SmkD_${rid()}`;
+let userId = '';
+let entryRealm = '';
 let runId = '';
 
 async function main() {
@@ -175,6 +182,8 @@ async function main() {
     cookieJar.clear();
     const r = await http('/api/_auth/register', { method: 'POST', body: { email, password } });
     assert(r.status === 200 || r.status === 201, `register expected 200/201, got ${r.status}`);
+    userId = r.body?.data?.user?.id;
+    assert(userId, 'register: missing user id');
   });
 
   // 6.
@@ -185,7 +194,7 @@ async function main() {
   });
 
   // 7.
-  await step('onboard fresh character (luyenkhi tier)', async () => {
+  await step('onboard fresh character (Phàm Nhân)', async () => {
     const r = await http('/api/character/onboard', {
       method: 'POST',
       body: { name: charName, sectKey: SECT_KEY },
@@ -194,20 +203,24 @@ async function main() {
       r.status === 200 || r.status === 201,
       `onboard expected 200/201, got ${r.status}, body=${JSON.stringify(r.body)}`,
     );
+    assert(r.body?.data?.character?.realmKey === 'phamnhan', 'onboard: expected Phàm Nhân realm');
   });
 
   // 8.
-  await step('GET /dungeons/me post-onboard → 200 list with son_coc unlocked', async () => {
+  await step('GET /dungeons/me post-onboard → 200 list with Sơn Cốc locked', async () => {
     const r = await http('/api/dungeons/me');
     assert(r.status === 200, `expected 200, got ${r.status}`);
     assert(r.body?.ok === true, 'expected ok=true');
     assert(Array.isArray(r.body?.data?.available), 'expected data.available array');
     const sonCoc = r.body.data.available.find((d) => d.dungeon.key === 'son_coc');
     assert(sonCoc, 'expected son_coc in available list');
-    assert(sonCoc.unlocked === true, `expected son_coc unlocked, got ${sonCoc.unlocked}`);
-    // cuu_la_dien là nguyen_anh tier — phải locked.
+    assert(sonCoc.unlocked === false, `expected son_coc locked at Phàm Nhân, got ${sonCoc.unlocked}`);
     const cuuLa = r.body.data.available.find((d) => d.dungeon.key === 'cuu_la_dien');
-    assert(cuuLa && cuuLa.unlocked === false, 'expected cuu_la_dien locked for luyenkhi player');
+    assert(cuuLa && cuuLa.unlocked === false, 'expected cuu_la_dien locked for a Phàm Nhân player');
+    const target = r.body.data.available.find((d) => d.dungeon.key === DUNGEON_KEY);
+    assert(target, `missing ${DUNGEON_KEY} in dungeon catalog`);
+    entryRealm = target.dungeon.recommendedRealm;
+    assert(entryRealm, `missing entry realm for ${DUNGEON_KEY}`);
   });
 
   // 9.
@@ -228,6 +241,38 @@ async function main() {
   });
 
   // 11.
+  await step('admin seeds the required realm for the dungeon run', async () => {
+    assert(userId && entryRealm, 'the player and entry realm must be established first');
+    const playerCookies = new Map(cookieJar);
+    cookieJar.clear();
+    try {
+      const login = await http('/api/_auth/login', {
+        method: 'POST',
+        body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+      });
+      assert(login.status === 200 && login.body?.data?.user?.role === 'ADMIN', `admin login failed: ${login.status}`);
+      const realm = await http(`/api/admin/users/${userId}/set-realm`, {
+        method: 'POST',
+        body: { realmKey: entryRealm, realmStage: 1, reason: 'dungeon run smoke realm setup' },
+      });
+      assert(realm.status === 200 && realm.body?.ok === true, `set-realm failed: ${JSON.stringify(realm.body)}`);
+      const logout = await http('/api/_auth/logout', { method: 'POST' });
+      assert([200, 204].includes(logout.status), `admin logout failed: ${logout.status}`);
+    } finally {
+      cookieJar.clear();
+      for (const [name, value] of playerCookies) cookieJar.set(name, value);
+    }
+  });
+
+  // 12.
+  await step('GET /dungeons/me after realm setup → target dungeon unlocked', async () => {
+    const r = await http('/api/dungeons/me');
+    assert(r.status === 200 && r.body?.ok === true, `expected 200, got ${r.status}`);
+    const target = r.body.data.available.find((d) => d.dungeon.key === DUNGEON_KEY);
+    assert(target?.unlocked === true, `expected ${DUNGEON_KEY} unlocked at ${entryRealm}`);
+  });
+
+  // 13.
   await step(`POST /dungeons/${DUNGEON_KEY}/start → 200 ACTIVE run`, async () => {
     const r = await http(`/api/dungeons/${DUNGEON_KEY}/start`, { method: 'POST', body: {} });
     assert(r.status === 200, `expected 200, got ${r.status}, body=${JSON.stringify(r.body)}`);
@@ -237,7 +282,7 @@ async function main() {
     runId = r.body.data.run.id;
   });
 
-  // 12.
+  // 14.
   await step('POST /dungeon-runs/:id/claim trước COMPLETED → 409 RUN_NOT_COMPLETED', async () => {
     const r = await http(`/api/dungeon-runs/${runId}/claim`, { method: 'POST', body: {} });
     assert(r.status === 409, `expected 409, got ${r.status}, body=${JSON.stringify(r.body)}`);
@@ -247,7 +292,7 @@ async function main() {
     );
   });
 
-  // 13.
+  // 15.
   await step('POST /dungeon-runs/:id/next ×N (cho tới khi COMPLETED)', async () => {
     let totalEncounters = 0;
     let lastStatus = 'ACTIVE';
@@ -262,7 +307,7 @@ async function main() {
     assert(totalEncounters > 0, 'expected totalEncounters > 0');
   });
 
-  // 14.
+  // 16.
   await step('POST /dungeon-runs/:id/next sau COMPLETED → 409 RUN_NOT_ACTIVE', async () => {
     const r = await http(`/api/dungeon-runs/${runId}/next`, { method: 'POST', body: {} });
     assert(r.status === 409, `expected 409, got ${r.status}`);
@@ -272,7 +317,7 @@ async function main() {
     );
   });
 
-  // 15.
+  // 17.
   await step('POST /dungeon-runs/:id/claim → 200 granted reward', async () => {
     const r = await http(`/api/dungeon-runs/${runId}/claim`, { method: 'POST', body: {} });
     assert(r.status === 200, `expected 200, got ${r.status}, body=${JSON.stringify(r.body)}`);
@@ -283,7 +328,7 @@ async function main() {
     assert(Array.isArray(granted.items), 'expected granted.items array');
   });
 
-  // 16.
+  // 18.
   await step('POST /dungeon-runs/:id/claim double → 409 RUN_ALREADY_CLAIMED', async () => {
     const r = await http(`/api/dungeon-runs/${runId}/claim`, { method: 'POST', body: {} });
     assert(r.status === 409, `expected 409, got ${r.status}, body=${JSON.stringify(r.body)}`);

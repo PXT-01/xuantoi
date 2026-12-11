@@ -26,8 +26,10 @@ vi.mock('@/api/shop', async () => {
 });
 
 const routerReplaceMock = vi.fn();
+const routeState: { query: Record<string, string> } = { query: {} };
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplaceMock }),
+  useRoute: () => routeState,
 }));
 
 const toastPushMock = vi.fn();
@@ -73,7 +75,7 @@ const i18n = createI18n({
   fallbackWarn: false,
   messages: {
     vi: {
-      common: { loading: 'Đang tải…' },
+      common: { loading: 'Đang tải…', retry: 'Tải lại' },
       shop: {
         title: 'NPC Shop',
         subtitle: 'Cửa hàng hạ giới.',
@@ -121,7 +123,7 @@ function makeEntry(over: Partial<ShopEntry> = {}): ShopEntry {
 }
 
 function mountView() {
-  return mount(ShopViewComponent, { global: { plugins: [i18n] } });
+  return mount(ShopViewComponent, { global: { plugins: [i18n], stubs: ['RouterLink'] } });
 }
 
 beforeEach(() => {
@@ -130,6 +132,7 @@ beforeEach(() => {
   buyFromShopMock.mockReset();
   routerReplaceMock.mockReset();
   toastPushMock.mockReset();
+  routeState.query = {};
   authState.isAuthenticated = true;
   authState.hydrate.mockReset();
   authState.hydrate.mockResolvedValue(undefined);
@@ -159,6 +162,21 @@ describe('ShopView — onMounted routing', () => {
 });
 
 describe('ShopView — render', () => {
+  it('filters a market stall while keeping server entries and an accessible way to retry loading', async () => {
+    routeState.query = { from: 'phuong-thi', stall: 'materials' };
+    listNpcShopMock.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      makeEntry(),
+      makeEntry({ itemKey: 'huyet_tinh', name: 'Huyết Tinh', kind: 'ORE' }),
+    ]);
+    const w = mountView();
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toBe('Không tải được shop.');
+    await w.findAll('button').find((button) => button.text() === 'Tải lại')!.trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid="shop-entry-huyet_tinh"]').text()).toContain('Huyết Tinh');
+    expect(w.find('[data-testid="shop-entry-pill_hp"]').exists()).toBe(false);
+    w.unmount();
+  });
   it('loading state lúc đầu', async () => {
     listNpcShopMock.mockImplementation(() => new Promise(() => {})); // never
     const w = mountView();
@@ -387,7 +405,7 @@ describe('ShopView — buy flow', () => {
 });
 
 describe('ShopView — list fetch error', () => {
-  it('listNpcShop throw → toast shop.errors.loadFail + empty entries', async () => {
+  it('listNpcShop throw → toast shop.errors.loadFail + inline error', async () => {
     listNpcShopMock.mockRejectedValue(new Error('net'));
     const w = mountView();
     await flushPromises();
@@ -395,8 +413,7 @@ describe('ShopView — list fetch error', () => {
       type: 'error',
       text: 'Không tải được shop.',
     });
-    // Render empty state since entries still [].
-    expect(w.text()).toContain('Cửa hàng trống.');
+    expect(w.get('[role="alert"]').text()).toBe('Không tải được shop.');
   });
 });
 

@@ -25,9 +25,10 @@
  *
  * KHÔNG đụng schema/seed/runtime — pure FE wire của 2 endpoint Phase 11.11.C.
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
+import { getAlchemyRecipeDef, itemByKey } from '@xuantoi/shared';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useAlchemyStore } from '@/stores/alchemy';
@@ -36,6 +37,8 @@ import type { AlchemyRecipeView } from '@/api/alchemy';
 import AppShell from '@/components/shell/AppShell.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
+import StoryItemLinks from '@/components/StoryItemLinks.vue';
+import { HAC_LAM_ROUTE, TRIAL_PILL_RECIPE, storyItemGuidance } from '@/utils/storyItemGuidance';
 
 type QualityFilter =
   | 'all'
@@ -72,19 +75,35 @@ const game = useGameStore();
 const alchemy = useAlchemyStore();
 const toast = useToastStore();
 const router = useRouter();
+const route = useRoute();
 const { t } = useI18n();
 
 const qualityFilter = ref<QualityFilter>('all');
 const categoryFilter = ref<PillCategoryFilter>('all');
 const tierFilter = ref<TierFilter>('all');
+const loadingRecipes = ref(false);
+const recipeLoadError = ref(false);
+const focusedRecipe = computed(() => {
+  const key = route.query.recipe;
+  return typeof key === 'string' ? getAlchemyRecipeDef(key) : undefined;
+});
+const focusedRecipeAccessible = computed(() => alchemy.recipes.some((recipe) => recipe.key === focusedRecipe.value?.key));
+
+watch(focusedRecipe, () => {
+  qualityFilter.value = 'all';
+  categoryFilter.value = 'all';
+  tierFilter.value = 'all';
+});
 
 const filtered = computed<AlchemyRecipeView[]>(() => {
-  return alchemy.recipes.filter((r) => {
+  const rows = alchemy.recipes.filter((r) => {
     if (qualityFilter.value !== 'all' && r.outputQuality !== qualityFilter.value) return false;
     if (categoryFilter.value !== 'all' && recipeCategory(r) !== categoryFilter.value) return false;
     if (tierFilter.value !== 'all' && recipeTier(r) !== tierFilter.value) return false;
     return true;
   });
+  const focus = rows.find((recipe) => recipe.key === focusedRecipe.value?.key);
+  return focus ? [focus, ...rows.filter((recipe) => recipe.key !== focus.key)] : rows;
 });
 
 const categoryOptions = computed(() => Array.from(new Set(alchemy.recipes.map(recipeCategory))).sort());
@@ -131,6 +150,23 @@ function upgradeButtonLabel(): string {
   return t('alchemy.upgrade.button.upgrade', {
     level: alchemy.nextUpgrade.toLevel,
   });
+}
+
+function itemName(itemKey: string): string {
+  return itemByKey(itemKey)?.name ?? itemKey;
+}
+
+async function loadRecipes(): Promise<void> {
+  if (loadingRecipes.value) return;
+  loadingRecipes.value = true;
+  recipeLoadError.value = false;
+  try {
+    await alchemy.fetchState();
+  } catch {
+    recipeLoadError.value = true;
+  } finally {
+    loadingRecipes.value = false;
+  }
 }
 
 async function onUpgradeFurnace(): Promise<void> {
@@ -185,7 +221,7 @@ async function onCraft(recipe: AlchemyRecipeView): Promise<void> {
     // Re-fetch state để cập nhật furnaceLevel + recipes (defensive — service
     // hiện không thay đổi furnaceLevel sau craft, nhưng nếu Phase 11.11.D-2
     // unlock furnace upgrade thì cần)
-    await alchemy.fetchState().catch(() => null);
+    await Promise.all([loadRecipes(), game.fetchState().catch(() => null)]);
   } else {
     const key = `alchemy.craft.errors.${errCode}`;
     const text = t(key);
@@ -204,7 +240,7 @@ onMounted(async () => {
   }
   await game.fetchState().catch(() => null);
   game.bindSocket();
-  await alchemy.fetchState().catch(() => null);
+  await loadRecipes();
 });
 </script>
 
@@ -265,7 +301,7 @@ onMounted(async () => {
 
       <section
         v-if="alchemy.loaded"
-        class="bg-ink-700/30 border border-ink-300/20 rounded p-3 flex flex-wrap items-center gap-3 text-xs"
+        class="xt-material-panel xt-action-strip border border-ink-300/20 rounded p-3 flex flex-wrap items-center gap-3 text-xs"
         data-testid="alchemy-furnace-upgrade"
       >
         <div class="flex flex-col gap-0.5">
@@ -356,8 +392,21 @@ onMounted(async () => {
         </span>
       </section>
 
+      <p
+        v-if="alchemy.loaded && !recipeLoadError && focusedRecipe && !focusedRecipeAccessible"
+        role="status"
+        class="text-sm text-amber-100"
+      >
+        {{ t('alchemy.focus.unavailable', { name: focusedRecipe.name, level: focusedRecipe.furnaceLevel }) }}
+      </p>
+
+      <section v-if="recipeLoadError" class="space-y-2 rounded border border-rose-400/40 p-4 text-rose-100">
+        <p role="alert">{{ t('common.apiFallback.alchemyState') }}</p>
+        <button type="button" class="underline" @click="loadRecipes">{{ t('common.retry') }}</button>
+      </section>
+
       <section
-        v-if="!alchemy.loaded"
+        v-else-if="!alchemy.loaded"
         class="bg-ink-700/30 border border-ink-300/20 rounded p-6 text-center text-ink-300"
         data-testid="alchemy-loading"
       >
@@ -376,7 +425,8 @@ onMounted(async () => {
         <article
           v-for="recipe in filtered"
           :key="recipe.key"
-          class="bg-ink-700/30 border border-ink-300/20 rounded p-3 space-y-2"
+          class="xt-material-panel xt-scroll-card border border-ink-300/20 rounded p-3 space-y-2"
+          :class="{ 'ring-1 ring-amber-400/60': recipe.key === focusedRecipe?.key }"
           :data-testid="`alchemy-card-${recipe.key}`"
         >
           <header class="flex items-baseline justify-between gap-2 flex-wrap">
@@ -413,7 +463,7 @@ onMounted(async () => {
             <div>
               <span class="text-ink-300">{{ t('alchemy.field.output') }}:</span>
               <span class="text-emerald-200 ml-1" :data-testid="`alchemy-output-${recipe.key}`">
-                {{ recipe.outputItem }} × {{ recipe.outputQty }}
+                {{ itemName(recipe.outputItem) }} × {{ recipe.outputQty }}
               </span>
             </div>
             <div>
@@ -421,7 +471,7 @@ onMounted(async () => {
               <span class="text-ink-100 ml-1" :data-testid="`alchemy-inputs-${recipe.key}`">
                 <template v-for="(input, idx) in recipe.inputs" :key="input.itemKey">
                   <span v-if="idx > 0">, </span>
-                  <span>{{ input.itemKey }} × {{ input.qty }}</span>
+                  <span>{{ itemName(input.itemKey) }} × {{ input.qty }}</span>
                 </template>
               </span>
             </div>
@@ -439,7 +489,7 @@ onMounted(async () => {
                   :data-testid="`alchemy-missing-${recipe.key}-${input.itemKey}`"
                 >
                   <div>
-                    <span class="font-medium">{{ input.itemName ?? input.itemKey }}</span>
+                    <span class="font-medium">{{ input.itemName ?? itemName(input.itemKey) }}</span>
                     <span class="text-rose-100 ml-1">{{ input.ownedQty }}/{{ input.requiredQty }}</span>
                     <span
                       v-if="input.materialTier"
@@ -455,8 +505,9 @@ onMounted(async () => {
                       {{ t(`alchemy.materialCategory.${input.materialCategory}`) }}
                     </span>
                   </div>
+                  <StoryItemLinks v-if="storyItemGuidance(input.itemKey)" :item-key="input.itemKey" sources-only />
                   <div
-                    v-if="(input.sourceHint ?? []).length > 0"
+                    v-else-if="(input.sourceHint ?? []).length > 0"
                     class="text-ink-300 text-xs"
                     :data-testid="`alchemy-missing-source-${recipe.key}-${input.itemKey}`"
                   >
@@ -506,6 +557,14 @@ onMounted(async () => {
           >
             {{ craftButtonLabel(recipe) }}
           </button>
+          <router-link
+            v-if="recipe.key === TRIAL_PILL_RECIPE && alchemy.lastOutcome?.recipeKey === recipe.key && alchemy.lastOutcome.success"
+            :to="HAC_LAM_ROUTE"
+            class="inline-flex text-sm text-emerald-200 underline hover:text-emerald-100"
+            data-testid="alchemy-enter-blackwood"
+          >
+            {{ t('alchemy.focus.enterBlackwood') }}
+          </router-link>
         </article>
       </section>
     </div>

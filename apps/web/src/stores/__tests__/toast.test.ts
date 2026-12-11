@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
-import { i18n } from '@/i18n';
+import { getLocale, setLocale, type LocaleKey } from '@/i18n';
 import { useToastStore } from '@/stores/toast';
 
 describe('useToastStore', () => {
@@ -100,34 +100,32 @@ describe('useToastStore', () => {
 });
 
 describe('useToastStore — i18n title resolution', () => {
-  let originalLocale: string;
+  let originalLocale: LocaleKey;
 
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.useFakeTimers();
-    originalLocale = (i18n.global.locale as unknown as { value: string }).value;
+    originalLocale = getLocale();
   });
 
-  afterEach(() => {
-    (i18n.global.locale as unknown as { value: string }).value = originalLocale;
-  });
+  afterEach(() => setLocale(originalLocale));
 
-  it('locale=vi → default title dùng key `toast.title.info` ("Tin tức")', () => {
-    (i18n.global.locale as unknown as { value: string }).value = 'vi';
+  it('locale=vi → default title dùng key `toast.title.info` ("Tin tức")', async () => {
+    await setLocale('vi');
     const toast = useToastStore();
     toast.push('hello');
     expect(toast.toasts[0].title).toBe('Tin tức');
   });
 
-  it('locale=en → default title dùng key `toast.title.info` ("Info")', () => {
-    (i18n.global.locale as unknown as { value: string }).value = 'en';
+  it('locale=en → default title dùng key `toast.title.info` ("Info")', async () => {
+    await setLocale('en');
     const toast = useToastStore();
     toast.push('hello');
     expect(toast.toasts[0].title).toBe('Info');
   });
 
-  it('locale=en → warning/error/success/system titles đều dịch sang en', () => {
-    (i18n.global.locale as unknown as { value: string }).value = 'en';
+  it('locale=en → warning/error/success/system titles đều dịch sang en', async () => {
+    await setLocale('en');
     const toast = useToastStore();
     toast.push({ type: 'warning', text: 'w' });
     toast.push({ type: 'error', text: 'e' });
@@ -141,8 +139,8 @@ describe('useToastStore — i18n title resolution', () => {
     ]);
   });
 
-  it('caller-supplied `title` override luôn thắng default i18n key', () => {
-    (i18n.global.locale as unknown as { value: string }).value = 'en';
+  it('caller-supplied `title` override luôn thắng default i18n key', async () => {
+    await setLocale('en');
     const toast = useToastStore();
     toast.push({ type: 'info', text: 'x', title: 'Custom Title' });
     expect(toast.toasts[0].title).toBe('Custom Title');

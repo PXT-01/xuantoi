@@ -12,7 +12,7 @@
  *   7. Admin login → grant-item so_kiem ×1 + tinh_thiet ×5 + grant-currency 1000 → logout.
  *   8. GET /inventory                               — find so_kiem inventory item id.
  *   9. POST /character/refine { id, useProtection } → 200 + outcome shape.
- *  10. GET /inventory                               — verify refineLevel changed.
+ *  10. GET /inventory and /character/me             — verify level and costs persisted.
  *  11. Logout + POST /character/refine              → 401.
  *
  * Chạy: pnpm smoke:refine
@@ -317,6 +317,19 @@ async function main() {
   // 8. GET /inventory — find so_kiem inventory item id.
   /** @type {string} */
   let equipItemId;
+  let beforeLevel;
+  let beforeMaterialQty;
+  let beforeBalance;
+  let outcome;
+  const materialQty = (items, key) => items.filter((item) => item.itemKey === key)
+    .reduce((total, item) => total + item.qty, 0);
+  async function readBalance() {
+    const r = await http('/api/character/me');
+    assertStatus(r, 200, 'character/me');
+    const balance = r.body?.data?.character?.linhThach;
+    assert(r.body?.ok === true && typeof balance === 'string' && /^\d+$/.test(balance), 'missing Linh Thạch balance');
+    return BigInt(balance);
+  }
   await step('inventory — find so_kiem inventory item id', async () => {
     const r = await http('/api/inventory');
     assertStatus(r, 200, 'inventory list');
@@ -327,6 +340,12 @@ async function main() {
     assert(sword, `inventory: không tìm thấy so_kiem trong items (count=${items.length})`);
     assert(typeof sword.id === 'string' && sword.id.length > 0, 'so_kiem.id phải string non-empty');
     equipItemId = sword.id;
+    beforeLevel = sword.refineLevel;
+    assert(beforeLevel === 0, `expected a fresh sword at level 0, got ${beforeLevel}`);
+    beforeMaterialQty = materialQty(items, 'tinh_thiet');
+    assert(beforeMaterialQty >= 5, 'Tinh Thiết fixture missing');
+    beforeBalance = await readBalance();
+    assert(beforeBalance >= 1000n, 'Linh Thạch fixture missing');
   });
 
   // 9. POST /refine { equipmentInventoryItemId, useProtection: false } → 200 + outcome shape.
@@ -339,23 +358,27 @@ async function main() {
     assert(r.body?.ok === true, `refine: ok=false, got ${JSON.stringify(r.body).slice(0, 200)}`);
     const ref = r.body?.data?.refine;
     assert(ref, 'refine: missing data.refine');
-    assert(typeof ref.success === 'boolean', `refine.success phải boolean, got ${typeof ref.success}`);
-    assert(typeof ref.rollValue === 'number', `refine.rollValue phải number, got ${typeof ref.rollValue}`);
-    assert(typeof ref.newLevel === 'number', `refine.newLevel phải number, got ${typeof ref.newLevel}`);
-    assert(typeof ref.successRate === 'number', `refine.successRate phải number, got ${typeof ref.successRate}`);
-    assert(typeof ref.linhThachConsumed === 'string', `refine.linhThachConsumed phải string (BigInt), got ${typeof ref.linhThachConsumed}`);
+    assert(ref.equipmentInventoryItemId === equipItemId && ref.attemptLevel === beforeLevel + 1, 'unexpected equipment or attempt level');
+    assert(typeof ref.result?.success === 'boolean', 'refine.result.success must be boolean');
+    assert(ref.broken === false && ref.result.broken === false, 'level 1 cannot break equipment');
+    const expectedLevel = beforeLevel + Number(ref.result.success);
+    assert(ref.result.nextLevel === expectedLevel && ref.finalLevel === expectedLevel, 'level 1 outcome does not match the roll');
+    assert(ref.linhThachCost === 100 && ref.materialKey === 'tinh_thiet' && ref.materialQty === 1, 'unexpected level 1 costs');
+    assert(ref.protectionConsumed === false && ref.result.protectionConsumed === false, 'protection was not requested');
+    outcome = ref;
   });
 
-  // 10. GET /inventory — verify refineLevel changed on so_kiem.
-  await step('inventory — verify so_kiem refineLevel changed', async () => {
+  // 10. GET /inventory and /character/me — verify the persisted outcome.
+  await step('inventory + character/me — verify final level and refine costs', async () => {
     const r = await http('/api/inventory');
     assertStatus(r, 200, 'inventory post-refine');
     const items = r.body?.data?.items;
-    const sword = items.find((/** @type {any} */ i) => i.itemKey === 'so_kiem');
+    assert(r.body?.ok === true && Array.isArray(items) && outcome, 'inventory and refine outcome are required');
+    const sword = items.find((i) => i.id === equipItemId);
     assert(sword, 'inventory: so_kiem disappeared after refine');
-    // refineLevel should be >= 1 (was 0 before).
-    assert(typeof sword.refineLevel === 'number', `refineLevel phải number, got ${typeof sword.refineLevel}`);
-    assert(sword.refineLevel >= 1, `refineLevel phải >= 1 sau refine attempt, got ${sword.refineLevel}`);
+    assert(sword.refineLevel === outcome.finalLevel, `expected refine level ${outcome.finalLevel}, got ${sword.refineLevel}`);
+    assert(beforeMaterialQty - materialQty(items, outcome.materialKey) === outcome.materialQty, 'wrong material charge');
+    assert(beforeBalance - await readBalance() === BigInt(outcome.linhThachCost), 'wrong Linh Thạch charge');
   });
 
   // 11. Logout + refine → 401.

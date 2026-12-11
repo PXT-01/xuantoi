@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { itemByKey } from '@xuantoi/shared';
+import { HAC_LAM_TRIAL_KEY, HAU_SON_DUNGEON_KEY, KIM_SON_TRIAL_KEY, MOC_HUYEN_LAM_TRIAL_KEY, itemByKey } from '@xuantoi/shared';
 import type { StoryDungeonClaimResult } from '@/api/storyDungeon';
 
 /**
@@ -27,6 +27,26 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const open = computed(() => props.result !== null);
+const guidedRewards = new Map<string, string>([
+  [HAU_SON_DUNGEON_KEY, 'linh_lo_dan'],
+  [HAC_LAM_TRIAL_KEY, 'co_thien_dan'],
+  [MOC_HUYEN_LAM_TRIAL_KEY, 'cuu_huyen_dan'],
+  [KIM_SON_TRIAL_KEY, 'linh_can_dan'],
+]);
+
+const rewardAction = computed(() => {
+  const result = props.result;
+  if (!result) return null;
+  const itemKey = guidedRewards.get(result.templateKey);
+  if (!itemKey || !result.granted.items.some((item) => item.itemKey === itemKey && item.qty > 0)) return null;
+  if (itemKey === 'linh_can_dan') {
+    return { to: '/spiritual-root', text: t('storyDungeon.reward.rerollRoot') };
+  }
+  return {
+    to: { path: '/inventory', query: { item: itemKey } },
+    text: t('storyDungeon.reward.openItem', { name: itemName(itemKey) }),
+  };
+});
 
 function itemName(itemKey: string): string {
   return itemByKey(itemKey)?.name ?? itemKey;
@@ -93,7 +113,16 @@ onUnmounted(() => {
             {{ t('storyDungeon.reward.item', { name: itemName(it.itemKey), qty: it.qty }) }}
           </li>
         </ul>
-        <div class="flex justify-end">
+        <div class="flex flex-wrap items-center justify-end gap-3">
+          <router-link
+            v-if="rewardAction"
+            :to="rewardAction.to"
+            class="text-sm text-emerald-200 underline hover:text-emerald-100"
+            data-testid="story-dungeon-reward-use"
+            @click="emit('close')"
+          >
+            {{ rewardAction.text }}
+          </router-link>
           <button
             type="button"
             class="px-3 py-1.5 rounded border border-emerald-400/50 bg-emerald-700/40 text-emerald-100 hover:bg-emerald-700/60 transition text-sm"

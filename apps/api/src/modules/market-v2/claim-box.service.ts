@@ -11,7 +11,7 @@
  */
 import { Injectable, Logger } from '@nestjs/common';
 import { CurrencyKind, Prisma } from '@prisma/client';
-import type { MarketClaimBoxSource } from '@xuantoi/shared';
+import { itemByKey, type MarketClaimBoxSource } from '@xuantoi/shared';
 
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService, type LedgerReason } from '../character/currency.service';
@@ -83,10 +83,13 @@ export class ClaimBoxService {
   ) {}
 
   /**
-   * Idempotent deposit. Nếu đã tồn tại entry cùng `(source, sourceRefId)`
-   * và còn PENDING → return entry cũ, không tạo duplicate.
+   * Reuse the receipt for a source even after that receipt was claimed.
    */
   async deposit(input: DepositInput) {
+    return this.prisma.$transaction((tx) => this.depositTx(tx, input));
+  }
+
+  async depositTx(tx: Prisma.TransactionClient, input: DepositInput) {
     if (!input.itemKey && !input.currency) {
       throw new ClaimBoxError('INVALID_PAYLOAD');
     }
@@ -101,18 +104,20 @@ export class ClaimBoxService {
     }
 
     if (input.sourceRefId) {
-      const existing = await this.prisma.marketClaimBoxEntry.findFirst({
+      const key = JSON.stringify(['market-claim', input.characterId, input.source, input.sourceRefId]);
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))::text`;
+      const existing = await tx.marketClaimBoxEntry.findFirst({
         where: {
           source: input.source,
           sourceRefId: input.sourceRefId,
           characterId: input.characterId,
-          status: 'PENDING',
         },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
       if (existing) return existing;
     }
 
-    return this.prisma.marketClaimBoxEntry.create({
+    return tx.marketClaimBoxEntry.create({
       data: {
         characterId: input.characterId,
         source: input.source,
@@ -190,13 +195,13 @@ export class ClaimBoxService {
 
       // Grant item: insert/update InventoryItem + ItemLedger.
       if (entry.itemKey && entry.itemQty && entry.itemQty > 0) {
-        const existing = await tx.inventoryItem.findFirst({
+        const existing = itemByKey(entry.itemKey)?.stackable ? await tx.inventoryItem.findFirst({
           where: {
             characterId,
             itemKey: entry.itemKey,
             equippedSlot: null,
           },
-        });
+        }) : null;
         if (existing) {
           await tx.inventoryItem.update({
             where: { id: existing.id },

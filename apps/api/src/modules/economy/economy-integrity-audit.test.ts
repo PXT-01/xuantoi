@@ -1,5 +1,6 @@
 import { CurrencyKind } from '@prisma/client';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { missionsByPeriod } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
 import { TEST_DATABASE_URL, makeUserChar, wipeAll } from '../../test-helpers';
 import {
@@ -185,6 +186,31 @@ describe('checkRewardLogDuplicates — clean & duplicate cases', () => {
     const r = await checkRewardLogDuplicates(prisma);
     expect(r.length).toBe(1);
     expect(r[0].code).toBe('REWARD_LOG_DUPLICATE');
+  });
+
+  it.each([
+    ['DAILY', '2026-11-29T16:59:58Z', '2026-11-29T17:00:01Z'],
+    ['WEEKLY', '2026-11-29T16:59:58Z', '2026-11-29T17:00:01Z'],
+  ] as const)('checks repeated %s mission ledger rows in the local reset window', async (period, before, after) => {
+    vi.stubEnv('MISSION_RESET_TZ', 'Asia/Ho_Chi_Minh');
+    try {
+      const u = await makeUserChar(prisma);
+      const data = {
+        characterId: u.characterId, currency: CurrencyKind.LINH_THACH,
+        delta: 10n, reason: 'MISSION_CLAIM', refType: 'MISSION',
+        refId: missionsByPeriod(period)[0]!.key,
+      };
+      await prisma.currencyLedger.createMany({
+        data: [before, after].map((date) => ({ ...data, createdAt: new Date(date) })),
+      });
+      expect(await checkRewardLogDuplicates(prisma)).toEqual([]);
+      await prisma.currencyLedger.create({ data: { ...data, createdAt: new Date(after) } });
+      expect(await checkRewardLogDuplicates(prisma)).toEqual([
+        expect.objectContaining({ code: 'REWARD_LOG_DUPLICATE', count: 1 }),
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

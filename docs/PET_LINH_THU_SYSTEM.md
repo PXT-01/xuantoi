@@ -62,7 +62,7 @@ obtain time so catalog rate-version updates do not break instances.
 | GET    | `/boxes/:boxKey`                              | one box                            |
 | GET    | `/boxes/:boxKey/pity`                         | pity counter                       |
 | GET    | `/boxes/logs`                                 | recent opens                       |
-| POST   | `/boxes/:boxKey/open`                         | idempotent via `requestId`         |
+| POST   | `/boxes/:boxKey/open`                         | idempotent via `requestId`. Returns 409 `INSUFFICIENT_QTY` for missing tickets or 409 `INSUFFICIENT_FUNDS` for missing currency. |
 | GET    | `/sources/:petKey`                            | sources for a pet                  |
 | GET    | `/materials/sources/:itemKey`                 | sources for a material             |
 | GET    | `/:characterPetId`                            | one pet                            |
@@ -92,10 +92,8 @@ All admin mutations require `reason` (≥5 chars) and write via
 
 ## 5. Monetization Rules
 
-- Premium boxes (`pet_box_premium`, `pet_box_event_*`) cost `TIEN_NGOC`.
-- Standard boxes (`pet_box_standard`, `pet_box_element_*`) cost
-  `LINH_THACH` or accept `pet_ticket_standard` / `pet_ticket_element`
-  account-bound tickets.
+- Standard, premium and element boxes use their corresponding account-bound tickets from the catalog.
+- The festival box costs 50 `EVENT_TOKEN`. The mythic egg costs 300 `TIEN_NGOC`.
 - Every non-premium pet has ≥1 free source (DUNGEON / BOSS / ACHIEVEMENT /
   TRIAL_TOWER / FREE / SECRET_REALM). Validator
   `auditFreePathCoverage()` will refuse to start the API if a pet is

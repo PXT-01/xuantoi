@@ -1,15 +1,22 @@
-import { Injectable, Optional } from '@nestjs/common';
-import { CurrencyKind, Prisma } from '@prisma/client';
+import { forwardRef, Inject, Injectable, Optional } from '@nestjs/common';
+import { CurrencyKind, Prisma, StoryDungeonRunStatus, type QuestProgress } from '@prisma/client';
 import {
+  HAC_LAM_TRIAL_COMBAT,
+  HAC_LAM_TRIAL_KEY,
   QUESTS,
+  itemByKey,
   questByKey,
   REALMS,
   realmByKey,
+  STORY_DUNGEONS,
   type QuestAffinityRewardDef,
+  type QuestChoiceOption,
   type QuestDef,
   type QuestStepDef,
   type QuestStepKind,
+  type StoryDungeonTemplateDef,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -49,6 +56,9 @@ export class QuestError extends Error {
       | 'QUEST_NOT_ACCEPTED'
       | 'QUEST_STEP_UNKNOWN'
       | 'QUEST_STEP_KIND_MISMATCH'
+      | 'QUEST_STEP_OUT_OF_ORDER'
+      | 'QUEST_CHOICE_REQUIRED'
+      | 'QUEST_ITEMS_REQUIRED'
       // Phase 12 Story PR-3 — Quest claim path.
       | 'QUEST_NOT_FOUND_PROGRESS'
       | 'QUEST_NOT_COMPLETED'
@@ -62,6 +72,9 @@ export interface QuestStepView {
   id: string;
   kind: QuestStepKind;
   description: string;
+  descriptionEn?: string;
+  choiceOptions?: readonly QuestChoiceOption[];
+  selectedChoiceKey?: string;
   targetType: QuestStepDef['targetType'];
   targetId: string;
   count: number;
@@ -72,7 +85,14 @@ export interface QuestStepView {
 export interface QuestProgressView {
   key: string;
   name: string;
+  nameEn?: string;
   description: string;
+  descriptionEn?: string;
+  chapterKey?: string;
+  objective?: string;
+  objectiveEn?: string;
+  requirement?: string;
+  requirementEn?: string;
   kind: QuestDef['kind'];
   realmKey: string;
   requiredRealmOrder: number;
@@ -95,6 +115,7 @@ export interface QuestProgressInput {
   stepId: string;
   /** Cho talk/explore/choice = 1 (count fixed = 1). */
   amount?: number;
+  choiceKey?: string;
 }
 
 /** Internal: parse `stepProgress` Json → Map. */
@@ -107,6 +128,23 @@ function readStepProgress(raw: Prisma.JsonValue | null | undefined): Record<stri
     }
   }
   return out;
+}
+
+function storyDungeonProofSteps(def: QuestDef, template: StoryDungeonTemplateDef): QuestStepDef[] {
+  const objective = template.completionQuestStep ?? template.requiredQuestStep;
+  return def.steps.filter((step) => step.id === objective ||
+    (template.key === HAC_LAM_TRIAL_KEY && step.kind === 'kill' && step.targetType === 'monster' &&
+      step.targetId === HAC_LAM_TRIAL_COMBAT.monsterKey));
+}
+
+function isStoryDungeonObjective(questKey: string, stepId: string): boolean {
+  return STORY_DUNGEONS.some((trial) =>
+    trial.requiredQuestKey === questKey && trial.completionQuestStep === stepId,
+  );
+}
+
+function objectiveCount(steps: readonly QuestStepDef[]): number {
+  return steps.reduce((highest, step) => Math.max(highest, step.count), 0);
 }
 
 function emptyStepProgress(def: QuestDef): Record<string, number> {
@@ -158,7 +196,7 @@ export class QuestService {
     // Phase 12.10.B — quest reward affinity grant. Wire qua
     // `NpcAffinityModule.exports.NpcAffinityService`.
     private readonly npcAffinity: NpcAffinityService,
-    @Optional() private readonly sectWar?: SectWarService,
+    @Optional() @Inject(forwardRef(() => SectWarService)) private readonly sectWar?: SectWarService,
     @Optional() private readonly onboarding?: OnboardingQuestService,
   ) {}
 
@@ -172,7 +210,7 @@ export class QuestService {
   async listForUser(userId: string): Promise<QuestProgressView[]> {
     const char = await this.prisma.character.findUnique({
       where: { userId },
-      select: { id: true, realmKey: true, realmStage: true },
+      select: { id: true, realmKey: true, realmStage: true, storyFlags: true },
     });
     if (!char) throw new QuestError('NO_CHARACTER');
     const realmOrder = realmByKey(char.realmKey)?.order ?? 0;
@@ -181,9 +219,36 @@ export class QuestService {
       where: { characterId: char.id },
     });
     const byKey = new Map(rows.map((r) => [r.questKey, r]));
+    const admission = byKey.get('phamnhan_main_01');
+    if (admission && await this.reconcileAdmission(admission)) {
+      const updated = await this.prisma.questProgress.findUniqueOrThrow({ where: { id: admission.id } });
+      byKey.set(updated.questKey, updated);
+    }
+    for (const template of STORY_DUNGEONS) {
+      const row = byKey.get(template.requiredQuestKey);
+      if (!template.completionQuestStep || row?.status !== 'ACCEPTED') continue;
+      const def = questByKey(row.questKey);
+      if (!def) continue;
+      const steps = storyDungeonProofSteps(def, template);
+      const progress = readStepProgress(row.stepProgress);
+      if (!steps.some((step) => (progress[step.id] ?? 0) < step.count)) continue;
+      const oldClear = await this.prisma.storyDungeonRun.findFirst({
+        where: {
+          characterId: char.id,
+          templateKey: template.key,
+          status: { in: [StoryDungeonRunStatus.CLEARED, StoryDungeonRunStatus.CLAIMED] },
+        },
+        select: { id: true },
+      });
+      if (oldClear) {
+        await this.advanceSteps(row, def, steps, objectiveCount(steps));
+        const fresh = await this.prisma.questProgress.findUnique({ where: { id: row.id } });
+        if (fresh) byKey.set(fresh.questKey, fresh);
+      }
+    }
 
     const claimedKeys = new Set(
-      rows.filter((r) => r.status === 'CLAIMED' || r.status === 'COMPLETED').map((r) => r.questKey),
+      [...byKey.values()].filter((r) => r.status === 'CLAIMED' || r.status === 'COMPLETED').map((r) => r.questKey),
     );
 
     // Lazy-create AVAILABLE rows cho quest mới unlock (gate đã thoả + prereq satisfied).
@@ -215,35 +280,11 @@ export class QuestService {
     for (const def of QUESTS) {
       const row = byKey.get(def.key);
       if (!row) continue; // LOCKED — ẩn.
-      const progress = readStepProgress(row.stepProgress);
-      const steps: QuestStepView[] = def.steps.map((step) => ({
-        id: step.id,
-        kind: step.kind,
-        description: step.description,
-        targetType: step.targetType,
-        targetId: step.targetId,
-        count: step.count,
-        currentCount: Math.min(step.count, progress[step.id] ?? 0),
-        done: (progress[step.id] ?? 0) >= step.count,
-      }));
-      views.push({
-        key: def.key,
-        name: def.name,
-        description: def.description,
-        kind: def.kind,
-        realmKey: def.realmKey,
-        requiredRealmOrder: def.requiredRealmOrder,
-        giverNpcKey: def.giverNpcKey,
-        chainKey: def.chainKey,
-        prerequisiteQuestKey: def.prerequisiteQuestKey,
-        status: row.status as QuestStatus,
-        steps,
-        completable: row.status === 'ACCEPTED' && isAllStepsDone(def, progress),
-        acceptedAt: row.acceptedAt?.toISOString() ?? null,
-        completedAt: row.completedAt?.toISOString() ?? null,
-        claimedAt: row.claimedAt?.toISOString() ?? null,
-        rewards: def.rewards,
-      });
+      if (row.status === 'AVAILABLE' && (
+        def.requiredRealmOrder > realmOrder ||
+        (def.prerequisiteQuestKey && !claimedKeys.has(def.prerequisiteQuestKey))
+      )) continue;
+      views.push(this.buildView(def, row, char.storyFlags));
     }
     return views;
   }
@@ -322,8 +363,8 @@ export class QuestService {
     if (!def) throw new QuestError('QUEST_UNKNOWN');
     const step = def.steps.find((s) => s.id === input.stepId);
     if (!step) throw new QuestError('QUEST_STEP_UNKNOWN');
-    // Player-driven endpoint chỉ accept talk/explore/choice. kill/collect chỉ tăng qua `track()`.
-    if (step.kind !== 'talk' && step.kind !== 'explore' && step.kind !== 'choice') {
+    const provenByTrial = isStoryDungeonObjective(def.key, step.id);
+    if (provenByTrial || step.kind === 'kill' || (step.kind === 'collect' && !itemByKey(step.targetId))) {
       throw new QuestError('QUEST_STEP_KIND_MISMATCH');
     }
 
@@ -333,29 +374,42 @@ export class QuestService {
     });
     if (!char) throw new QuestError('NO_CHARACTER');
 
-    const row = await this.prisma.questProgress.findUnique({
-      where: { characterId_questKey: { characterId: char.id, questKey: def.key } },
-    });
-    if (!row || row.status !== 'ACCEPTED') {
-      throw new QuestError('QUEST_NOT_ACCEPTED');
-    }
-
-    const amount = Math.max(1, Math.floor(input.amount ?? 1));
-    const progress = readStepProgress(row.stepProgress);
-    const cur = progress[step.id] ?? 0;
-    const newAmt = Math.min(step.count, cur + amount);
-    if (newAmt !== cur) {
-      progress[step.id] = newAmt;
-      await this.prisma.questProgress.updateMany({
-        where: { id: row.id, status: 'ACCEPTED' },
-        data: { stepProgress: progress as Prisma.InputJsonValue },
+    await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      const row = await tx.questProgress.findUnique({
+        where: { characterId_questKey: { characterId: char.id, questKey: def.key } },
       });
-    }
+      if (!row || row.status !== 'ACCEPTED') throw new QuestError('QUEST_NOT_ACCEPTED');
+      const progress = readStepProgress(row.stepProgress);
+      if ((progress[step.id] ?? 0) >= step.count) return;
+      if (def.steps.find((candidate) => (progress[candidate.id] ?? 0) < candidate.count)?.id !== step.id) {
+        throw new QuestError('QUEST_STEP_OUT_OF_ORDER');
+      }
 
-    // Auto-complete khi all steps done.
-    if (isAllStepsDone(def, progress)) {
-      await this.transitionToCompleted(row.id);
-    }
+      if (step.kind === 'collect') {
+        const owned = await tx.inventoryItem.aggregate({
+          where: { characterId: char.id, itemKey: step.targetId },
+          _sum: { qty: true },
+        });
+        if ((owned._sum.qty ?? 0) < step.count) throw new QuestError('QUEST_ITEMS_REQUIRED');
+      }
+
+      if (step.choiceOptions?.length) {
+        const selected = step.choiceOptions.find((choice) => choice.key === input.choiceKey);
+        if (!selected) throw new QuestError('QUEST_CHOICE_REQUIRED');
+        const character = await tx.character.findUniqueOrThrow({
+          where: { id: char.id },
+          select: { storyFlags: true },
+        });
+        const flags = character.storyFlags;
+        const existing = flags && typeof flags === 'object' && !Array.isArray(flags) ? flags : {};
+        await tx.character.update({
+          where: { id: char.id },
+          data: { storyFlags: { ...existing, [`quest_choice_${def.key}_${step.id}`]: selected.key } },
+        });
+      }
+      await this.advanceSteps(row, def, [step], step.kind === 'collect' ? step.count : 1, tx);
+    });
 
     return this.viewOne(char.id, def);
   }
@@ -378,14 +432,15 @@ export class QuestService {
     targetId: string,
     amount = 1,
   ): Promise<void> {
-    if (amount <= 0) return;
+    if (!Number.isSafeInteger(amount) || amount <= 0) return;
     const matchingQuestKeys: string[] = [];
     for (const def of QUESTS) {
       for (const step of def.steps) {
         if (
           step.kind === kind &&
           step.targetType === targetType &&
-          step.targetId === targetId
+          step.targetId === targetId &&
+          !isStoryDungeonObjective(def.key, step.id)
         ) {
           matchingQuestKeys.push(def.key);
           break;
@@ -404,31 +459,11 @@ export class QuestService {
     for (const row of rows) {
       const def = questByKey(row.questKey);
       if (!def) continue;
-      const progress = readStepProgress(row.stepProgress);
-      let changed = false;
-      for (const step of def.steps) {
-        if (
-          step.kind !== kind ||
-          step.targetType !== targetType ||
-          step.targetId !== targetId
-        ) {
-          continue;
-        }
-        const cur = progress[step.id] ?? 0;
-        if (cur >= step.count) continue;
-        const next = Math.min(step.count, cur + amount);
-        if (next === cur) continue;
-        progress[step.id] = next;
-        changed = true;
-      }
-      if (!changed) continue;
-      await this.prisma.questProgress.updateMany({
-        where: { id: row.id, status: 'ACCEPTED' },
-        data: { stepProgress: progress as Prisma.InputJsonValue },
-      });
-      if (isAllStepsDone(def, progress)) {
-        await this.transitionToCompleted(row.id);
-      }
+      const steps = def.steps.filter((step) =>
+        step.kind === kind && step.targetType === targetType && step.targetId === targetId &&
+        !isStoryDungeonObjective(def.key, step.id),
+      );
+      await this.advanceSteps(row, def, steps, amount);
     }
   }
 
@@ -471,11 +506,14 @@ export class QuestService {
     const characterId = char.id;
 
     return this.prisma.$transaction(async (tx) => {
-      const row = await tx.questProgress.findUnique({
+      await lockCharacter(tx, characterId);
+      let row = await tx.questProgress.findUnique({
         where: { characterId_questKey: { characterId, questKey } },
-        select: { id: true, status: true, claimedAt: true },
       });
       if (!row) throw new QuestError('QUEST_NOT_FOUND_PROGRESS');
+      if (await this.reconcileAdmission(row, tx)) {
+        row = await tx.questProgress.findUniqueOrThrow({ where: { id: row.id } });
+      }
       if (row.status === 'CLAIMED' || row.claimedAt !== null) {
         throw new QuestError('QUEST_ALREADY_CLAIMED');
       }
@@ -607,29 +645,88 @@ export class QuestService {
     });
   }
 
-  private async transitionToCompleted(progressId: string): Promise<void> {
-    // CAS: ACCEPTED → COMPLETED. Đánh dấu hoàn thành; reward claim ở Phase 12 PR-3.
-    const upd = await this.prisma.questProgress.updateMany({
-      where: { id: progressId, status: 'ACCEPTED' },
-      data: { status: 'COMPLETED', completedAt: new Date() },
-    });
-    if (upd.count !== 1) return;
-
-    // Phase 12 PR-2 — bump `Character.storyChapter` khi main quest gate hoàn thành.
-    // (Tách riêng khỏi claim để storyline có thể tiến cả khi player chưa claim reward.)
-    const row = await this.prisma.questProgress.findUnique({
-      where: { id: progressId },
-      select: { characterId: true, questKey: true },
+  /** Record the objective proven by an authoritative clear. */
+  async recordStoryDungeonClear(
+    characterId: string,
+    template: StoryDungeonTemplateDef,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const def = questByKey(template.requiredQuestKey);
+    if (!def) return;
+    const row = await tx.questProgress.findUnique({
+      where: { characterId_questKey: { characterId, questKey: def.key } },
     });
     if (!row) return;
-    const def = questByKey(row.questKey);
-    if (!def || def.kind !== 'main') return;
-    // Chapter index = realmOrder + 1 (chapter 1 ≡ phamnhan main, chapter 2 ≡ luyenkhi main, ...).
-    const targetChapter = def.requiredRealmOrder + 1;
-    await this.prisma.character.updateMany({
-      where: { id: row.characterId, storyChapter: { lt: targetChapter } },
-      data: { storyChapter: targetChapter },
-    });
+    const steps = storyDungeonProofSteps(def, template);
+    await this.advanceSteps(row, def, steps, objectiveCount(steps), tx);
+  }
+
+  private async reconcileAdmission(row: QuestProgress, tx?: Prisma.TransactionClient): Promise<boolean> {
+    if (row.questKey !== 'phamnhan_main_01' || row.status !== 'ACCEPTED') return false;
+    const def = questByKey(row.questKey)!;
+    if (!isAllStepsDone(def, readStepProgress(row.stepProgress))) return false;
+    if (tx) {
+      await this.advanceSteps(row, def, [], 0, tx);
+    } else {
+      await this.prisma.$transaction(async (transaction) => {
+        await lockCharacter(transaction, row.characterId);
+        await this.advanceSteps(row, def, [], 0, transaction);
+      });
+    }
+    return true;
+  }
+
+  private async advanceSteps(
+    initialRow: QuestProgress,
+    def: QuestDef,
+    steps: readonly QuestStepDef[],
+    amount: number,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const db = transaction ?? this.prisma;
+    let row: QuestProgress | null = initialRow;
+    while (row?.status === 'ACCEPTED') {
+      const progress = readStepProgress(row.stepProgress);
+      let changed = false;
+      for (const step of steps) {
+        const current = progress[step.id] ?? 0;
+        if (current >= step.count) continue;
+        progress[step.id] = Math.min(step.count, current + amount);
+        changed = true;
+      }
+      const completed = isAllStepsDone(def, progress);
+      if (!changed && !completed) return;
+
+      const where: Prisma.QuestProgressWhereInput = {
+        id: row.id,
+        status: 'ACCEPTED',
+        stepProgress: { equals: row.stepProgress === null ? Prisma.JsonNull : row.stepProgress },
+      };
+      const data = { stepProgress: progress as Prisma.InputJsonValue };
+      let updated: Prisma.BatchPayload;
+      if (completed) {
+        const { characterId } = row;
+        const complete = async (tx: Prisma.TransactionClient) => {
+          const result = await tx.questProgress.updateMany({
+            where,
+            data: { ...data, status: 'COMPLETED', completedAt: new Date() },
+          });
+          if (result.count === 1 && def.kind === 'main') {
+            const chapter = def.requiredRealmOrder + 1;
+            await tx.character.updateMany({
+              where: { id: characterId, storyChapter: { lt: chapter } },
+              data: { storyChapter: chapter },
+            });
+          }
+          return result;
+        };
+        updated = transaction ? await complete(transaction) : await this.prisma.$transaction(complete);
+      } else {
+        updated = await db.questProgress.updateMany({ where, data });
+      }
+      if (updated.count === 1) return;
+      row = await db.questProgress.findUnique({ where: { id: row.id } });
+    }
   }
 
   /** Build single view (sau accept/progress). */
@@ -638,11 +735,26 @@ export class QuestService {
       where: { characterId_questKey: { characterId, questKey: def.key } },
     });
     if (!row) throw new QuestError('QUEST_NOT_AVAILABLE');
+    const character = def.steps.some((step) => step.choiceOptions?.length)
+      ? await this.prisma.character.findUnique({ where: { id: characterId }, select: { storyFlags: true } })
+      : null;
+    return this.buildView(def, row, character?.storyFlags);
+  }
+
+  private buildView(def: QuestDef, row: QuestProgress, storyFlags?: Prisma.JsonValue): QuestProgressView {
     const progress = readStepProgress(row.stepProgress);
+    const flags = storyFlags && typeof storyFlags === 'object' && !Array.isArray(storyFlags) ? storyFlags : {};
     return {
       key: def.key,
       name: def.name,
+      nameEn: def.nameEn,
       description: def.description,
+      descriptionEn: def.descriptionEn,
+      chapterKey: def.chapterKey,
+      objective: def.objective,
+      objectiveEn: def.objectiveEn,
+      requirement: def.requirement,
+      requirementEn: def.requirementEn,
       kind: def.kind,
       realmKey: def.realmKey,
       requiredRealmOrder: def.requiredRealmOrder,
@@ -654,6 +766,11 @@ export class QuestService {
         id: step.id,
         kind: step.kind,
         description: step.description,
+        descriptionEn: step.descriptionEn,
+        choiceOptions: step.choiceOptions,
+        selectedChoiceKey: step.choiceOptions?.find((choice) =>
+          choice.key === flags[`quest_choice_${def.key}_${step.id}`],
+        )?.key,
         targetType: step.targetType,
         targetId: step.targetId,
         count: step.count,

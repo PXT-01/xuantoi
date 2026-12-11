@@ -97,7 +97,7 @@
  *
  *  // Positive-path Phase 11.2.D — admin grant skill_book → learn → equip
  *  16. admin login + swap cookie jar (snapshot player → admin).
- *  17. `POST /api/admin/users/:id/grant-item`                     → 200,
+ *  17. Admin set-realm Luyện Khí + `POST /api/admin/users/:id/grant-item` → 200,
  *                                                                  itemKey:
  *                                                                  'skill_book
  *                                                                  _kim_quang
@@ -263,8 +263,7 @@ const SECT_SKILL_NOT_LEARNED = 'kiem_khi_chem'; // Thanh Vân sect skill — KH�
 const FAKE_SKILL_KEY = 'fake_xyz_unknown_skill_key';
 
 // Phase 11.2.D positive-path — admin grant skill_book → learn-from-book.
-// kim_quang_tram = basic tier, unlocks=[{kind:'realm',ref:'luyenkhi'}] →
-// fresh char (luyenkhi/thanh_van) học được không cần advance realm/sect.
+// Nhân vật bắt đầu ở Phàm Nhân. Bí kíp Kim Quang Trảm mở ở Luyện Khí.
 const ADMIN_EMAIL = process.env.SMOKE_ADMIN_EMAIL ?? 'admin@example.com';
 const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD ?? 'change-me-bootstrap-pass';
 const LEARN_ITEM_KEY = process.env.SMOKE_LEARN_ITEM_KEY ?? 'skill_book_kim_quang_tram';
@@ -706,9 +705,15 @@ async function main() {
     assert(u?.role === 'ADMIN', `admin login: role phải ADMIN (cần bootstrap admin@example.com), got ${u?.role}`);
   });
 
-  // 17. Admin POST /admin/users/:id/grant-item skill_book qty=1 → 200.
-  await step(`admin POST /admin/users/:id/grant-item {itemKey:'${LEARN_ITEM_KEY}',qty:1} → 200 ok (seed learn-from-book)`, async () => {
+  // 17. Seed the realm gate and one book after the fresh-character checks.
+  await step(`admin set-realm luyenkhi + grant one ${LEARN_ITEM_KEY}`, async () => {
     if (!state.userId) throw new Error('state.userId missing — register chưa chạy');
+    const realm = await http(`/api/admin/users/${state.userId}/set-realm`, {
+      method: 'POST',
+      body: { realmKey: 'luyenkhi', realmStage: 1, reason: 'smoke skill learn-from-book realm' },
+    });
+    assertStatus(realm, 200, 'admin set-realm luyenkhi');
+    assert(realm.body?.ok === true, 'admin set-realm luyenkhi: expected ok');
     const r = await http(`/api/admin/users/${state.userId}/grant-item`, {
       method: 'POST',
       body: { itemKey: LEARN_ITEM_KEY, qty: 1, reason: 'smoke skill learn-from-book seed' },

@@ -34,6 +34,8 @@
  *  - KHÔNG đụng StoryV2 UI / runtime / Story Runtime PR B/C/D.
  */
 
+import { URL } from 'node:url';
+
 export type CspSource = string;
 
 export interface CspDirectiveMap {
@@ -59,7 +61,7 @@ export interface CspBuildResult {
   directives: CspDirectiveMap;
   /** True khi CSP_REPORT_ONLY=1 → bật mode report-only (no enforcement). */
   reportOnly: boolean;
-  /** Optional report-uri / report-to endpoint. */
+  /** Optional HTTPS report-uri endpoint. */
   reportUri: string | null;
   /** Origin không hợp lệ bị filter (cho ops audit log). */
   rejectedOrigins: string[];
@@ -143,6 +145,18 @@ function parseBool(raw: string | undefined): boolean {
   return TRUTHY.has(raw.toLowerCase().trim());
 }
 
+function parseReportUri(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value || !/^https:\/\//i.test(value) || /[\s;,\\*]/.test(value)) return null;
+
+  try {
+    const url = new URL(value);
+    return url.hostname && !url.username && !url.password && !url.hash ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Build CSP directive map từ env. Pure — không đọc process.env trừ khi
  * caller pass.
@@ -223,7 +237,7 @@ export function buildCspDirectives(
   return {
     directives,
     reportOnly: parseBool(env.CSP_REPORT_ONLY),
-    reportUri: env.CSP_REPORT_URI?.trim() || null,
+    reportUri: parseReportUri(env.CSP_REPORT_URI),
     rejectedOrigins: rejected,
   };
 }

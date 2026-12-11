@@ -54,6 +54,8 @@ const NPC_MOC = 'npc_moc_thanh_y';
 const NODE_LANG_INTRO = 'story_dlg_lang_van_sinh_chapter_1_intro';
 const NODE_LANG_PHASE21_FIRST = 'story_dlg_lang_van_sinh_phase21_first_meet';
 const NODE_LANG_SEED = 'story_dlg_lang_van_sinh_seed_truth';
+const NODE_LANG_SEED_PERMISSION = 'story_dlg_lang_van_sinh_seed_permission';
+const NODE_LANG_SEED_RETURN = 'story_dlg_lang_van_sinh_seed_return';
 const NODE_MOC_LINH_CAN = 'story_dlg_moc_thanh_y_linh_can';
 const QUEST_PHAMNHAN_NPC = 'phamnhan_npc_01';
 const QUEST_PHAMNHAN_REALM = 'phamnhan_realm_01';
@@ -207,6 +209,48 @@ describe('StoryDialogueService.applyChoice — happy paths', () => {
     // not_seen:self) nên server pick node đó làm follow-up. Service KHÔNG return
     // chính node intro để tránh loop.
     expect(result.nextNode?.nodeId).toBe(NODE_LANG_PHASE21_FIRST);
+  });
+});
+
+describe('Hậu Sơn report remembers the decision to enter', () => {
+  it.each([
+    { choice: 'accept', text: 'xin đi ngay', textEn: 'trembles before the qi surges' },
+    { choice: 'decline', text: 'dừng lại để chuẩn bị', textEn: 'after the surge passes' },
+    { choice: null, text: 'Hãy kể ta nghe', textEn: 'Tell me what you saw in the cavern' },
+  ])('shows the correct clue for first choice $choice', async ({ choice, text, textEn }) => {
+    const { userId, characterId } = await makeUserChar(prisma, { realmKey: 'phamnhan' });
+    const where = { characterId_questKey: { characterId, questKey: QUEST_PHAMNHAN_REALM } };
+    if (choice) {
+      await seedQuestAccepted(prisma, characterId, QUEST_PHAMNHAN_REALM, { step_01: 0 });
+      const entry = await service.applyChoice(userId, NPC_LANG, NODE_LANG_SEED, choice);
+      if (choice === 'decline') {
+        expect(entry.nextNode?.nodeId).toBe(NODE_LANG_SEED_PERMISSION);
+        await service.applyChoice(userId, NPC_LANG, NODE_LANG_SEED_PERMISSION, 'accept');
+      }
+      const entryProgress = await prisma.questProgress.findUniqueOrThrow({ where });
+      expect(entryProgress.stepProgress).toMatchObject({ step_01: 1 });
+      await prisma.questProgress.update({ where, data: { stepProgress: { step_01: 1, step_02: 1 } } });
+    } else {
+      await seedQuestAccepted(prisma, characterId, QUEST_PHAMNHAN_REALM, { step_01: 1, step_02: 1 });
+      await prisma.character.update({
+        where: { id: characterId },
+        data: { storyDialogueSeen: [NODE_LANG_SEED], storyFlags: { seed_lore_unlocked: true } },
+      });
+    }
+
+    const report = await service.getDialogue(userId, NPC_LANG);
+    expect(report.nodeId).toBe(NODE_LANG_SEED_RETURN);
+    expect(report.text).toContain(text);
+    expect(report.textEn).toContain(textEn);
+    expect(report.choices).toMatchObject([{ key: 'report', available: true }]);
+
+    await service.applyChoice(userId, NPC_LANG, report.nodeId, 'report');
+    expect(await prisma.questProgress.findUniqueOrThrow({ where })).toMatchObject({
+      status: 'COMPLETED',
+      stepProgress: { step_01: 1, step_02: 1, step_03: 1 },
+    });
+    await expect(service.applyChoice(userId, NPC_LANG, report.nodeId, 'report'))
+      .rejects.toMatchObject({ code: 'ALREADY_APPLIED' });
   });
 });
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { RouterLink, useRouter } from 'vue-router';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
   ELEMENTS,
   SKILL_BASIC_ATTACK,
@@ -31,12 +31,14 @@ import BossElementTooltip from '@/components/BossElementTooltip.vue';
 import MButton from '@/components/ui/MButton.vue';
 import { itemName } from '@/lib/itemName';
 import { extractApiErrorCodeOrDefault } from '@/lib/apiError';
+import { EXPEDITION_BOSS_ROUTE } from '@/lib/explorationWorld';
 
 const auth = useAuthStore();
 const game = useGameStore();
 const toast = useToastStore();
 const spiritualRoot = useSpiritualRootStore();
 const router = useRouter();
+const route = useRoute();
 const { t, locale } = useI18n();
 
 /**
@@ -58,6 +60,10 @@ const playerPrimaryElement = computed<ElementKey | null>(() => {
 // API ổn định cho subsequent code).
 const activeBosses = ref<BossView[]>([]);
 const selectedRegionKey = ref<string | null>(null);
+const requestedBossId = computed(() => typeof route.query.boss === 'string' ? route.query.boss : null);
+const loadingBosses = ref(true);
+const bossLoadFailed = ref(false);
+let latestBossRequest = 0;
 const submitting = ref(false);
 const cooldownLeft = ref(0); // ms còn lại
 const lastDefeatedRewards = ref<DefeatedRewardSlice[] | null>(null);
@@ -65,6 +71,9 @@ let tickTimer: ReturnType<typeof setInterval> | null = null;
 const offHandlers: Array<() => void> = [];
 
 const boss = computed<BossView | null>(() => {
+  if (requestedBossId.value) {
+    return activeBosses.value.find((entry) => entry.id === requestedBossId.value) ?? null;
+  }
   if (!selectedRegionKey.value) return activeBosses.value[0] ?? null;
   return (
     activeBosses.value.find((b) => b.regionKey === selectedRegionKey.value) ??
@@ -308,8 +317,12 @@ onUnmounted(() => {
 });
 
 async function refresh(): Promise<void> {
+  const request = ++latestBossRequest;
+  loadingBosses.value = true;
+  bossLoadFailed.value = false;
   try {
     const list = await getActiveBosses();
+    if (request !== latestBossRequest) return;
     activeBosses.value = list;
     // Phase 12.6 — preserve selected region nếu vẫn còn ACTIVE; ngược lại
     // chọn region đầu tiên (auto-select first tab cho UX). Null nếu không
@@ -324,17 +337,23 @@ async function refresh(): Promise<void> {
       selectedRegionKey.value = list[0]?.regionKey ?? null;
     }
   } catch {
-    activeBosses.value = [];
-    selectedRegionKey.value = null;
+    if (request === latestBossRequest) bossLoadFailed.value = true;
+  } finally {
+    if (request === latestBossRequest) loadingBosses.value = false;
   }
 }
 
 function selectRegion(regionKey: string): void {
   selectedRegionKey.value = regionKey;
+  if (requestedBossId.value) {
+    const query = { ...route.query };
+    delete query.boss;
+    void router.replace({ query });
+  }
 }
 
 async function onAttack(): Promise<void> {
-  if (submitting.value || !boss.value) return;
+  if (submitting.value || boss.value?.status !== 'ACTIVE') return;
   if (cooldownLeft.value > 0) return;
   submitting.value = true;
   const targetBoss = boss.value;
@@ -442,6 +461,11 @@ function timeLeftText(iso: string): string {
         >
           {{ t('boss.crossNav.bossHub') }}
         </router-link>
+        <span class="text-ink-500">·</span>
+        <RouterLink :to="EXPEDITION_BOSS_ROUTE" class="text-amber-300 hover:text-amber-100 underline"
+                    data-testid="boss-back-to-expedition">
+          {{ t('exploration.landmarks.expedition-boss') }}
+        </RouterLink>
       </nav>
     </div>
 
@@ -453,7 +477,7 @@ function timeLeftText(iso: string): string {
          `boss.region.world` cho legacy world boss. Tab active highlight
          amber; HP indicator nhỏ hiển thị %. -->
     <nav
-      v-if="activeBosses.length > 1"
+      v-if="activeBosses.length > 1 || (requestedBossId && !boss && activeBosses.length > 0)"
       class="flex flex-wrap gap-2 mb-4"
       role="tablist"
       :aria-label="t('boss.regionTabsLabel')"
@@ -463,10 +487,10 @@ function timeLeftText(iso: string): string {
         :key="ab.id"
         type="button"
         role="tab"
-        :aria-selected="ab.regionKey === selectedRegionKey"
+        :aria-selected="ab.id === boss?.id"
         :class="[
           'px-3 py-1 rounded border text-xs tracking-wider transition-colors',
-          ab.regionKey === selectedRegionKey
+          ab.id === boss?.id
             ? 'border-amber-400 bg-amber-400/20 text-amber-200'
             : 'border-ink-300/40 bg-ink-700/30 text-ink-300 hover:bg-ink-700/50',
         ]"
@@ -479,14 +503,17 @@ function timeLeftText(iso: string): string {
     </nav>
 
     <div v-if="!boss" class="border border-ink-300/40 rounded p-6 bg-ink-700/30 text-center">
-      <p class="text-ink-300">{{ t('boss.noneTitle') }}</p>
-      <p class="text-xs text-ink-300/70 mt-2">
-        {{ t('boss.noneHint') }}
-      </p>
-      <MButton class="mt-4" @click="refresh">{{ t('common.reload') }}</MButton>
+      <p v-if="loadingBosses" role="status">{{ t('common.loading') }}</p>
+      <p v-else-if="bossLoadFailed" role="alert">{{ t('exploration.expedition.bossUnavailable') }}</p>
+      <p v-else-if="requestedBossId" role="status" data-testid="boss-request-ended">{{ t('exploration.expedition.bossEnded') }}</p>
+      <template v-else>
+        <p class="text-ink-300">{{ t('boss.noneTitle') }}</p>
+        <p class="text-xs text-ink-300/70 mt-2">{{ t('boss.noneHint') }}</p>
+      </template>
+      <MButton class="mt-4" :disabled="loadingBosses" @click="refresh">{{ t(bossLoadFailed ? 'common.retry' : 'common.reload') }}</MButton>
     </div>
 
-    <section v-else class="space-y-4">
+    <section v-else class="space-y-4" :data-boss-id="boss.id" data-testid="world-boss-detail">
       <!-- Boss header -->
       <div class="border border-ink-300/40 rounded p-4 bg-ink-700/30">
         <div class="flex items-start gap-4 flex-wrap">
@@ -560,6 +587,7 @@ function timeLeftText(iso: string): string {
         </div>
         <div class="flex items-center gap-3">
           <MButton
+            data-testid="world-boss-attack"
             :loading="submitting"
             :disabled="cooldownLeft > 0"
             @click="onAttack"

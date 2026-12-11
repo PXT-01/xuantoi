@@ -39,19 +39,22 @@ const tab = ref<Tab>('auctions');
 const loading = ref(false);
 const auctions = ref<MarketAuctionRow[]>([]);
 const claimEntries = ref<ClaimBoxRow[]>([]);
+const auctionLoadFailed = ref(false);
+const claimLoadFailed = ref(false);
 const filterItem = ref('');
 
 async function refresh() {
+  if (loading.value) return;
   loading.value = true;
   try {
-    const [a, c] = await Promise.all([
+    const [a, c] = await Promise.allSettled([
       listAuctions(filterItem.value || undefined),
       listClaimBox('PENDING'),
     ]);
-    auctions.value = a;
-    claimEntries.value = c;
-  } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    auctionLoadFailed.value = a.status === 'rejected';
+    claimLoadFailed.value = c.status === 'rejected';
+    auctions.value = a.status === 'fulfilled' ? a.value : [];
+    claimEntries.value = c.status === 'fulfilled' ? c.value : [];
   } finally {
     loading.value = false;
   }
@@ -63,7 +66,7 @@ async function doClaim(id: string) {
     toast.push({ type: 'success', text: t('marketV2.claimSuccess') });
     await refresh();
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 
@@ -203,6 +206,10 @@ function sourceLabel(source: string): string {
 
           <div v-if="loading" class="text-gray-400 text-center py-8">{{ t('common.loading') }}</div>
 
+          <p v-else-if="auctionLoadFailed" class="text-amber-200 text-sm py-4" role="status" data-testid="auctions-load-error">
+            {{ t('marketV2.auctionLoadError') }}
+          </p>
+
           <div v-else-if="auctions.length === 0" class="text-center py-8" data-testid="auctions-empty">
             <p class="text-gray-500 mb-2">{{ t('marketV2.noAuctions') }}</p>
             <p class="text-gray-600 text-sm">{{ t('marketV2.emptyHint') }}</p>
@@ -249,6 +256,11 @@ function sourceLabel(source: string): string {
         <!-- Claim Box tab -->
         <div v-if="tab === 'claimBox'">
           <div v-if="loading" class="text-gray-400 text-center py-8">{{ t('common.loading') }}</div>
+
+          <div v-else-if="claimLoadFailed" class="space-y-2 py-4 text-amber-200 text-sm" role="status">
+            <p>{{ t('marketV2.claimLoadError') }}</p>
+            <MButton @click="refresh">{{ t('common.refresh') }}</MButton>
+          </div>
 
           <div v-else-if="claimEntries.length === 0" class="text-center py-8" data-testid="claim-box-empty">
             <p class="text-gray-500">{{ t('marketV2.noClaimEntries') }}</p>

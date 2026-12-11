@@ -177,6 +177,7 @@ const i18n = createI18n({
         action: {
           title: 'Khởi sự',
           peakHint: 'Đã peak',
+          finalRealmHint: 'Đã đạt cảnh giới cao nhất',
           notPeakHint: 'Chưa peak',
           chanceHint: 'Tỷ lệ tính khi đột phá',
           submit: 'Đột phá nâng cao',
@@ -356,6 +357,20 @@ describe('BreakthroughView — Phase 11 nâng cao §5 PR3', () => {
     const btn = w.get('[data-testid="breakthrough-attempt-btn"]');
     expect((btn.element as HTMLButtonElement).disabled).toBe(false);
     w.unmount();
+  });
+
+  it('enables breakthrough at Pham Nhan stage one and shows the final realm without an attempt', async () => {
+    gameState.character = { realmKey: 'phamnhan', realmStage: 1, exp: '1000', expNext: '1000' };
+    const initial = mountView();
+    await flushPromises();
+    expect(initial.get('[data-testid="breakthrough-attempt-btn"]').attributes('disabled')).toBeUndefined();
+    initial.unmount();
+
+    gameState.character = { realmKey: 'hu_khong_chi_ton', realmStage: 9, exp: '1000', expNext: '1000' };
+    const endgame = mountView();
+    await flushPromises();
+    expect(endgame.find('[data-testid="breakthrough-attempt-btn"]').exists()).toBe(false);
+    expect(endgame.text()).toContain('Đã đạt cảnh giới cao nhất');
   });
 
   it('click attempt → store.attempt called + success toast on success branch', async () => {

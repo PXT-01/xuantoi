@@ -48,11 +48,12 @@ describe('Phase 33.0B — Story Quest Dialogue catalog', () => {
     expect(phases.has('AFTERMATH')).toBe(true);
     expect(phases.has('BOSS_PRE')).toBe(true);
     expect(phases.has('BOSS_VICTORY')).toBe(true);
-    // Side/daily/weekly chưa cover trong Phase 33.0B core.
+    // Authored epilogues also have dialogue.
     for (const d of STORY_QUEST_DIALOGUES) {
       const q = QUEST_BY_KEY.get(d.questKey);
       expect(q, `dialogue ${d.dialogueId} questKey resolve`).toBeDefined();
-      expect(['main', 'hidden', 'branch'], `dialogue ${d.dialogueId} quest kind`).toContain(q!.kind);
+      expect(['main', 'hidden', 'branch', 'side'], `dialogue ${d.dialogueId} quest kind`).toContain(q!.kind);
+      if (q?.kind === 'side') expect(q.questKey).toMatch(/_side_12$/);
     }
   });
 
@@ -80,6 +81,17 @@ describe('Phase 33.0B — Story Quest Dialogue catalog', () => {
       for (const p of ['INTRO', 'AFTERMATH'] as const) {
         expect(phases.has(p), `${q.questKey} missing ${p}`).toBe(true);
       }
+    }
+  });
+
+  it('shows each authored epilogue resolution from the NPC who receives the final report', () => {
+    for (const q of phase33QuestsByKind('side').filter((quest) => quest.questKey.endsWith('_side_12'))) {
+      const dialogues = phase33DialoguesForQuest(q.questKey);
+      expect(dialogues.map((d) => d.phase)).toEqual(['INTRO', 'COMPLETE', 'CLAIMED']);
+      const result = dialogues.find((d) => d.phase === 'COMPLETE');
+      expect(result?.speakerNpcKey).toBe(q.steps.at(-1)?.targetId);
+      expect(result?.textVi).toBe(q.loreSummaryVi);
+      expect(result?.textEn).toBe(q.loreSummaryEn);
     }
   });
 
@@ -113,7 +125,7 @@ describe('Phase 33.0B — Story Quest Dialogue catalog', () => {
       expect(seen.has(d.dialogueId), `dup ${d.dialogueId}`).toBe(false);
       seen.add(d.dialogueId);
       expect(d.dialogueId).toMatch(
-        /^dlg_q_ch\d{2}_(main|hidden|branch)_\d{2}_(INTRO|ACCEPT|IN_PROGRESS|READY_TO_COMPLETE|COMPLETE|CLAIMED|HIDDEN_HINT|HIDDEN_TRIGGER|BOSS_PRE|BOSS_START|BOSS_VICTORY|AFTERMATH)$/,
+        /^dlg_q_ch\d{2}_(main|hidden|branch|side)_\d{2}_(INTRO|ACCEPT|IN_PROGRESS|READY_TO_COMPLETE|COMPLETE|CLAIMED|HIDDEN_HINT|HIDDEN_TRIGGER|BOSS_PRE|BOSS_START|BOSS_VICTORY|AFTERMATH)$/,
       );
     }
   });

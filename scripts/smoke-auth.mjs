@@ -136,7 +136,8 @@
 // Config
 // -----------------------------------------------------------------------------
 
-import { flushAuthRateLimits } from './flush-auth-rate-limits.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { canResetLocalSmokeRates, flushAuthRateLimits } from './flush-auth-rate-limits.mjs';
 
 const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/+$/, '');
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
@@ -204,7 +205,7 @@ async function http(path, opts = {}) {
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
 
   if (VERBOSE) {
-    console.log(`→ ${method} ${url}${opts.body ? ' body=' + JSON.stringify(opts.body) : ''}`);
+    console.log(`→ ${method} ${url}`);
   }
 
   try {
@@ -330,12 +331,12 @@ function randomPassword() {
 async function main() {
   console.log(`[smoke:auth] API base = ${BASE}, timeout = ${TIMEOUT_MS}ms`);
 
-  // QA-003 — flush AUTH_REGISTER + AUTH_LOGIN + ... rate-limit Redis keys
-  // BEFORE the smoke flow so this process can run > 5 register/IP/15m
-  // without tripping the unified rate-limit guard. No-op in production
-  // (NODE_ENV check inside `flushAuthRateLimits`). Redis unreachable
-  // → best-effort warn, smoke continues.
-  await flushAuthRateLimits();
+  // This suite exercises fixed request windows using the local dev reset token.
+  if (!canResetLocalSmokeRates()) {
+    throw new Error('Auth smoke requires a local API and an isolated local Redis');
+  }
+  const initialReset = await flushAuthRateLimits();
+  assert(!initialReset.skipped, `Auth smoke cannot reset local Redis: ${initialReset.reason}`);
 
   const email = randomEmail();
   const pw1 = randomPassword();
@@ -460,6 +461,8 @@ async function main() {
   await step('POST /_auth/refresh — valid → 200 + cookies replaced', async () => {
     const beforeRefresh = cookieJar.get('xt_refresh');
     const beforeAccess = cookieJar.get('xt_access');
+    // Access JWT issuance has second precision. Renew in the next issuance window.
+    await delay(1000);
     const r = await http('/api/_auth/refresh', { method: 'POST' });
     assertStatus(r, 200, 'refresh valid');
     if (!r.body?.ok)
@@ -500,8 +503,8 @@ async function main() {
     assertStatus(r, 200, 'forgot existing');
     assert(r.body?.ok === true && r.body?.data?.ok === true, 'forgot existing: data.ok not true');
     const tok = r.body?.data?.devToken;
-    assert(typeof tok === 'string' && tok.length >= 16, `forgot existing: devToken not non-empty string >=16 chars (${tok})`);
-    assert(tok.includes('.'), `forgot existing: devToken not '<id>.<secret>' format (${tok.slice(0, 30)}...)`);
+    assert(typeof tok === 'string' && tok.length >= 16, 'forgot existing: missing devToken');
+    assert(tok.includes('.'), 'forgot existing: devToken must have the <id>.<secret> format');
     devToken = tok;
   });
 
@@ -518,6 +521,19 @@ async function main() {
     // devToken === null per service contract.
     assert(r.body?.data?.devToken === null, `forgot non-exist: devToken should be null, got ${r.body?.data?.devToken}`);
   });
+
+  await step('Password reset shares the forgot-password rate limit', async () => {
+    const r = await http('/api/_auth/reset-password', {
+      method: 'POST',
+      body: {},
+      suppressCookies: true,
+    });
+    assertStatus(r, 429, 'shared reset budget');
+    assertErrorCode(r, 'RATE_LIMITED', 'shared reset budget');
+    assert(r.body?.error?.policy === 'AUTH_PASSWORD_RESET', 'reset budget: wrong policy');
+  });
+  const validationWindow = await flushAuthRateLimits({ scope: 'password-reset' });
+  assert(!validationWindow.skipped, `Cannot start reset validation window: ${validationWindow.reason}`);
 
   // 15. POST /_auth/reset-password ({}) → 400 INVALID_RESET_TOKEN (zod miss).
   //    Controller line 130-131: `if (!parsed.success) fail('INVALID_RESET_TOKEN')`.
@@ -560,6 +576,8 @@ async function main() {
   //    valid token + weak pw: server zod parse → fail (newPassword regex fail) → INVALID_RESET_TOKEN.
   //    Actually controller silent — let's just expect INVALID_RESET_TOKEN consistent với spec.
   //    (Still verifies that pw weak doesn't bypass to 200.)
+  const redemptionWindow = await flushAuthRateLimits({ scope: 'password-reset' });
+  assert(!redemptionWindow.skipped, `Cannot start reset redemption window: ${redemptionWindow.reason}`);
   await step('POST /_auth/reset-password — (devToken + weak pw) 400 INVALID_RESET_TOKEN (zod silent)', async () => {
     const r = await http('/api/_auth/reset-password', {
       method: 'POST',
@@ -582,6 +600,16 @@ async function main() {
     if (!r.body?.ok)
       throw new Error(`reset valid: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     assert(r.body?.data?.ok === true, 'reset valid: data.ok not true');
+  });
+
+  await step('POST /_auth/reset-password — redeemed token returns INVALID_RESET_TOKEN', async () => {
+    const r = await http('/api/_auth/reset-password', {
+      method: 'POST',
+      body: { token: devToken, newPassword: pw1 },
+      suppressCookies: true,
+    });
+    assertStatus(r, 400, 'reset replay');
+    assertErrorCode(r, 'INVALID_RESET_TOKEN', 'reset replay');
   });
 
   // 20. POST /_auth/login (with newPw=pw2) → 200 (proves passwordHash CHANGED).

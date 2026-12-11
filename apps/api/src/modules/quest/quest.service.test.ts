@@ -25,6 +25,18 @@ const QUEST_PHAMNHAN_GRIND = 'phamnhan_grind_01';
 const QUEST_PHAMNHAN_MAIN = 'phamnhan_main_01';
 const QUEST_LUYENKHI_MAIN = 'luyenkhi_main_01';
 
+it('preserves both simultaneous quest kill events', async () => {
+  const { characterId } = await makeUserChar(prisma);
+  const def = questByKey(QUEST_PHAMNHAN_GRIND)!;
+  const step = def.steps.find((item) => item.kind === 'kill' && item.count >= 2)!;
+  const row = await prisma.questProgress.create({
+    data: { characterId, questKey: def.key, status: 'ACCEPTED', stepProgress: {} },
+  });
+  await Promise.all([1, 2].map(() => quests.track(characterId, 'kill', step.targetType, step.targetId)));
+  const saved = await prisma.questProgress.findUniqueOrThrow({ where: { id: row.id } });
+  expect(saved.stepProgress).toMatchObject({ [step.id]: 2 });
+});
+
 describe('QuestService.listForUser', () => {
   it('throws NO_CHARACTER khi user không có character', async () => {
     await expect(quests.listForUser('non-existent-user')).rejects.toThrow(
@@ -384,6 +396,33 @@ async function bringQuestToCompleted(
 }
 
 describe('QuestService.claim — Phase 12 PR-3', () => {
+  it.each([1, 2])('preserves old Hoa Thien admission progress of %i kills', async (oldCount) => {
+    const { userId, characterId } = await makeUserChar(prisma, { realmKey: 'phamnhan' });
+    await prisma.questProgress.create({
+      data: {
+        characterId,
+        questKey: QUEST_PHAMNHAN_MAIN,
+        status: 'ACCEPTED',
+        stepProgress: { step_01: 1, step_02: 1, step_03: oldCount },
+      },
+    });
+    if (oldCount === 1) {
+      const journal = await quests.listForUser(userId);
+      expect(journal.find(({ key }) => key === QUEST_PHAMNHAN_MAIN)).toMatchObject({
+        status: 'COMPLETED',
+        steps: [{ done: true }, { done: true }, { done: true, currentCount: 1 }],
+      });
+    }
+    const claims = await Promise.allSettled([
+      quests.claim(userId, QUEST_PHAMNHAN_MAIN),
+      quests.claim(userId, QUEST_PHAMNHAN_MAIN),
+    ]);
+    expect(claims.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(await prisma.currencyLedger.count({
+      where: { characterId, reason: 'QUEST_CLAIM', refId: QUEST_PHAMNHAN_MAIN },
+    })).toBe(1);
+  });
+
   it('throws QUEST_UNKNOWN cho quest key không tồn tại', async () => {
     const { userId } = await makeUserChar(prisma, { realmKey: 'phamnhan' });
     await expect(quests.claim(userId, 'nonexistent_quest_99')).rejects.toThrow(

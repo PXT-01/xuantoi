@@ -17,8 +17,7 @@
  *      'redis-unreachable' }` (KHÔNG throw — smoke vẫn tiếp tục).
  *   6. `scripts/smoke-auth.mjs` import + invoke `flushAuthRateLimits` ở
  *      `main()` (regression — đã wire vào trước flow register).
- *   7. `scripts/smoke-all.mjs` import `flushAuthRateLimits` (sẵn sàng để
- *      gọi trong tương lai khi aggregator cần).
+ *   7. Aggregator resets auth/admin counters only in its isolated local mode.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -36,7 +35,9 @@ interface FlushModule {
     env?: NodeJS.ProcessEnv;
     logger?: { log: (m: string) => void; warn: (m: string) => void; error?: (m: string) => void };
     redisFactory?: (url: string) => unknown;
+    scope?: 'auth' | 'local-suite' | 'password-reset';
   }) => Promise<{ skipped: boolean; reason?: string; totalDeleted: number }>;
+  canResetLocalSmokeRates: (env: NodeJS.ProcessEnv) => boolean;
   RATE_LIMIT_PATTERNS: readonly string[];
 }
 
@@ -189,7 +190,7 @@ describe('QA-003 — smoke scripts wire flushAuthRateLimits()', () => {
   it('smoke-auth.mjs imports flushAuthRateLimits + calls it in main()', () => {
     const src = readFileSync(SMOKE_AUTH, 'utf-8');
     expect(src).toMatch(
-      /import\s*\{\s*flushAuthRateLimits\s*\}\s*from\s*['"]\.\/flush-auth-rate-limits\.mjs['"]/,
+      /import\s*\{[^}]*flushAuthRateLimits[^}]*\}\s*from\s*['"]\.\/flush-auth-rate-limits\.mjs['"]/,
     );
     // Must invoke before any /_auth/register http call.
     const flushIdx = src.indexOf('await flushAuthRateLimits()');
@@ -212,10 +213,42 @@ describe('QA-003 — smoke scripts wire flushAuthRateLimits()', () => {
     expect(localFlushIdx).toBeLessThan(localHttpIdx);
   });
 
-  it('smoke-all.mjs imports flushAuthRateLimits', () => {
+  it('smoke-all.mjs prepares isolated local Redis before starting each suite', () => {
     const src = readFileSync(SMOKE_ALL, 'utf-8');
     expect(src).toMatch(
-      /import\s*\{\s*flushAuthRateLimits\s*\}\s*from\s*['"]\.\/flush-auth-rate-limits\.mjs['"]/,
+      /import\s*\{[^}]*flushAuthRateLimits[^}]*\}\s*from\s*['"]\.\/flush-auth-rate-limits\.mjs['"]/,
     );
+    expect(src).toMatch(/if \(opts\.isolatedLocal\) \{\s*const reset = await flushAuthRateLimits\(\{ scope: 'local-suite' \}\)/);
+  });
+});
+
+describe('Isolated smoke rate counters', () => {
+  it.each([
+    { NODE_ENV: 'production' },
+    { SMOKE_API_BASE: 'https://staging.example.com' },
+    { REDIS_URL: 'redis://staging.example.com:6379' },
+  ])('rejects nonlocal configuration %j before creating Redis', async (env) => {
+    const { canResetLocalSmokeRates, flushAuthRateLimits } = await loadFlushModule();
+    const redisFactory = vi.fn();
+    expect(canResetLocalSmokeRates(env)).toBe(false);
+    const result = await flushAuthRateLimits({ env, scope: 'local-suite', redisFactory });
+    expect(result.skipped).toBe(true);
+    expect(redisFactory).not.toHaveBeenCalled();
+  });
+
+  it('selects only the shared forgot/reset counter between password-reset scenarios', async () => {
+    const { flushAuthRateLimits } = await loadFlushModule();
+    const redis = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      scan: vi.fn().mockResolvedValue(['0', []]),
+      quit: vi.fn().mockResolvedValue(undefined),
+    };
+    await flushAuthRateLimits({
+      scope: 'password-reset',
+      env: { NODE_ENV: 'test', REDIS_URL: 'redis://127.0.0.1:6379' },
+      redisFactory: () => redis,
+      logger: { log: vi.fn(), warn: vi.fn() },
+    });
+    expect(redis.scan.mock.calls).toEqual([['0', 'MATCH', 'ratelimit:AUTH_PASSWORD_RESET:*', 'COUNT', 200]]);
   });
 });

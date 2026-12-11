@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { CurrencyKind, MissionPeriod, Prisma } from '@prisma/client';
 import {
   MISSIONS,
@@ -7,12 +7,19 @@ import {
   type MissionProgressChange,
   type MissionReward,
   missionByKey,
+  realmByKey,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { RewardCapService } from '../economy/reward-cap.service';
 import { MissionWsEmitter } from './mission-ws.emitter';
+
+export function missionsForRealm(realmKey: string): MissionDef[] {
+  const order = realmByKey(realmKey)?.order ?? 0;
+  return MISSIONS.filter((mission) => (mission.requiredRealmOrder ?? 0) <= order);
+}
 
 export const MISSION_WS_EMITTER = 'MISSION_WS_EMITTER';
 
@@ -146,6 +153,8 @@ export function nextWeeklyWindowEnd(
  */
 @Injectable()
 export class MissionService {
+  private readonly logger = new Logger(MissionService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly currency: CurrencyService,
@@ -159,7 +168,7 @@ export class MissionService {
   async listForUser(userId: string): Promise<MissionProgressView[]> {
     const char = await this.prisma.character.findUnique({
       where: { userId },
-      select: { id: true },
+      select: { id: true, realmKey: true },
     });
     if (!char) throw new MissionError('NO_CHARACTER');
     await this.ensureRows(char.id);
@@ -167,7 +176,7 @@ export class MissionService {
       where: { characterId: char.id },
     });
     const byKey = new Map(rows.map((r) => [r.missionKey, r]));
-    return MISSIONS.map((def) => {
+    return missionsForRealm(char.realmKey).map((def) => {
       const row = byKey.get(def.key);
       const currentAmount = row?.currentAmount ?? 0;
       const claimed = row?.claimed ?? false;
@@ -190,16 +199,41 @@ export class MissionService {
 
   /** Tạo đủ row cho mỗi mission trong catalog (idempotent). */
   async ensureRows(characterId: string): Promise<void> {
-    const existing = await this.prisma.missionProgress.findMany({
+    await this.ensureRowsUsing(this.prisma, characterId, new Date(), true);
+  }
+
+  private async ensureRowsUsing(
+    db: Prisma.TransactionClient,
+    characterId: string,
+    now: Date,
+    lockOnWrite = false,
+  ): Promise<void> {
+    const existing = await db.missionProgress.findMany({
       where: { characterId },
-      select: { missionKey: true },
+      select: { missionKey: true, period: true, windowEnd: true },
     });
     const have = new Set(existing.map((r) => r.missionKey));
-    const now = new Date();
+    const expiredPeriods = [MissionPeriod.DAILY, MissionPeriod.WEEKLY].filter(
+      (period) => existing.some((row) => row.period === period && row.windowEnd && row.windowEnd <= now),
+    );
+    const missing = MISSIONS.filter((mission) => !have.has(mission.key));
+    if (expiredPeriods.length === 0 && missing.length === 0) return;
+
+    // Inserts take a foreign-key lock on Character. Keep the same order as
+    // breakthroughs and claims whenever this path needs to change rows.
+    if (lockOnWrite) {
+      await this.prisma.$transaction(async (tx) => {
+        await lockCharacter(tx, characterId);
+        await this.ensureRowsUsing(tx, characterId, new Date());
+      });
+      return;
+    }
+
+    for (const period of expiredPeriods) {
+      await this.resetPeriodUsing(db, period, now, characterId);
+    }
     const tz = getMissionResetTz();
-    const toCreate: Prisma.MissionProgressCreateManyInput[] = MISSIONS.filter(
-      (m) => !have.has(m.key),
-    ).map((m) => ({
+    const toCreate: Prisma.MissionProgressCreateManyInput[] = missing.map((m) => ({
       characterId,
       missionKey: m.key,
       period: m.period as MissionPeriod,
@@ -212,7 +246,7 @@ export class MissionService {
             : null,
     }));
     if (toCreate.length > 0) {
-      await this.prisma.missionProgress.createMany({
+      await db.missionProgress.createMany({
         data: toCreate,
         skipDuplicates: true,
       });
@@ -223,57 +257,73 @@ export class MissionService {
     characterId: string,
     goalKind: MissionGoalKind,
     amount = 1,
+    options: { periodOnly?: boolean } = {},
   ): Promise<void> {
-    if (amount <= 0) return;
-    await this.ensureRows(characterId);
-    const matchingKeys = MISSIONS.filter((m) => m.goalKind === goalKind).map(
-      (m) => m.key,
-    );
-    if (matchingKeys.length === 0) return;
-    const rows = await this.prisma.missionProgress.findMany({
-      where: {
-        characterId,
-        missionKey: { in: matchingKeys },
-        claimed: false,
-      },
+    if (!Number.isSafeInteger(amount) || amount <= 0) return;
+    const character = await this.prisma.character.findUnique({
+      where: { id: characterId },
+      select: { realmKey: true, userId: true },
     });
-    const changes: MissionProgressChange[] = [];
-    for (const row of rows) {
-      if (row.currentAmount >= row.goalAmount) continue;
-      const newAmount = Math.min(row.goalAmount, row.currentAmount + amount);
-      if (newAmount === row.currentAmount) continue;
-      // Atomic guard: chỉ update nếu vẫn còn claimed=false và currentAmount chưa đổi.
-      const upd = await this.prisma.missionProgress.updateMany({
-        where: {
-          id: row.id,
-          claimed: false,
-          currentAmount: row.currentAmount,
-        },
-        data: { currentAmount: newAmount },
-      });
-      if (upd.count === 1) {
-        changes.push({
-          missionKey: row.missionKey,
-          period: row.period,
-          currentAmount: newAmount,
-          goalAmount: row.goalAmount,
-          completable: newAmount >= row.goalAmount,
-        });
-      }
+    if (!character) return;
+    const matchingKeys = missionsForRealm(character.realmKey)
+      .filter((m) => m.goalKind === goalKind && (!options.periodOnly || m.period !== 'ONCE'))
+      .map((m) => m.key);
+    if (matchingKeys.length === 0) return;
+    await this.ensureRows(characterId);
+    const changes = await this.recordProgress(this.prisma, characterId, matchingKeys, amount, new Date());
+    this.publishProgress(character.userId, characterId, changes);
+  }
+
+  /** Record a successful, locked realm transition within the caller's transaction. */
+  async trackRealmBreakthroughTx(
+    tx: Prisma.TransactionClient,
+    characterId: string,
+    attainedRealmKey: string,
+  ): Promise<MissionProgressChange[]> {
+    const matchingKeys = missionsForRealm(attainedRealmKey)
+      .filter((mission) => mission.goalKind === 'BREAKTHROUGH' &&
+        (mission.period !== 'ONCE' || !mission.realmTier || mission.realmTier === attainedRealmKey))
+      .map((mission) => mission.key);
+    if (matchingKeys.length === 0) return [];
+    const now = new Date();
+    await this.ensureRowsUsing(tx, characterId, now);
+    return this.recordProgress(tx, characterId, matchingKeys, 1, now);
+  }
+
+  /** Publish only after the changes have committed. */
+  publishProgress(userId: string, characterId: string, changes: readonly MissionProgressChange[]): void {
+    if (changes.length === 0 || !this.wsEmitter) return;
+    try {
+      this.wsEmitter.pushProgress(userId, { characterId, changes: [...changes] });
+    } catch (err) {
+      this.logger.warn(`mission progress notification failed for char=${characterId}: ${(err as Error).message}`);
     }
-    if (changes.length > 0 && this.wsEmitter) {
-      // Resolve userId từ characterId; KHÔNG fail track nếu character lạ (race).
-      const ch = await this.prisma.character.findUnique({
-        where: { id: characterId },
-        select: { userId: true },
-      });
-      if (ch?.userId) {
-        this.wsEmitter.pushProgress(ch.userId, {
-          characterId,
-          changes,
-        });
-      }
-    }
+  }
+
+  private async recordProgress(
+    db: Prisma.TransactionClient,
+    characterId: string,
+    matchingKeys: string[],
+    amount: number,
+    now: Date,
+  ): Promise<MissionProgressChange[]> {
+    const rows = await db.$queryRaw<Omit<MissionProgressChange, 'completable'>[]>(
+      Prisma.sql`
+        UPDATE "MissionProgress"
+        SET "currentAmount" = LEAST("goalAmount"::bigint, "currentAmount"::bigint + ${amount})::int,
+            "updatedAt" = NOW() AT TIME ZONE 'UTC'
+        WHERE "characterId" = ${characterId}
+          AND "missionKey" IN (${Prisma.join(matchingKeys)})
+          AND NOT "claimed"
+          AND "currentAmount" < "goalAmount"
+          AND ("windowEnd" IS NULL OR "windowEnd" > (${now}::timestamptz AT TIME ZONE 'UTC'))
+        RETURNING "missionKey", "period", "currentAmount", "goalAmount"
+      `,
+    );
+    return rows.map((row) => ({
+      ...row,
+      completable: row.currentAmount >= row.goalAmount,
+    }));
   }
 
   async claim(
@@ -282,13 +332,23 @@ export class MissionService {
   ): Promise<MissionClaimResult> {
     const def = missionByKey(missionKey);
     if (!def) throw new MissionError('MISSION_UNKNOWN');
-    const char = await this.prisma.character.findUnique({
+    const owner = await this.prisma.character.findUnique({
       where: { userId },
-      select: { id: true, realmKey: true },
+      select: { id: true },
     });
-    if (!char) throw new MissionError('NO_CHARACTER');
+    if (!owner) throw new MissionError('NO_CHARACTER');
 
-    return this.prisma.$transaction(async (tx) => {
+    const { result, change } = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, owner.id);
+      const char = await tx.character.findUnique({
+        where: { id: owner.id },
+        select: { id: true, realmKey: true },
+      });
+      if (!char) throw new MissionError('NO_CHARACTER');
+      if ((realmByKey(char.realmKey)?.order ?? 0) < (def.requiredRealmOrder ?? 0)) {
+        throw new MissionError('NOT_READY');
+      }
+
       const row = await tx.missionProgress.findUnique({
         where: {
           characterId_missionKey: {
@@ -299,7 +359,8 @@ export class MissionService {
       });
       if (!row) throw new MissionError('NOT_READY');
       if (row.claimed) throw new MissionError('ALREADY_CLAIMED');
-      if (row.currentAmount < row.goalAmount) {
+      const now = new Date();
+      if ((row.windowEnd && row.windowEnd <= now) || row.currentAmount < row.goalAmount) {
         throw new MissionError('NOT_READY');
       }
 
@@ -309,8 +370,9 @@ export class MissionService {
           id: row.id,
           claimed: false,
           currentAmount: { gte: row.goalAmount },
+          windowEnd: row.windowEnd,
         },
-        data: { claimed: true, claimedAt: new Date() },
+        data: { claimed: true, claimedAt: now },
       });
       if (upd.count !== 1) throw new MissionError('ALREADY_CLAIMED');
 
@@ -380,7 +442,7 @@ export class MissionService {
         );
       }
 
-      return {
+      const result: MissionClaimResult = {
         missionKey,
         granted: {
           exp: Number(cap.grantedExp),
@@ -399,7 +461,18 @@ export class MissionService {
           linhThach: Number(cap.remainingLinhThach),
         },
       };
+      const change: MissionProgressChange = {
+        missionKey,
+        period: row.period,
+        currentAmount: row.currentAmount,
+        goalAmount: row.goalAmount,
+        completable: false,
+        claim: { windowEnd: row.windowEnd?.toISOString() ?? null },
+      };
+      return { result, change };
     });
+    this.publishProgress(userId, owner.id, [change]);
+    return result;
   }
 
   /**
@@ -407,15 +480,24 @@ export class MissionService {
    * sẽ được đưa về `currentAmount=0`, `claimed=false`, cập nhật windowEnd
    * cho cửa sổ tiếp theo. Mission ONCE không bao giờ reset.
    */
-  async resetPeriod(period: 'DAILY' | 'WEEKLY'): Promise<number> {
-    const now = new Date();
+  async resetPeriod(period: 'DAILY' | 'WEEKLY', characterId?: string): Promise<number> {
+    return this.resetPeriodUsing(this.prisma, period, new Date(), characterId);
+  }
+
+  private async resetPeriodUsing(
+    db: Prisma.TransactionClient,
+    period: 'DAILY' | 'WEEKLY',
+    now: Date,
+    characterId?: string,
+  ): Promise<number> {
     const tz = getMissionResetTz();
     const nextEnd =
       period === 'DAILY'
         ? nextDailyWindowEnd(now, tz)
         : nextWeeklyWindowEnd(now, tz);
-    const res = await this.prisma.missionProgress.updateMany({
+    const res = await db.missionProgress.updateMany({
       where: {
+        characterId,
         period: period as MissionPeriod,
         windowEnd: { lte: now },
       },

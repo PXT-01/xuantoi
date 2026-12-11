@@ -85,7 +85,7 @@ async function onChange(): Promise<void> {
 <template>
   <div
     class="min-h-screen w-full flex items-center justify-center p-4 bg-ink-900 bg-cover bg-center"
-    style="background-image: url('/background/auth-bg.svg')"
+    style="background-image: linear-gradient(90deg, rgb(7 18 22 / 78%), rgb(8 18 23 / 45%)), var(--xt-court-art), url('/background/auth-bg.svg')"
   >
     <div
       class="w-full max-w-md border-2 border-ink-300/60 rounded-md bg-ink-700/40 backdrop-blur-md p-6 shadow-2xl"

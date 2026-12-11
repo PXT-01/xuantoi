@@ -27,6 +27,7 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
+import type { MarketBid } from '@prisma/client';
 import type { Request } from 'express';
 import { z } from 'zod';
 
@@ -35,6 +36,7 @@ import { PrismaService } from '../../common/prisma.service';
 import { AuctionService, AuctionError } from './auction.service';
 import { ClaimBoxService, ClaimBoxError } from './claim-box.service';
 import { FeatureFlagService } from '../feature-flag/feature-flag.service';
+import { auctionView, claimEntryView } from './market-v2.views';
 
 const ACCESS_COOKIE = 'xt_access';
 
@@ -68,6 +70,10 @@ const PlaceBidZ = z
   })
   .strict();
 
+function bidView(bid: MarketBid) {
+  return { ...bid, bidAmount: bid.bidAmount.toString() };
+}
+
 @Controller('market-v2')
 export class MarketV2PlayerController {
   constructor(
@@ -95,20 +101,22 @@ export class MarketV2PlayerController {
   async listAuctions(@Query('itemKey') itemKey?: string) {
     await this.featureFlags.requireEnabled('AUCTION_HOUSE_ENABLED');
     const items = await this.auctions.listActive({ itemKey });
-    return { ok: true, data: items };
+    return { ok: true, data: items.map(auctionView) };
   }
 
   @Get('auctions/:id')
   async getAuction(@Param('id') id: string) {
     const a = await this.auctions.get(id);
     if (!a) fail('AUCTION_NOT_FOUND', HttpStatus.NOT_FOUND);
-    return { ok: true, data: a };
+    const { bids, ...auction } = a;
+    return { ok: true, data: { ...auctionView(auction), bids: bids.map(bidView) } };
   }
 
   @Post('auctions')
   @HttpCode(200)
   async createAuction(@Req() req: Request, @Body() body: unknown) {
     const me = await this.requireCharacter(req);
+    await this.featureFlags.requireEnabled('AUCTION_HOUSE_ENABLED');
     const input = CreateAuctionZ.safeParse(body);
     if (!input.success) fail('INVALID_INPUT');
     try {
@@ -124,7 +132,7 @@ export class MarketV2PlayerController {
           : undefined,
         durationMinutes: input.data.durationMinutes,
       });
-      return { ok: true, data: a };
+      return { ok: true, data: auctionView(a) };
     } catch (e) {
       if (e instanceof AuctionError) fail(e.code);
       throw e;
@@ -139,6 +147,7 @@ export class MarketV2PlayerController {
     @Body() body: unknown,
   ) {
     const me = await this.requireCharacter(req);
+    await this.featureFlags.requireEnabled('AUCTION_HOUSE_ENABLED');
     const input = PlaceBidZ.safeParse(body);
     if (!input.success) fail('INVALID_INPUT');
     try {
@@ -147,7 +156,7 @@ export class MarketV2PlayerController {
         bidderCharacterId: me,
         bidAmount: BigInt(input.data.bidAmount),
       });
-      return { ok: true, data: b };
+      return { ok: true, data: bidView(b) };
     } catch (e) {
       if (e instanceof AuctionError) fail(e.code);
       throw e;
@@ -177,7 +186,7 @@ export class MarketV2PlayerController {
         ? status
         : undefined;
     const items = await this.claimBox.list(me, s);
-    return { ok: true, data: items };
+    return { ok: true, data: items.map(claimEntryView) };
   }
 
   @Post('claim-box/:id/claim')
@@ -185,7 +194,8 @@ export class MarketV2PlayerController {
   async claim(@Req() req: Request, @Param('id') id: string) {
     const me = await this.requireCharacter(req);
     try {
-      return { ok: true, data: await this.claimBox.claim(me, id) };
+      const entry = await this.claimBox.claim(me, id);
+      return { ok: true, data: entry ? claimEntryView(entry) : null };
     } catch (e) {
       if (e instanceof ClaimBoxError) fail(e.code);
       throw e;
@@ -197,6 +207,18 @@ export class MarketV2PlayerController {
     const snap = await this.prisma.marketPriceSnapshot.findUnique({
       where: { itemKey },
     });
-    return { ok: true, data: snap };
+    return {
+      ok: true,
+      data: snap ? {
+        ...snap,
+        avgPrice24h: snap.avgPrice24h.toString(),
+        avgPrice7d: snap.avgPrice7d.toString(),
+        avgPrice30d: snap.avgPrice30d.toString(),
+        minPrice: snap.minPrice.toString(),
+        maxPrice: snap.maxPrice.toString(),
+        volume24h: snap.volume24h.toString(),
+        volume7d: snap.volume7d.toString(),
+      } : null,
+    };
   }
 }

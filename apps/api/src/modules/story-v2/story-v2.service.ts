@@ -1,5 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
-import { CurrencyKind, Prisma } from '@prisma/client';
+import { CurrencyKind, Prisma, type CharacterStoryV2QuestProgress } from '@prisma/client';
 import {
   STORY_CHAPTERS_V2,
   STORY_QUEST_DIALOGUES,
@@ -9,11 +9,15 @@ import {
   phase33DialoguesForQuest,
   phase33QuestByKey,
   phase33QuestsByChapter,
+  phase33RuntimeRewards,
+  phase33RuntimeStep,
   realmByKey,
   type Phase33DialoguePhase,
   type Phase33QuestDef,
   type Phase33QuestStepDef,
+  type QuestChoiceOption,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -68,6 +72,9 @@ export class Phase33StoryError extends Error {
       | 'STORY_V2_QUEST_ALREADY_CLAIMED'
       | 'STORY_V2_QUEST_NOT_FOUND_PROGRESS'
       | 'STORY_V2_QUEST_STEP_UNKNOWN'
+      | 'STORY_V2_QUEST_STEP_OUT_OF_ORDER'
+      | 'STORY_V2_QUEST_ITEMS_REQUIRED'
+      | 'STORY_V2_QUEST_CHOICE_REQUIRED'
       | 'STORY_V2_QUEST_STEP_KIND_NOT_SUPPORTED',
   ) {
     super(code);
@@ -78,8 +85,12 @@ export interface Phase33QuestStepView {
   id: string;
   kind: Phase33QuestStepDef['kind'];
   description: string;
+  descriptionEn: string;
   targetType: Phase33QuestStepDef['targetType'];
   targetId: string;
+  dungeonKey: string | null;
+  choiceOptions?: readonly QuestChoiceOption[];
+  selectedChoiceKey?: string;
   count: number;
   currentCount: number;
   done: boolean;
@@ -98,6 +109,8 @@ export interface Phase33QuestView {
   requiredRealmKey: string;
   requiredRealmOrder: number;
   prerequisiteQuestKey: string | null;
+  optionalChapterReflection?: true;
+  priorDecision?: QuestChoiceOption;
   status: Phase33QuestStatus;
   steps: readonly Phase33QuestStepView[];
   completable: boolean;
@@ -150,6 +163,7 @@ export interface Phase33ProgressInput {
   stepId: string;
   /** Default 1 for talk/explore/choice/flag_set. */
   amount?: number;
+  choiceKey?: string;
 }
 
 /* ─────────────────────── helpers ──────────────────────── */
@@ -199,7 +213,7 @@ function isAllStepsDone(
   progress: Record<string, number>,
 ): boolean {
   for (const step of def.steps) {
-    if ((progress[step.id] ?? 0) < step.count) return false;
+    if ((progress[step.id] ?? 0) < phase33RuntimeStep(def.chapKey, step).count) return false;
   }
   return true;
 }
@@ -211,7 +225,27 @@ function readStoryFlags(raw: Prisma.JsonValue | null | undefined): string[] {
 
 /** Step kinds supported by `progressQuest` in Phase 33.1 (user-facing). */
 const SUPPORTED_PROGRESS_STEP_KINDS: ReadonlySet<Phase33QuestStepDef['kind']> =
-  new Set(['talk', 'explore', 'choice', 'flag_set']);
+  new Set(['talk', 'explore', 'choice', 'flag_set', 'collect']);
+
+const FIRST_TIEN_GIOI_QUEST = 'q_ch09_main_01';
+const LAST_NHAN_GIOI_QUEST = 'phase21_ch08_main_15';
+const TRACKED_KINDS = new Set(['kill', 'collect', 'boss_defeat', 'dungeon_clear']);
+const EVENT_QUEST_STEPS = new Map<string, Map<string, Phase33QuestStepDef[]>>();
+for (const def of STORY_QUEST_EXPANSION) {
+  for (const step of def.steps) {
+    if (!TRACKED_KINDS.has(step.kind)) continue;
+    const runtime = phase33RuntimeStep(def.chapKey, step);
+    const eventKey = (target: Phase33QuestStepDef) =>
+      `${target.kind}:${target.targetType}:${target.targetId}`;
+    for (const key of new Set([eventKey(step), eventKey(runtime)])) {
+      const quests = EVENT_QUEST_STEPS.get(key) ?? new Map<string, Phase33QuestStepDef[]>();
+      const steps = quests.get(def.questKey) ?? [];
+      steps.push(step);
+      quests.set(def.questKey, steps);
+      EVENT_QUEST_STEPS.set(key, quests);
+    }
+  }
+}
 
 @Injectable()
 export class Phase33StoryService {
@@ -239,6 +273,19 @@ export class Phase33StoryService {
       where: { characterId: char.id },
     });
     const byKey = new Map(rows.map((r) => [r.chapKey, r]));
+    const finishedMain = await this.prisma.characterStoryV2QuestProgress.findMany({
+      where: {
+        characterId: char.id,
+        status: 'CLAIMED',
+        questKey: {
+          in: STORY_QUEST_EXPANSION.filter((def) =>
+            def.kind === 'main' && !def.optionalChapterReflection,
+          ).map((def) => def.questKey),
+        },
+      },
+      select: { questKey: true },
+    });
+    const finishedKeys = new Set(finishedMain.map((row) => row.questKey));
 
     // Lazy-create AVAILABLE rows cho chapter mới unlock.
     const toCreate: Prisma.CharacterStoryV2ChapterProgressCreateManyInput[] = [];
@@ -272,8 +319,9 @@ export class Phase33StoryService {
       const row = byKey.get(chap.chapKey);
       if (!row) continue; // chưa unlock — ẩn.
       const mainQuests = phase33QuestsByChapter(chap.chapKey).filter(
-        (q) => q.kind === 'main',
+        (q) => q.kind === 'main' && !q.optionalChapterReflection,
       );
+      const closed = finishedKeys.has(`q_${chap.chapKey}_main_05`);
       views.push({
         chapKey: chap.chapKey,
         volumeKey: chap.volumeKey,
@@ -281,9 +329,9 @@ export class Phase33StoryService {
         titleEn: chap.titleEn,
         themeVi: chap.themeVi,
         themeEn: chap.themeEn,
-        status: row.status as Phase33ChapterStatus,
+        status: closed ? 'COMPLETED' : row.status as Phase33ChapterStatus,
         mainQuestsTotal: mainQuests.length,
-        mainQuestsCompletedCount: row.mainQuestsCompletedCount,
+        mainQuestsCompletedCount: mainQuests.filter((quest) => finishedKeys.has(quest.questKey)).length,
         unlockedAt: row.unlockedAt?.toISOString() ?? null,
         completedAt: row.completedAt?.toISOString() ?? null,
         storyFlags: readStoryFlags(row.storyFlags),
@@ -306,7 +354,7 @@ export class Phase33StoryService {
 
     const char = await this.prisma.character.findUnique({
       where: { userId },
-      select: { id: true, realmKey: true },
+      select: { id: true, realmKey: true, storyFlags: true },
     });
     if (!char) throw new Phase33StoryError('NO_CHARACTER');
     const realmOrder = realmByKey(char.realmKey)?.order ?? 0;
@@ -340,6 +388,8 @@ export class Phase33StoryService {
       select: { questKey: true },
     });
     const claimedKeys = new Set(claimedRows.map((r) => r.questKey));
+    const canBeginTienGioi = !chapQuests.some((quest) => quest.questKey === FIRST_TIEN_GIOI_QUEST)
+      || await this.hasNhanGioiEpilogue(char.id);
 
     // Affinity rows cho gate check.
     const affinityRows = await this.prisma.characterNpcAffinity.findMany({
@@ -348,10 +398,10 @@ export class Phase33StoryService {
     });
     const affinityByNpc = new Map(affinityRows.map((r) => [r.npcKey, r.score]));
 
-    const toCreate: Prisma.CharacterStoryV2QuestProgressCreateManyInput[] = [];
+    const availableKeys = new Set<string>();
     for (const def of chapQuests) {
-      if (byKey.has(def.questKey)) continue;
       if (def.requiredRealmOrder > realmOrder) continue;
+      if (def.questKey === FIRST_TIEN_GIOI_QUEST && !canBeginTienGioi) continue;
       if (
         def.prerequisiteQuestKey &&
         !claimedKeys.has(def.prerequisiteQuestKey)
@@ -367,14 +417,17 @@ export class Phase33StoryService {
       ) {
         continue;
       }
-      toCreate.push({
+      availableKeys.add(def.questKey);
+    }
+    const toCreate: Prisma.CharacterStoryV2QuestProgressCreateManyInput[] = chapQuests
+      .filter((def) => availableKeys.has(def.questKey) && !byKey.has(def.questKey))
+      .map((def) => ({
         characterId: char.id,
         questKey: def.questKey,
         chapKey: def.chapKey,
         status: 'AVAILABLE',
         stepProgress: emptyStepProgress(def) as Prisma.InputJsonValue,
-      });
-    }
+      }));
     if (toCreate.length > 0) {
       await this.prisma.characterStoryV2QuestProgress.createMany({
         data: toCreate,
@@ -393,7 +446,8 @@ export class Phase33StoryService {
     for (const def of chapQuests) {
       const row = byKey.get(def.questKey);
       if (!row) continue;
-      views.push(buildQuestView(def, row));
+      if (row.status === 'AVAILABLE' && !availableKeys.has(def.questKey)) continue;
+      views.push(buildQuestView(def, row, char.storyFlags));
     }
     return views;
   }
@@ -450,6 +504,10 @@ export class Phase33StoryService {
 
     if (def.requiredRealmOrder > realmOrder) {
       throw new Phase33StoryError('STORY_V2_QUEST_LOCKED_REALM');
+    }
+
+    if (questKey === FIRST_TIEN_GIOI_QUEST && !(await this.hasNhanGioiEpilogue(char.id))) {
+      throw new Phase33StoryError('STORY_V2_QUEST_LOCKED_PREREQUISITE');
     }
 
     if (def.prerequisiteQuestKey) {
@@ -577,40 +635,57 @@ export class Phase33StoryService {
     });
     if (!char) throw new Phase33StoryError('NO_CHARACTER');
 
-    const row = await this.prisma.characterStoryV2QuestProgress.findUnique({
-      where: {
-        characterId_questKey: { characterId: char.id, questKey: input.questKey },
-      },
-    });
-    if (!row) throw new Phase33StoryError('STORY_V2_QUEST_NOT_FOUND_PROGRESS');
-    if (row.status !== 'ACCEPTED') {
-      throw new Phase33StoryError('STORY_V2_QUEST_NOT_ACCEPTED');
-    }
-
-    const amount = Math.max(1, Math.min(100, Math.floor(input.amount ?? 1)));
-    const progress = readStepProgress(row.stepProgress);
-    const cur = progress[step.id] ?? 0;
-    const next = Math.min(step.count, cur + amount);
-    if (next !== cur) {
-      progress[step.id] = next;
-      await this.prisma.characterStoryV2QuestProgress.updateMany({
-        where: { id: row.id, status: 'ACCEPTED' },
-        data: { stepProgress: progress as Prisma.InputJsonValue },
+    const completed = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      const row = await tx.characterStoryV2QuestProgress.findUnique({
+        where: {
+          characterId_questKey: { characterId: char.id, questKey: input.questKey },
+        },
       });
-    }
+      if (!row) throw new Phase33StoryError('STORY_V2_QUEST_NOT_FOUND_PROGRESS');
+      if (row.status !== 'ACCEPTED') throw new Phase33StoryError('STORY_V2_QUEST_NOT_ACCEPTED');
 
-    if (isAllStepsDone(def, progress)) {
-      await this.transitionToCompleted(row.id);
-      // Phase 44.1 — onboarding auto-track. Fire-and-forget.
-      if (this.onboarding) {
-        void this.onboarding.notifyAction(char.id, 'STORY_PROGRESS');
+      const progress = readStepProgress(row.stepProgress);
+      const first = def.steps.find((candidate) =>
+        (progress[candidate.id] ?? 0) < phase33RuntimeStep(def.chapKey, candidate).count,
+      );
+      if (first?.id !== step.id) throw new Phase33StoryError('STORY_V2_QUEST_STEP_OUT_OF_ORDER');
+
+      let amount = 1;
+      if (step.kind === 'collect') {
+        const proof = phase33RuntimeStep(def.chapKey, step);
+        const held = await tx.inventoryItem.aggregate({
+          where: { characterId: char.id, itemKey: proof.targetId },
+          _sum: { qty: true },
+        });
+        if ((held._sum.qty ?? 0) < proof.count) {
+          throw new Phase33StoryError('STORY_V2_QUEST_ITEMS_REQUIRED');
+        }
+        amount = proof.count;
       }
+      if (step.choiceOptions?.length) {
+        const choice = step.choiceOptions.find((option) => option.key === input.choiceKey);
+        if (!choice) throw new Phase33StoryError('STORY_V2_QUEST_CHOICE_REQUIRED');
+        const character = await tx.character.findUniqueOrThrow({
+          where: { id: char.id },
+          select: { storyFlags: true },
+        });
+        await tx.character.update({
+          where: { id: char.id },
+          data: { storyFlags: { ...readChoiceFlags(character.storyFlags), [choiceFlag(def, step)]: choice.key } },
+        });
+      }
+      return this.advanceSteps(row, def, [step], amount, tx);
+    });
+    if (completed && this.onboarding) {
+      void this.onboarding.notifyAction(char.id, 'STORY_PROGRESS');
     }
 
     const fresh = await this.prisma.characterStoryV2QuestProgress.findUnique({
-      where: { id: row.id },
+      where: { characterId_questKey: { characterId: char.id, questKey: def.questKey } },
+      include: { character: { select: { storyFlags: true } } },
     });
-    return buildQuestView(def, fresh!);
+    return buildQuestView(def, fresh!, fresh?.character.storyFlags);
   }
 
   /**
@@ -647,7 +722,7 @@ export class Phase33StoryService {
       throw new Phase33StoryError('STORY_V2_QUEST_NOT_COMPLETED');
     }
 
-    await this.transitionToCompleted(row.id);
+    await this.advanceSteps(row, def, [], 0);
 
     const fresh = await this.prisma.characterStoryV2QuestProgress.findUnique({
       where: { id: row.id },
@@ -682,6 +757,7 @@ export class Phase33StoryService {
     const characterId = char.id;
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const row = await tx.characterStoryV2QuestProgress.findUnique({
         where: {
           characterId_questKey: { characterId, questKey },
@@ -713,7 +789,7 @@ export class Phase33StoryService {
         throw new Phase33StoryError('STORY_V2_QUEST_ALREADY_CLAIMED');
       }
 
-      const r = def.rewards;
+      const r = phase33RuntimeRewards(def);
       const linhThach = r.linhThach ?? 0;
       const exp = r.exp ?? 0;
       const congHien = r.congHien ?? 0;
@@ -792,7 +868,10 @@ export class Phase33StoryService {
       if (def.kind === 'main') {
         await tx.characterStoryV2ChapterProgress.updateMany({
           where: { characterId, chapKey: def.chapKey },
-          data: { mainQuestsCompletedCount: { increment: 1 } },
+          data: {
+            mainQuestsCompletedCount: { increment: 1 },
+            ...(questKey.endsWith('_main_05') ? { status: 'COMPLETED', completedAt: claimedAt } : {}),
+          },
         });
       }
 
@@ -849,68 +928,77 @@ export class Phase33StoryService {
     targetId: string,
     amount = 1,
   ): Promise<void> {
-    if (amount <= 0) return;
-    const matchingQuestKeys: string[] = [];
-    for (const def of STORY_QUEST_EXPANSION) {
-      for (const step of def.steps) {
-        if (
-          step.kind === kind &&
-          step.targetType === targetType &&
-          step.targetId === targetId
-        ) {
-          matchingQuestKeys.push(def.questKey);
-          break;
-        }
-      }
-    }
-    if (matchingQuestKeys.length === 0) return;
+    if (!Number.isSafeInteger(amount) || amount <= 0) return;
+    const matchingSteps = EVENT_QUEST_STEPS.get(`${kind}:${targetType}:${targetId}`);
+    if (!matchingSteps) return;
 
     const rows = await this.prisma.characterStoryV2QuestProgress.findMany({
       where: {
         characterId,
-        questKey: { in: matchingQuestKeys },
+        questKey: { in: [...matchingSteps.keys()] },
         status: 'ACCEPTED',
       },
     });
     for (const row of rows) {
       const def = phase33QuestByKey(row.questKey);
       if (!def) continue;
-      const progress = readStepProgress(row.stepProgress);
-      let changed = false;
-      for (const step of def.steps) {
-        if (
-          step.kind !== kind ||
-          step.targetType !== targetType ||
-          step.targetId !== targetId
-        ) {
-          continue;
-        }
-        const cur = progress[step.id] ?? 0;
-        if (cur >= step.count) continue;
-        const next = Math.min(step.count, cur + amount);
-        if (next === cur) continue;
-        progress[step.id] = next;
-        changed = true;
-      }
-      if (!changed) continue;
-      await this.prisma.characterStoryV2QuestProgress.updateMany({
-        where: { id: row.id, status: 'ACCEPTED' },
-        data: { stepProgress: progress as Prisma.InputJsonValue },
-      });
-      if (isAllStepsDone(def, progress)) {
-        await this.transitionToCompleted(row.id);
-      }
+      await this.advanceSteps(row, def, matchingSteps.get(row.questKey) ?? [], amount);
     }
   }
 
   /* ─────────────── internal helpers ───────────────── */
 
-  private async transitionToCompleted(rowId: string): Promise<void> {
-    const completedAt = new Date();
-    await this.prisma.characterStoryV2QuestProgress.updateMany({
-      where: { id: rowId, status: 'ACCEPTED' },
-      data: { status: 'COMPLETED', completedAt },
-    });
+  private async hasNhanGioiEpilogue(characterId: string): Promise<boolean> {
+    const [epilogue, existingStory] = await Promise.all([
+      this.prisma.questProgress.findUnique({
+        where: { characterId_questKey: { characterId, questKey: LAST_NHAN_GIOI_QUEST } },
+        select: { status: true },
+      }),
+      this.prisma.characterStoryV2QuestProgress.findFirst({
+        where: { characterId, status: { in: ['ACCEPTED', 'COMPLETED', 'CLAIMED'] } },
+        select: { id: true },
+      }),
+    ]);
+    return !!existingStory || epilogue?.status === 'COMPLETED' || epilogue?.status === 'CLAIMED';
+  }
+
+  private async advanceSteps(
+    initialRow: CharacterStoryV2QuestProgress,
+    def: Phase33QuestDef,
+    steps: readonly Phase33QuestStepDef[],
+    amount: number,
+    db: Prisma.TransactionClient = this.prisma,
+  ): Promise<boolean> {
+    let row: CharacterStoryV2QuestProgress | null = initialRow;
+    while (row?.status === 'ACCEPTED' && row.acceptedAt?.getTime() === initialRow.acceptedAt?.getTime()) {
+      const progress = readStepProgress(row.stepProgress);
+      let changed = false;
+      for (const step of steps) {
+        const current = progress[step.id] ?? 0;
+        const count = phase33RuntimeStep(def.chapKey, step).count;
+        if (current >= count) continue;
+        progress[step.id] = Math.min(count, current + amount);
+        changed = true;
+      }
+      const completed = isAllStepsDone(def, progress);
+      if (!changed && !completed) return false;
+
+      const updated = await db.characterStoryV2QuestProgress.updateMany({
+        where: {
+          id: row.id,
+          status: 'ACCEPTED',
+          acceptedAt: row.acceptedAt,
+          stepProgress: { equals: row.stepProgress === null ? Prisma.JsonNull : row.stepProgress },
+        },
+        data: {
+          stepProgress: progress as Prisma.InputJsonValue,
+          ...(completed ? { status: 'COMPLETED', completedAt: new Date() } : {}),
+        },
+      });
+      if (updated.count === 1) return completed;
+      row = await db.characterStoryV2QuestProgress.findUnique({ where: { id: row.id } });
+    }
+    return false;
   }
 
   /**
@@ -945,6 +1033,22 @@ export class Phase33StoryService {
 
 /* ─────────────────────── build view ──────────────────────── */
 
+function readChoiceFlags(flags?: Prisma.JsonValue) {
+  return flags && typeof flags === 'object' && !Array.isArray(flags) ? flags : {};
+}
+
+function choiceFlag(def: Phase33QuestDef, step: Phase33QuestStepDef): string {
+  return `story_v2_choice_${def.questKey}_${step.id}`;
+}
+
+function priorDecision(def: Phase33QuestDef, flags: ReturnType<typeof readChoiceFlags>) {
+  if (!def.questKey.endsWith('_main_04') && !def.questKey.endsWith('_main_05')) return undefined;
+  const briefing = phase33QuestByKey(`q_${def.chapKey}_main_03`);
+  const step = briefing?.steps.find((candidate) => candidate.choiceOptions?.length);
+  if (!briefing || !step) return undefined;
+  return step.choiceOptions?.find((choice) => choice.key === flags[choiceFlag(briefing, step)]);
+}
+
 function buildQuestView(
   def: Phase33QuestDef,
   row: {
@@ -954,18 +1058,29 @@ function buildQuestView(
     completedAt: Date | null;
     claimedAt: Date | null;
   },
+  storyFlags?: Prisma.JsonValue,
 ): Phase33QuestView {
   const progress = readStepProgress(row.stepProgress);
-  const steps: Phase33QuestStepView[] = def.steps.map((step) => ({
-    id: step.id,
-    kind: step.kind,
-    description: step.descriptionVi,
-    targetType: step.targetType,
-    targetId: step.targetId,
-    count: step.count,
-    currentCount: Math.min(step.count, progress[step.id] ?? 0),
-    done: (progress[step.id] ?? 0) >= step.count,
-  }));
+  const choiceFlags = readChoiceFlags(storyFlags);
+  const steps: Phase33QuestStepView[] = def.steps.map((source) => {
+    const step = phase33RuntimeStep(def.chapKey, source);
+    return {
+      id: step.id,
+      kind: step.kind,
+      description: step.descriptionVi,
+      descriptionEn: step.descriptionEn,
+      targetType: step.targetType,
+      targetId: step.targetId,
+      dungeonKey: step.dungeonKey,
+      choiceOptions: step.choiceOptions,
+      selectedChoiceKey: step.choiceOptions?.find((choice) =>
+        choice.key === choiceFlags[choiceFlag(def, step)],
+      )?.key,
+      count: step.count,
+      currentCount: Math.min(step.count, progress[step.id] ?? 0),
+      done: (progress[step.id] ?? 0) >= step.count,
+    };
+  });
   return {
     questKey: def.questKey,
     kind: def.kind,
@@ -979,13 +1094,15 @@ function buildQuestView(
     requiredRealmKey: def.requiredRealmKey,
     requiredRealmOrder: def.requiredRealmOrder,
     prerequisiteQuestKey: def.prerequisiteQuestKey,
+    optionalChapterReflection: def.optionalChapterReflection,
+    priorDecision: priorDecision(def, choiceFlags),
     status: row.status as Phase33QuestStatus,
     steps,
     completable: isAllStepsDone(def, progress),
     acceptedAt: row.acceptedAt?.toISOString() ?? null,
     completedAt: row.completedAt?.toISOString() ?? null,
     claimedAt: row.claimedAt?.toISOString() ?? null,
-    rewards: def.rewards,
+    rewards: phase33RuntimeRewards(def),
   };
 }
 

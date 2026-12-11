@@ -47,7 +47,7 @@ async function refresh() {
       limit: 100,
     });
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   } finally {
     loading.value = false;
   }
@@ -61,7 +61,7 @@ async function cancelOne(id: string) {
     toast.push({ type: 'success', text: t('adminMarket.cancelSuccess') });
     await refresh();
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 
@@ -71,7 +71,7 @@ async function doFinalize() {
     toast.push({ type: 'success', text: t('adminMarket.finalizedCount', { n: r.finalized, total: r.candidates }) });
     await refresh();
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 
@@ -88,7 +88,7 @@ async function submitRefund() {
     toast.push({ type: 'success', text: t('adminMarket.refundSuccess') });
     refundForm.value = { characterId: '', itemKey: '', itemQty: 0, currency: '', amount: '', reason: '' };
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 

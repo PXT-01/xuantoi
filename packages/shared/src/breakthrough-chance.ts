@@ -42,8 +42,10 @@ import {
  * cho bonus thiếu.
  */
 export interface BreakthroughChanceInput {
-  /** Realm stage hiện tại (1..9). Phải === 9 để có chance > 0 (peak gate). */
+  /** Realm stage hiện tại (1..9). */
   readonly realmStage: number;
+  /** Số trọng của cảnh giới hiện tại. */
+  readonly peakStage?: number;
   /** EXP hiện tại — BigInt. */
   readonly expCurrent: bigint;
   /** EXP cost cần để cross realm — BigInt. */
@@ -109,8 +111,7 @@ export interface BreakthroughChanceBreakdown {
 export function computeBreakthroughChance(
   input: BreakthroughChanceInput,
 ): BreakthroughChanceBreakdown {
-  // Gate 1: realmStage < 9 → NOT_AT_PEAK (no chance to attempt).
-  if (!Number.isInteger(input.realmStage) || input.realmStage < 9) {
+  if (!Number.isInteger(input.realmStage) || input.realmStage < (input.peakStage ?? 9)) {
     return zeroBreakdown('NOT_AT_PEAK');
   }
   // Gate 2: insufficient exp → INSUFFICIENT_EXP.

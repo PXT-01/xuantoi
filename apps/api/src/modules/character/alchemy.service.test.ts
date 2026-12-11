@@ -22,12 +22,15 @@ const TEST_DATABASE_URL =
 let prisma: PrismaService;
 let currency: CurrencyService;
 let svc: AlchemyService;
+let inventory: InventoryService;
 
 beforeAll(() => {
   process.env.DATABASE_URL = TEST_DATABASE_URL;
   prisma = new PrismaService();
   currency = new CurrencyService(prisma);
-  svc = new AlchemyService(prisma, currency);
+  const realtime = new RealtimeService();
+  inventory = new InventoryService(prisma, realtime, new CharacterService(prisma, realtime));
+  svc = new AlchemyService(prisma, currency, inventory);
 });
 
 beforeEach(async () => {
@@ -36,6 +39,24 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await prisma.$disconnect();
+});
+
+it('counts split unlocked ingredients in the preview and keeps the locked stack untouched', async () => {
+  const { characterId } = await makeUserChar(prisma, { linhThach: 10000n });
+  const key = 'recipe_tieu_phuc_dan';
+  const locked = await prisma.inventoryItem.create({
+    data: { characterId, itemKey: 'linh_thao', qty: 5, locked: true },
+  });
+  await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 1 }]);
+  await expect(svc.attemptCraft(characterId, key, () => 0)).rejects.toMatchObject({
+    code: 'INSUFFICIENT_INGREDIENTS',
+  });
+  await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 1 }]);
+  const recipes = await svc.listAvailableRecipes(characterId);
+  expect(recipes.find((recipe) => recipe.key === key)?.missingInputs).toEqual([]);
+  await expect(svc.attemptCraft(characterId, key, () => 0)).resolves.toMatchObject({ success: true });
+  expect(await prisma.inventoryItem.findMany({ where: { characterId, itemKey: 'linh_thao' } }))
+    .toEqual([expect.objectContaining({ id: locked.id, locked: true, qty: 5 })]);
 });
 
 /** Grant ingredient items to character. */
@@ -390,6 +411,21 @@ describe('getFurnaceLevel', () => {
 // ============================================================================
 
 describe('listAvailableRecipes', () => {
+  it('requires the same Linh Thạch balance as crafting when ingredients are ready', async () => {
+    const { characterId } = await makeUserChar(prisma, { linhThach: 99n });
+    const key = 'recipe_huyet_chi_dan';
+    await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 1 }, { itemKey: 'huyet_tinh', qty: 1 }]);
+
+    const recipes = () => svc.listAvailableRecipes(characterId);
+    expect((await recipes()).find((recipe) => recipe.key === key)).toMatchObject({
+      canCraft: false, missingInputs: [], failureReason: 'INSUFFICIENT_FUNDS',
+    });
+    await expect(svc.attemptCraft(characterId, key)).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS' });
+    await prisma.character.update({ where: { id: characterId }, data: { linhThach: 100n } });
+    expect((await recipes()).find((recipe) => recipe.key === key)).toMatchObject({ canCraft: true, failureReason: null });
+    await expect(svc.attemptCraft(characterId, key, () => 0)).resolves.toMatchObject({ success: true, linhThachConsumed: 100 });
+  });
+
   it('furnace L1 — returns only PHAM-tier recipes (furnace 1)', async () => {
     const { characterId } = await makeUserChar(prisma);
     const recipes = await svc.listAvailableRecipes(characterId);
@@ -434,7 +470,7 @@ describe('Phase 11.11.E — Achievement ALCHEMY_CRAFT trackEvent wire', () => {
 
   it('success outcome → progress pill_apprentice +1 (track ALCHEMY_CRAFT)', async () => {
     const ach = makeAchievementSvc();
-    const svcWired = new AlchemyService(prisma, currency, ach);
+    const svcWired = new AlchemyService(prisma, currency, inventory, ach);
     const { characterId } = await makeUserChar(prisma, { linhThach: 10000n });
     await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 10 }]);
 
@@ -448,7 +484,7 @@ describe('Phase 11.11.E — Achievement ALCHEMY_CRAFT trackEvent wire', () => {
 
   it('success outcome → progress pill_master +1 đồng thời (cùng goalKind)', async () => {
     const ach = makeAchievementSvc();
-    const svcWired = new AlchemyService(prisma, currency, ach);
+    const svcWired = new AlchemyService(prisma, currency, inventory, ach);
     const { characterId } = await makeUserChar(prisma, { linhThach: 10000n });
     await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 10 }]);
 
@@ -460,7 +496,7 @@ describe('Phase 11.11.E — Achievement ALCHEMY_CRAFT trackEvent wire', () => {
 
   it('fail outcome → KHÔNG track ALCHEMY_CRAFT (chỉ count success)', async () => {
     const ach = makeAchievementSvc();
-    const svcWired = new AlchemyService(prisma, currency, ach);
+    const svcWired = new AlchemyService(prisma, currency, inventory, ach);
     const { characterId } = await makeUserChar(prisma, { linhThach: 10000n });
     await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 10 }]);
 
@@ -486,7 +522,7 @@ describe('Phase 11.11.E — Achievement ALCHEMY_CRAFT trackEvent wire', () => {
 
   it('multiple craft success → progress tích luỹ (3 craft → progress 3)', async () => {
     const ach = makeAchievementSvc();
-    const svcWired = new AlchemyService(prisma, currency, ach);
+    const svcWired = new AlchemyService(prisma, currency, inventory, ach);
     const { characterId } = await makeUserChar(prisma, { linhThach: 100000n });
     await grantIngredients(characterId, [{ itemKey: 'linh_thao', qty: 30 }]);
 

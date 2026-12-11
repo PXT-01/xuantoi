@@ -35,29 +35,33 @@
  * never fall back to mock VIP data. Mirrors policy enforced in
  * `CharacterView` (Phase 15.14) and `XTHomeDashboard` (Phase 15.10).
  *
- * Read-only by design: cultivate / breakthrough / equip method live on
- * the dedicated routes already. This hub exposes shortcut buttons rather
- * than duplicating those flows.
+ * Cultivation can start and stop here. Breakthrough and method management have dedicated screens.
  */
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { ELEMENT_NAME_VI, type ElementKey } from '@xuantoi/shared';
+import { isBreakthroughReady } from '@/utils/realmProgress';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
+import { useToastStore } from '@/stores/toast';
 import { useCultivationMethodStore } from '@/stores/cultivationMethod';
 import { useCultivationMethodV2Store } from '@/stores/cultivationMethodV2';
 import { useSpiritualRootStore } from '@/stores/spiritualRoot';
 import { useBodyCultivationStore } from '@/stores/bodyCultivation';
 import AppShell from '@/components/shell/AppShell.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
+import XTCultivationSigil from '@/components/xianxia/XTCultivationSigil.vue';
+import { useFeatureFlagsStore } from '@/stores/featureFlags';
 import XTLuxSection from '@/components/xianxia/XTLuxSection.vue';
 import XTStatTile from '@/components/xianxia/XTStatTile.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import MButton from '@/components/ui/MButton.vue';
 
 const auth = useAuthStore();
+const effects = useFeatureFlagsStore();
 const game = useGameStore();
+const toast = useToastStore();
 const cultivationMethod = useCultivationMethodStore();
 const cultivationMethodV2 = useCultivationMethodV2Store();
 const spiritualRoot = useSpiritualRootStore();
@@ -105,6 +109,21 @@ function rootGradeName(grade: string | null): string {
 }
 
 const character = computed(() => game.character);
+const cultivationInFlight = ref(false);
+
+async function toggleCultivation(): Promise<void> {
+  if (!character.value || cultivationInFlight.value) return;
+  const enable = !character.value.cultivating;
+  cultivationInFlight.value = true;
+  try {
+    await game.setCultivating(enable);
+    toast.push({ type: 'success', text: t(enable ? 'home.cultivate.startedToast' : 'home.cultivate.stoppedToast') });
+  } catch {
+    toast.push({ type: 'error', text: t('auth.errors.UNKNOWN') });
+  } finally {
+    cultivationInFlight.value = false;
+  }
+}
 
 /* ───────────────────────────── Hero ──────────────────────────────── */
 
@@ -129,18 +148,10 @@ const expProgressPct = computed(() =>
 const expText = computed(() => {
   const c = character.value;
   if (!c) return '0 / 0';
-  return `${fmtExp(c.exp)} / ${fmtExp(c.expNext)}`;
+  return c.expNext === '0' ? fmtExp(c.exp) : `${fmtExp(c.exp)} / ${fmtExp(c.expNext)}`;
 });
 
-const atPeak = computed(() => {
-  const c = character.value;
-  if (!c) return false;
-  try {
-    return c.realmStage === 9 && BigInt(String(c.exp)) >= BigInt(String(c.expNext));
-  } catch {
-    return false;
-  }
-});
+const atPeak = computed(() => isBreakthroughReady(character.value));
 
 /**
  * Cultivation rate multiplier surfaced from V2 store — `1` is baseline.
@@ -258,7 +269,7 @@ const bodyCanBreakthrough = computed(() => bodyStatus.value?.canBreakthrough ?? 
  * the player. Order of priority:
  *   1. atPeak             → go to /breakthrough (qi cultivation peak)
  *   2. bodyCanBreakthrough → go to /body-cultivation
- *   3. !cultivating        → go to /cultivation-method-v2 to start
+ *   3. !cultivating        → use the cultivation controls below
  *   4. !equippedMethodKey  → go to /cultivation-method-v2 to equip
  *   5. !rootGrade          → go to /spiritual-root to awaken root
  *   6. default             → keep cultivating (no urgent action)
@@ -272,9 +283,7 @@ const recommendation = computed<{ key: string; path: string } | null>(() => {
   if (bodyCanBreakthrough.value) {
     return { key: 'cultivationHub.recommend.bodyBreakthrough', path: '/body-cultivation' };
   }
-  if (!c.cultivating) {
-    return { key: 'cultivationHub.recommend.startCultivating', path: '/cultivation-method-v2' };
-  }
+  if (!c.cultivating) return null;
   if (!equippedMethodKey.value && !equippedV2Count.value) {
     return { key: 'cultivationHub.recommend.equipMethod', path: '/cultivation-method-v2' };
   }
@@ -404,7 +413,7 @@ onMounted(async () => {
         <!-- Recommended next action -->
         <section
           v-if="recommendation"
-          class="rounded-xl border border-emerald-700/30 bg-[rgba(14,24,21,0.55)] p-4 flex flex-wrap items-center justify-between gap-3"
+          class="xt-material-panel rounded-xl border border-emerald-700/30 p-4 flex flex-wrap items-center justify-between gap-3"
           data-testid="cultivation-hub-recommend"
         >
           <div class="space-y-1">
@@ -428,36 +437,44 @@ onMounted(async () => {
           padding="tight"
           test-id="cultivation-hub-cultivation-section"
         >
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-3">
-            <XTStatTile
-              :label="t('cultivationHub.cultivation.realm')"
-              :value="game.realmFullName || character.realmKey"
-              tone="gold"
-              icon="cultivation"
-              test-id="cultivation-hub-stat-realm"
-            />
-            <XTStatTile
-              :label="t('cultivationHub.cultivation.level')"
-              :value="fmtNumber(character.level)"
-              tone="jade"
-              icon="cultivation"
-              test-id="cultivation-hub-stat-level"
-            />
-            <XTStatTile
-              :label="t('cultivationHub.cultivation.power')"
-              :value="fmtNumber(character.power)"
-              tone="seal"
-              icon="combat"
-              test-id="cultivation-hub-stat-power"
-            />
-            <XTStatTile
-              v-if="cultivationRateLabel"
-              :label="t('cultivationHub.cultivation.rate')"
-              :value="cultivationRateLabel"
-              tone="mist"
-              icon="cultivation"
-              test-id="cultivation-hub-stat-rate"
-            />
+          <div class="xt-cultivation-ledger mb-3">
+            <div class="xt-cultivation-ledger__seal">
+              <XTCultivationSigil
+                :energy="character.cultivating ? 'charging' : 'idle'"
+                :motion="effects.isEnabled('VISUAL_EFFECTS_ENABLED')"
+              />
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <XTStatTile
+                :label="t('cultivationHub.cultivation.realm')"
+                :value="game.realmFullName || character.realmKey"
+                tone="gold"
+                icon="cultivation"
+                test-id="cultivation-hub-stat-realm"
+              />
+              <XTStatTile
+                :label="t('cultivationHub.cultivation.level')"
+                :value="fmtNumber(character.level)"
+                tone="jade"
+                icon="cultivation"
+                test-id="cultivation-hub-stat-level"
+              />
+              <XTStatTile
+                :label="t('cultivationHub.cultivation.power')"
+                :value="fmtNumber(character.power)"
+                tone="seal"
+                icon="combat"
+                test-id="cultivation-hub-stat-power"
+              />
+              <XTStatTile
+                v-if="cultivationRateLabel"
+                :label="t('cultivationHub.cultivation.rate')"
+                :value="cultivationRateLabel"
+                tone="mist"
+                icon="cultivation"
+                test-id="cultivation-hub-stat-rate"
+              />
+            </div>
           </div>
 
           <div>
@@ -493,6 +510,14 @@ onMounted(async () => {
                 : t('cultivationHub.cultivation.idle')
             }}
           </p>
+          <MButton
+            class="mt-3"
+            data-testid="cultivation-hub-toggle"
+            :loading="cultivationInFlight"
+            @click="toggleCultivation"
+          >
+            {{ character.cultivating ? t('home.cultivate.stop') : t('home.cultivate.start') }}
+          </MButton>
         </XTLuxSection>
 
         <!-- Cultivation method (V1 + V2 summary) -->

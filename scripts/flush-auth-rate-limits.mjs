@@ -7,7 +7,7 @@
 //
 // Usage (CLI):
 //   pnpm smoke:flush-rate-limits
-//   REDIS_URL=redis://prod:6379 node scripts/flush-auth-rate-limits.mjs
+//   REDIS_URL=redis://127.0.0.1:6379 node scripts/flush-auth-rate-limits.mjs
 //
 // Usage (programmatic — imported by smoke-auth.mjs + smoke-all.mjs):
 //   import { flushAuthRateLimits } from './flush-auth-rate-limits.mjs';
@@ -38,6 +38,17 @@ export const RATE_LIMIT_PATTERNS = [
   'ratelimit:AUTH_PASSWORD_RESET:*',
 ];
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const PASSWORD_RESET_PATTERN = 'ratelimit:AUTH_PASSWORD_RESET:*';
+
+export function canResetLocalSmokeRates(env = process.env) {
+  if (env.NODE_ENV === 'production') return false;
+  const api = new URL(env.SMOKE_API_BASE ?? 'http://localhost:3000');
+  const redis = new URL(env.REDIS_URL ?? 'redis://localhost:6379');
+  return ['http:', 'https:'].includes(api.protocol) && ['redis:', 'rediss:'].includes(redis.protocol)
+    && LOOPBACK_HOSTS.has(api.hostname) && LOOPBACK_HOSTS.has(redis.hostname);
+}
+
 /**
  * QA-003 — flush AUTH_* rate-limit Redis keys. No-op in production.
  *
@@ -61,6 +72,7 @@ export const RATE_LIMIT_PATTERNS = [
  *   env?: NodeJS.ProcessEnv;
  *   logger?: Pick<Console, 'log' | 'warn' | 'error'>;
  *   redisFactory?: (url: string) => any;
+ *   scope?: 'auth' | 'local-suite' | 'password-reset';
  * }} [opts]
  * @returns {Promise<{ skipped: boolean; reason?: string; totalDeleted: number }>}
  */
@@ -75,6 +87,13 @@ export async function flushAuthRateLimits(opts = {}) {
   }
 
   const redisUrl = opts.redisUrl ?? env.REDIS_URL ?? 'redis://localhost:6379';
+  const scope = opts.scope ?? 'auth';
+  if (scope !== 'auth' && !canResetLocalSmokeRates({ ...env, REDIS_URL: redisUrl })) {
+    return { skipped: true, reason: 'non-local-smoke', totalDeleted: 0 };
+  }
+  const patterns = scope === 'local-suite'
+    ? [...RATE_LIMIT_PATTERNS, 'ratelimit:ADMIN_*']
+    : scope === 'password-reset' ? [PASSWORD_RESET_PATTERN] : RATE_LIMIT_PATTERNS;
 
   const factory =
     opts.redisFactory ??
@@ -94,10 +113,9 @@ export async function flushAuthRateLimits(opts = {}) {
 
   try {
     await redis.connect();
-  } catch (err) {
+  } catch {
     logger.warn(
-      `[smoke:flush-rate-limits] Redis ${redisUrl} unreachable (${err instanceof Error ? err.message : String(err)}). ` +
-        `Skipping flush — > 5 register/IP/15min sẽ fail 429.`,
+      '[smoke:flush-rate-limits] Redis unreachable. Skipping rate-limit reset.',
     );
     redis.disconnect?.();
     return { skipped: true, reason: 'redis-unreachable', totalDeleted: 0 };
@@ -105,7 +123,7 @@ export async function flushAuthRateLimits(opts = {}) {
 
   let totalDeleted = 0;
   try {
-    for (const pattern of RATE_LIMIT_PATTERNS) {
+    for (const pattern of patterns) {
       let cursor = '0';
       let perPatternDeleted = 0;
       do {
@@ -129,9 +147,8 @@ export async function flushAuthRateLimits(opts = {}) {
       }
       totalDeleted += perPatternDeleted;
     }
-    logger.log(
-      `[smoke] flushed AUTH_REGISTER rate limits — total ${totalDeleted} keys across ${RATE_LIMIT_PATTERNS.length} patterns.`,
-    );
+    const label = scope === 'auth' ? 'AUTH_REGISTER' : scope;
+    logger.log(`[smoke] flushed ${label} rate limits — total ${totalDeleted} keys across ${patterns.length} patterns.`);
   } finally {
     await redis.quit().catch(() => undefined);
   }

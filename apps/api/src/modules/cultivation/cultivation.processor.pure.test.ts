@@ -123,6 +123,7 @@ describe('CultivationProcessor pure unit', () => {
     expect(prisma.character.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'char-1',
+        realmKey: 'luyenkhi',
         exp: 0n,
         realmStage: 1,
         cultivating: true,
@@ -159,6 +160,7 @@ describe('CultivationProcessor pure unit', () => {
     expect(prisma.character.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'char-1',
+        realmKey: 'luyenkhi',
         exp: cap1 - 1n,
         realmStage: 1,
         cultivating: true,
@@ -191,6 +193,7 @@ describe('CultivationProcessor pure unit', () => {
     expect(prisma.character.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'char-1',
+        realmKey: 'luyenkhi',
         exp: cap9 - 1n,
         realmStage: 9,
         cultivating: true,
@@ -242,7 +245,7 @@ describe('CultivationProcessor pure unit', () => {
     );
   });
 
-  it('mission.track called with BREAKTHROUGH when stage changes', async () => {
+  it('tracks a minor stage change only for recurring BREAKTHROUGH missions', async () => {
     const { missions, processor, prisma } = makeDeps();
     const cap1 = expCostForStage('luyenkhi', 1)!;
     const c = makeChar({ exp: cap1 - 1n, realmStage: 1 });
@@ -250,7 +253,7 @@ describe('CultivationProcessor pure unit', () => {
 
     await processor.process(tickJob());
 
-    expect(missions.track).toHaveBeenCalledWith('char-1', 'BREAKTHROUGH', 1);
+    expect(missions.track).toHaveBeenCalledWith('char-1', 'BREAKTHROUGH', 1, { periodOnly: true });
   });
 
   it('per-character error isolation: one character failing does not block others', async () => {

@@ -16,9 +16,8 @@
  *   - admin grant-exp 1 tỷ (đảm bảo > expCostForStage('kim_dan', 9))
  *   - restore player jar → POST /tribulation → endpoint chạy simulateTribulation
  *     với element resist multiplier từ Phase 11.6.C wire
- *   - verify response shape valid (success | fail tolerant — RNG = Math.random
- *     qua HTTP nondeterministic, smoke không assert exact outcome)
- *   - verify log row written + 2nd attempt 409 (NOT_AT_PEAK | COOLDOWN_ACTIVE)
+ *   - verify outcome, persisted log and second-attempt gate (NOT_AT_PEAK or COOLDOWN_ACTIVE)
+ *   - verify mission progress matches the outcome and the milestone claim is single-use
  *
  *   1. `POST /api/character/tribulation` (no auth)        → 401 UNAUTHENTICATED.
  *   2. `GET  /api/character/tribulation/log` (no auth)    → 401 UNAUTHENTICATED.
@@ -124,6 +123,11 @@
  *   SMOKE_VERBOSE    — "1" để log request/response (debug).
  *   SMOKE_SECT_KEY   — default "thanh_van" (cho onboard, không ảnh hưởng
  *                       tribulation).
+ *   SMOKE_TRIBULATION_DB_FIXTURES=1 — use the loopback DATABASE_URL of the
+ *                       test API to seed fresh characters with enough HP for
+ *                       deterministic direct and encounter wins via HTTP.
+ *   SMOKE_TRIBULATION_MINI_BATTLE=1 — also play and resolve a real mini-battle
+ *                       on that fixture stack. The API feature must be enabled.
  *
  * Yêu cầu môi trường (giống smoke:breakthrough):
  *   - `pnpm infra:up` (Postgres + Redis)
@@ -132,19 +136,21 @@
  *   - `pnpm --filter @xuantoi/api dev` (API listen :3000)
  *   - Tab khác: `pnpm smoke:tribulation`
  *
- * KHÔNG yêu cầu admin login. KHÔNG mutate DB ngoài user mới do chính smoke
- * tạo (random email + character name).
+ * The default path uses the bootstrap admin to prepare the new smoke character.
+ * Optional database fixtures update only the fresh accounts created by this run.
  *
  * Exit code:
  *   0 — toàn bộ invariant OK.
  *   1 — ít nhất 1 invariant fail.
  *
- * Zero-install: chỉ dùng native fetch từ Node 20+.
+ * The default path uses Node 20 fetch. Optional fixtures also use Prisma Client.
  */
 
 // -----------------------------------------------------------------------------
 // Config
 // -----------------------------------------------------------------------------
+
+import { createRequire } from 'node:module';
 
 const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/+$/, '');
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
@@ -160,8 +166,7 @@ const TRIBULATION_LOG_MAX_LIMIT = 100;
 // Phase 11.6.C resist demo seed: huyen grade với primary='thuy' + secondaries=
 // ['tho','kim'] để khi attempt kim_dan→nguyen_anh tribulation (waves nhiều
 // element), helper `computeSpiritualRootTribulationResist` apply runtime.
-// KHÔNG assert exact multiplier (RNG không deterministic qua HTTP) — chỉ
-// verify endpoint trả response shape valid + log row written.
+// Assert the actual outcome and log, plus the corresponding mission progress.
 const POSITIVE_SEED_REALM_KEY = 'kim_dan';
 const POSITIVE_SEED_REALM_STAGE = 9;
 // Grant 1 tỷ EXP — đảm bảo > expCostForStage('kim_dan', 9) bigint cost.
@@ -169,6 +174,15 @@ const POSITIVE_SEED_REALM_STAGE = 9;
 // `grant-exp` auto-advance stages 1..8 nhưng đã ở peak 9 → KHÔNG advance, exp
 // tích luỹ tiếp như cultivation tick natural behavior (admin.service.ts:500).
 const POSITIVE_SEED_EXP_DELTA = '1000000000';
+const FIRST_BREAKTHROUGH_MISSION = 'once_first_breakthrough';
+const TRIBULATION_MILESTONE = 'once_breakthrough_nguyen_anh';
+const OTHER_MILESTONES = [
+  'once_breakthrough_truc_co',
+  'once_breakthrough_kim_dan',
+  'once_breakthrough_hoa_than',
+];
+const USE_LOCAL_FIXTURES = process.env.SMOKE_TRIBULATION_DB_FIXTURES === '1';
+const TEST_MINI_BATTLE = process.env.SMOKE_TRIBULATION_MINI_BATTLE === '1';
 
 // -----------------------------------------------------------------------------
 // Cookie jar — Node fetch không có cookie jar built-in, tự track set-cookie.
@@ -313,6 +327,193 @@ function assert(cond, msg) {
   if (!cond) throw new Error(`assert failed: ${msg}`);
 }
 
+async function readBreakthroughMissions() {
+  const r = await http('/api/missions/me');
+  assertStatus(r, 200, 'breakthrough missions');
+  const missions = r.body?.data?.missions;
+  assert(Array.isArray(missions), 'breakthrough missions: missing list');
+  return new Map(missions.map((row) => [row.key, row]));
+}
+
+async function assertBreakthroughMissions(success, claimed = false) {
+  const missions = await readBreakthroughMissions();
+  for (const key of [FIRST_BREAKTHROUGH_MISSION, TRIBULATION_MILESTONE]) {
+    const row = missions.get(key);
+    const isClaimed = claimed && key === TRIBULATION_MILESTONE;
+    assert(row?.currentAmount === Number(success), `${key}: unexpected progress ${row?.currentAmount}`);
+    assert(row?.claimed === isClaimed, `${key}: unexpected claim state`);
+    assert(row?.completable === (success && !isClaimed), `${key}: unexpected claim eligibility`);
+  }
+  for (const key of OTHER_MILESTONES) {
+    const row = missions.get(key);
+    assert(row?.currentAmount === 0 && row?.completable === false, `${key}: unrelated milestone advanced`);
+  }
+}
+
+function claimTribulationMilestone() {
+  return http('/api/missions/claim', {
+    method: 'POST',
+    body: { missionKey: TRIBULATION_MILESTONE },
+  });
+}
+
+async function verifyMilestoneClaim(success) {
+  await assertBreakthroughMissions(success);
+  if (!success) {
+    const rejected = await claimTribulationMilestone();
+    assertStatus(rejected, 409, 'claim milestone after a failed tribulation');
+    assert(rejected.body?.error?.code === 'NOT_READY', 'failed tribulation made milestone claimable');
+    return;
+  }
+
+  const before = await readMilestoneRewards();
+  const claims = await Promise.all([claimTribulationMilestone(), claimTribulationMilestone()]);
+  assert(claims.map(({ status }) => status).sort().join() === '200,409', 'expected exactly one milestone claim');
+  const paid = claims.find(({ status }) => status === 200);
+  const conflict = claims.find(({ status }) => status === 409);
+  assert(conflict?.body?.error?.code === 'ALREADY_CLAIMED', 'second claim must report ALREADY_CLAIMED');
+  const grant = paid?.body?.data?.claim?.granted;
+  assert(typeof grant?.linhThach === 'number' && grant.linhThach > 0, 'missing mission currency grant');
+  const after = await readMilestoneRewards();
+  assert(after.linhThach === before.linhThach + BigInt(grant.linhThach), 'milestone currency was not credited once');
+  assert(after.pills === before.pills + 3, 'expected three Cửu Thiên Đan from one claim');
+  await assertBreakthroughMissions(true, true);
+}
+
+async function readMilestoneRewards() {
+  const me = await http('/api/character/me');
+  const inventory = await http('/api/inventory');
+  assertStatus(me, 200, 'character milestone rewards');
+  assertStatus(inventory, 200, 'inventory milestone rewards');
+  const items = inventory.body?.data?.items;
+  assert(Array.isArray(items), 'inventory: missing items list');
+  return {
+    linhThach: BigInt(me.body?.data?.character?.linhThach),
+    pills: items.filter((item) => item.itemKey === 'cuu_thien_dan')
+      .reduce((total, item) => total + item.qty, 0),
+  };
+}
+
+function fixtureDatabase() {
+  const connection = process.env.DATABASE_URL;
+  assert(connection, 'local fixtures require DATABASE_URL');
+  const api = new URL(BASE);
+  const database = new URL(connection);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'];
+  assert(
+    process.env.NODE_ENV !== 'production'
+      && ['http:', 'https:'].includes(api.protocol)
+      && ['postgresql:', 'postgres:'].includes(database.protocol)
+      && loopback.includes(api.hostname)
+      && loopback.includes(database.hostname),
+    'tribulation fixtures require a local API and an isolated local PostgreSQL database',
+  );
+  const require = createRequire(new URL('../apps/api/package.json', import.meta.url));
+  const { PrismaClient } = require('@prisma/client');
+  return new PrismaClient({ datasourceUrl: connection });
+}
+
+async function prepareFixtureCharacter(db) {
+  restoreCookies(new Map());
+  const register = await http('/api/_auth/register', {
+    method: 'POST',
+    body: { email: randomEmail(), password: randomPassword() },
+  });
+  assertStatus(register, [200, 201], 'fixture register');
+  const userId = register.body?.data?.user?.id;
+  const onboard = await http('/api/character/onboard', {
+    method: 'POST',
+    body: { name: randomCharName(), sectKey: SECT_KEY },
+  });
+  assertStatus(onboard, 200, 'fixture onboard');
+  const id = onboard.body?.data?.character?.id;
+  assert(typeof id === 'string' && typeof userId === 'string', 'fixture onboarding must return fresh IDs');
+  // Give this fresh test character enough HP to survive the actual wave simulation.
+  const updated = await db.character.updateMany({
+    where: { id, userId, realmKey: 'phamnhan', realmStage: 1 },
+    data: {
+      realmKey: POSITIVE_SEED_REALM_KEY,
+      realmStage: POSITIVE_SEED_REALM_STAGE,
+      exp: BigInt(POSITIVE_SEED_EXP_DELTA),
+      hp: 5000,
+      hpMax: 5000,
+    },
+  });
+  assert(updated.count === 1, 'fixture API and database must point at the same new character');
+  await assertBreakthroughMissions(false);
+}
+
+function postTribulation(suffix = '', body = {}) {
+  return http(`/api/character/tribulation${suffix}`, { method: 'POST', body });
+}
+
+function settledSuccess(response, label) {
+  assertStatus(response, 200, label);
+  const value = response.body?.data?.tribulation;
+  assert(value?.success === true && value.toRealmKey === 'nguyen_anh', `${label}: expected Nguyên Anh transition`);
+  assert(typeof value.logId === 'string' && value.reward?.linhThach > 0, `${label}: expected persisted reward`);
+  return value;
+}
+
+async function verifySingleAttempt(logId) {
+  const log = await http('/api/character/tribulation/log');
+  assertStatus(log, 200, 'fixture attempt log');
+  const rows = log.body?.data?.rows;
+  assert(rows?.length === 1 && rows[0].id === logId, 'successful attempts and replays must share one log');
+  await verifyMilestoneClaim(true);
+}
+
+async function runLocalFixtureChecks(db) {
+  await step('fixture direct success — concurrent attempt, one advancement and one milestone claim', async () => {
+    await prepareFixtureCharacter(db);
+    const results = await Promise.all([postTribulation(), postTribulation()]);
+    assert(results.map(({ status }) => status).sort().join() === '200,409', 'direct attempts must advance once');
+    const value = settledSuccess(results.find(({ status }) => status === 200), 'fixture direct attempt');
+    assert(results.find(({ status }) => status === 409)?.body?.error?.code === 'NOT_AT_PEAK', 'direct retry must see the new realm');
+    await verifySingleAttempt(value.logId);
+  });
+
+  await step('fixture encounter success — concurrent resolve and replay, one milestone claim', async () => {
+    await prepareFixtureCharacter(db);
+    const start = await postTribulation('/encounter/start');
+    assertStatus(start, 200, 'start tribulation encounter');
+    assert(start.body?.data?.encounter?.state === 'pending', 'expected a pending encounter');
+    const [left, right] = await Promise.all([postTribulation('/encounter/resolve'), postTribulation('/encounter/resolve')]);
+    const value = settledSuccess(left, 'resolve encounter');
+    const concurrent = settledSuccess(right, 'concurrent encounter resolve');
+    const replay = settledSuccess(await postTribulation('/encounter/resolve'), 'replay encounter');
+    assert(concurrent.logId === value.logId && replay.logId === value.logId, 'encounter must replay the same outcome');
+    await verifySingleAttempt(value.logId);
+  });
+
+  if (TEST_MINI_BATTLE) {
+    await step('fixture mini-battle success — player actions, concurrent resolve and one milestone claim', async () => {
+      await prepareFixtureCharacter(db);
+      const start = await postTribulation('/battle/start');
+      assertStatus(start, 200, 'start tribulation mini-battle');
+      let battle = start.body?.data?.battle;
+      const battleId = battle?.id;
+      const phaseCount = battle?.phaseCount;
+      assert(typeof battleId === 'string' && Number.isInteger(phaseCount) && phaseCount > 0 && phaseCount <= 12, 'expected a playable battle');
+      for (let index = 0; index < phaseCount && ['PENDING', 'ACTIVE'].includes(battle.state); index += 1) {
+        const action = await postTribulation('/battle/action', { battleId, action: 'ATTACK', clientNonce: `smoke-phase-${index}` });
+        assertStatus(action, 200, 'play a tribulation phase');
+        battle = action.body?.data?.battle;
+        assert(battle?.id === battleId, 'phase returned the wrong battle');
+      }
+      assert(battle.state === 'RESOLVED', 'fixture must win the battle through player actions');
+      await assertBreakthroughMissions(false);
+      const body = { battleId };
+      const [left, right] = await Promise.all([postTribulation('/battle/resolve', body), postTribulation('/battle/resolve', body)]);
+      const value = settledSuccess(left, 'resolve mini-battle');
+      const concurrent = settledSuccess(right, 'concurrent mini-battle resolve');
+      const replay = settledSuccess(await postTribulation('/encounter/resolve'), 'replay linked encounter');
+      assert(concurrent.logId === value.logId && replay.logId === value.logId, 'mini-battle and its encounter must replay the same outcome');
+      await verifySingleAttempt(value.logId);
+    });
+  }
+}
+
 // -----------------------------------------------------------------------------
 // Helpers random.
 // -----------------------------------------------------------------------------
@@ -391,6 +592,7 @@ function assertProgressionImmutable(before, after, label) {
 
 async function main() {
   console.log(`[smoke:tribulation] API base = ${BASE}, timeout = ${TIMEOUT_MS}ms, sect = ${SECT_KEY}`);
+  assert(!TEST_MINI_BATTLE || USE_LOCAL_FIXTURES, 'mini-battle smoke requires local fixtures');
 
   // 1. POST /tribulation chưa auth → 401.
   await step('tribulation — 401 UNAUTHENTICATED khi chưa register', async () => {
@@ -779,12 +981,15 @@ async function main() {
     },
   );
 
-  // 24. POST /tribulation — positive path. Outcome (success/fail) non-deterministic
-  // qua HTTP RNG, smoke verify response shape valid cả 2 branch.
+  await step('breakthrough missions stay pending before tribulation', async () => {
+    await assertBreakthroughMissions(false);
+  });
+
+  // 24. POST /tribulation — the wave simulation can fail at starting HP.
   /** @type {{ success: boolean; logId: string; toRealmKey: string; tribulationKey: string }} */
   let outcome;
   await step(
-    'tribulation — POST /tribulation positive path (success | fail tolerant, response shape valid)',
+    'tribulation — POST /tribulation at peak (success or failure outcome)',
     async () => {
       const r = await http('/api/character/tribulation', { method: 'POST' });
       assertStatus(r, 200, 'tribulation positive');
@@ -891,6 +1096,11 @@ async function main() {
     }
   });
 
+  await step('tribulation advances only the attained milestone on success', async () => {
+    assert(outcome, 'expected an attempt outcome');
+    await verifyMilestoneClaim(outcome.success);
+  });
+
   // 27. POST /_auth/logout + tribulation → 401.
   await step('logout + tribulation — 401 UNAUTHENTICATED post-logout', async () => {
     const logoutRes = await http('/api/_auth/logout', { method: 'POST' });
@@ -912,6 +1122,15 @@ async function main() {
       `tribulation/log post-logout: expect code UNAUTHENTICATED, got ${r.body?.error?.code}`,
     );
   });
+
+  if (USE_LOCAL_FIXTURES) {
+    const db = fixtureDatabase();
+    try {
+      await runLocalFixtureChecks(db);
+    } finally {
+      await db.$disconnect();
+    }
+  }
 }
 
 main()

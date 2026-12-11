@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CurrencyKind } from '@prisma/client';
-import { sectWarWeekKey } from '@xuantoi/shared';
+import { sectWarActivityByKey, sectWarWeekKey } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { SectWarService, SectWarError } from './sect-war.service';
@@ -101,6 +101,74 @@ describe('SectWarService.addContributionTx', () => {
     expect(b).toBeNull();
     const rows = await prisma.sectWarContribution.findMany({});
     expect(rows).toHaveLength(1);
+  });
+
+  it('commits parent writes before and after a duplicate contribution', async () => {
+    const sect = await makeSect(prisma);
+    const { characterId } = await makeUserChar(prisma, { sectId: sect.id });
+    const params = { characterId, activityKey: 'dungeon_clear', sourceId: 'same-dungeon' } as const;
+    await prisma.$transaction((tx) => sectWar.addContributionTx(tx, params));
+
+    const duplicate = await prisma.$transaction(async (tx) => {
+      await tx.character.update({ where: { id: characterId }, data: { exp: { increment: 3n } } });
+      const result = await sectWar.addContributionTx(tx, params);
+      await tx.character.update({ where: { id: characterId }, data: { exp: { increment: 4n } } });
+      return result;
+    });
+
+    expect(duplicate).toBeNull();
+    expect((await prisma.character.findUniqueOrThrow({ where: { id: characterId } })).exp).toBe(7n);
+    expect(await prisma.sectWarContribution.count({ where: { characterId } })).toBe(1);
+  });
+
+  it('reserves the last daily or weekly cap slot for only one concurrent source', async () => {
+    const sect = await makeSect(prisma);
+    const { characterId } = await makeUserChar(prisma, { sectId: sect.id });
+    const now = new Date();
+    const weekKey = sectWarWeekKey(now);
+
+    for (const [activityKey, capKey] of [['dungeon_clear', 'dailyCap'], ['boss_participation', 'weeklyCap']] as const) {
+      const def = sectWarActivityByKey(activityKey)!;
+      const cap = def[capKey]!;
+      await prisma.sectWarContribution.createMany({
+        data: Array.from({ length: cap / def.points - 1 }, (_, index) => ({
+          sectId: sect.id, characterId, activityKey, weekKey,
+          sourceType: def.sourceType, sourceId: `existing-${index}`, points: def.points, createdAt: now,
+        })),
+      });
+      const params = { characterId, activityKey, now };
+      const firstResult = await prisma.$transaction(async (firstTx) => {
+        const first = await sectWar.addContributionTx(firstTx, { ...params, sourceId: 'first-source' });
+        let reportPid!: (pid: number) => void;
+        const backendPid = new Promise<number>((resolve) => { reportPid = resolve; });
+        const second = prisma.$transaction(async (secondTx) => {
+          const [backend] = await secondTx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+          reportPid(backend.pid);
+          return sectWar.addContributionTx(secondTx, { ...params, sourceId: 'second-source' });
+        });
+        let settled = false;
+        void second.then(() => { settled = true; }, () => { settled = true; });
+
+        // Keep the first insert uncommitted until the second source pauses on its lock or finishes.
+        const pid = await backendPid;
+        const deadline = Date.now() + 3_000;
+        while (!settled) {
+          const [backend] = await prisma.$queryRaw<Array<{ waiting: boolean | null }>>`
+            SELECT wait_event_type = 'Lock' AS waiting FROM pg_stat_activity WHERE pid = ${pid}
+          `;
+          if (backend?.waiting) break;
+          if (Date.now() >= deadline) throw new Error('Concurrent contribution did not reach the cap check');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return { first, second };
+      });
+
+      expect([firstResult.first, await firstResult.second].filter(Boolean)).toHaveLength(1);
+      const aggregate = await prisma.sectWarContribution.aggregate({
+        where: { characterId, weekKey, activityKey }, _sum: { points: true },
+      });
+      expect(aggregate._sum.points).toBe(cap);
+    }
   });
 
   it('activity không tồn tại → no-op', async () => {

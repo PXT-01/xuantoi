@@ -134,10 +134,6 @@ vi.mock('@/stores/cultivationMethod', () => ({
   useCultivationMethodStore: () => cultivationMethodState,
 }));
 
-vi.mock('@xuantoi/shared', () => ({
-  ELEMENT_NAME_VI: { kim: 'Kim', moc: 'Mộc', thuy: 'Thuỷ', hoa: 'Hoả', tho: 'Thổ' },
-}));
-
 // Stub heavy primitives so the test only verifies wiring, not visuals.
 vi.mock('@/components/shell/AppShell.vue', () => ({
   default: {
@@ -204,7 +200,7 @@ function buildCharacter(overrides: Partial<FakeChar> = {}): FakeChar {
   return {
     id: 'char-1',
     name: 'Lý Mạc Sầu',
-    realmKey: 'luyen_khi',
+    realmKey: 'luyenkhi',
     realmStage: 3,
     level: 12,
     exp: '500',

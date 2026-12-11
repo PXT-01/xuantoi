@@ -75,6 +75,10 @@ function goToCombatHub(): void {
         {{ t('partyDungeon.roleHint') }}
       </p>
       <nav class="flex flex-wrap gap-2 text-xs" data-testid="party-dungeon-cross-nav">
+        <router-link :to="{ path: '/explore/ai-song-tran', query: { focus: 'field-desk' } }"
+                     class="text-amber-300 hover:text-amber-100 underline" data-testid="party-dungeon-open-field">
+          {{ t('exploration.areas.ai-song-tran') }}
+        </router-link>
         <span class="text-ink-400">{{ t('partyDungeon.crossNav.label') }}:</span>
         <router-link
           to="/party"
@@ -106,10 +110,10 @@ function goToCombatHub(): void {
       data-testid="party-dungeon-no-character"
     >
       <p class="text-ink-300 text-lg">
-        {{ t('partyDungeon.noCharacter', 'Bạn cần tạo nhân vật trước khi tham gia Party Dungeon') }}
+        {{ t('partyDungeon.noCharacter') }}
       </p>
       <MButton data-testid="party-dungeon-create-char" @click="router.push('/onboarding')">
-        {{ t('partyDungeon.createCharacter', 'Tạo Nhân Vật') }}
+        {{ t('partyDungeon.createCharacter') }}
       </MButton>
     </section>
 
@@ -124,14 +128,14 @@ function goToCombatHub(): void {
         data-testid="party-dungeon-info"
       >
         <h4 class="text-xs uppercase tracking-widest text-ink-200">
-          {{ t('partyDungeon.info.title', 'Cách Thức Hoạt Động') }}
+          {{ t('partyDungeon.info.title') }}
         </h4>
         <ul class="text-xs text-ink-300 space-y-1 list-disc list-inside">
-          <li>{{ t('partyDungeon.info.step1', 'Leader chọn dungeon và tạo phòng.') }}</li>
-          <li>{{ t('partyDungeon.info.step2', 'Thành viên tổ đội tham gia và bấm Sẵn Sàng.') }}</li>
-          <li>{{ t('partyDungeon.info.step3', 'Leader bấm Bắt Đầu khi đủ người sẵn sàng.') }}</li>
-          <li>{{ t('partyDungeon.info.step4', 'Dungeon tự động xử lý — kết quả hiện ngay.') }}</li>
-          <li>{{ t('partyDungeon.info.step5', 'Mỗi thành viên nhận thưởng riêng — bấm Nhận Thưởng.') }}</li>
+          <li>{{ t('partyDungeon.info.step1') }}</li>
+          <li>{{ t('partyDungeon.info.step2') }}</li>
+          <li>{{ t('partyDungeon.info.step3') }}</li>
+          <li>{{ t('partyDungeon.info.step4') }}</li>
+          <li>{{ t('partyDungeon.info.step5') }}</li>
         </ul>
       </section>
     </template>
@@ -139,13 +143,13 @@ function goToCombatHub(): void {
     <!-- Navigation -->
     <section class="flex flex-wrap gap-3 mt-6" data-testid="party-dungeon-actions">
       <MButton data-testid="party-dungeon-back" @click="goToPartyHub">
-        {{ t('partyDungeon.backToParty', '← Về Tổ Đội') }}
+        {{ t('partyDungeon.backToParty') }}
       </MButton>
       <MButton data-testid="party-dungeon-to-solo" @click="goToDungeonRun">
-        {{ t('partyDungeon.goToSolo', '🏔 Bí Cảnh Solo') }}
+        {{ t('partyDungeon.goToSolo') }}
       </MButton>
       <MButton data-testid="party-dungeon-to-combat" @click="goToCombatHub">
-        {{ t('partyDungeon.goToCombat', '🗺 Chiến Trường') }}
+        {{ t('partyDungeon.goToCombat') }}
       </MButton>
     </section>
   </AppShell>

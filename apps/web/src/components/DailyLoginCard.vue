@@ -1,49 +1,15 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useToastStore } from '@/stores/toast';
-import {
-  claimDailyLogin,
-  getDailyLoginStatus,
-  type DailyLoginStatus,
-} from '@/api/dailyLogin';
+import { useDailyLogin, useDailyLoginClaim } from '@/composables/dailyLogin';
 
 const { t } = useI18n();
-const toast = useToastStore();
+const dailyLogin = useDailyLogin();
+const { status, claiming, refresh } = dailyLogin;
+const claim = useDailyLoginClaim(dailyLogin);
 
-const status = ref<DailyLoginStatus | null>(null);
-const claiming = ref(false);
-
-async function load(): Promise<void> {
-  status.value = await getDailyLoginStatus().catch(() => null);
-}
-
-async function claim(): Promise<void> {
-  if (!status.value || !status.value.canClaimToday) return;
-  claiming.value = true;
-  try {
-    const r = await claimDailyLogin();
-    if (!r) return;
-    if (r.claimed) {
-      toast.push({
-        type: 'success',
-        text: t('home.dailyLogin.successToast', {
-          amount: r.linhThachDelta,
-          streak: r.newStreak,
-        }),
-      });
-    } else {
-      toast.push({ type: 'system', text: t('home.dailyLogin.alreadyClaimedToast') });
-    }
-    await load();
-  } finally {
-    claiming.value = false;
-  }
-}
-
-defineExpose({ refresh: load });
-
-onMounted(load);
+defineExpose({ refresh });
+onMounted(refresh);
 </script>
 
 <template>

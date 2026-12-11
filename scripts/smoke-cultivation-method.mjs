@@ -82,9 +82,8 @@
  *      + admin logout + restore player jar.
  *  15. `GET  /cultivation-method` (post-admin-seed)              → 200,
  *                                                                  learned[]
- *                                                                  có 2 row
- *                                                                  (starter
- *                                                                  + cuu_cuc),
+ *                                                                  giữ các công pháp cũ
+ *                                                                  và thêm một cuu_cuc,
  *                                                                  equipped=
  *                                                                  khai_thien
  *                                                                  (admin
@@ -530,8 +529,8 @@ async function main() {
   // -root + set-realm seed harness).
   //
   // Snapshot before vs after invariant: equippedMethodKey starter → cuu_cuc
-  // → starter (player switch). learned[] starter-only → starter+cuu_cuc
-  // (admin grant + idempotent qua P2002 catch). Admin **KHÔNG** auto-equip
+  // → starter (player switch). learned[] giữ các công pháp lúc tạo nhân vật
+  // và thêm đúng một công pháp admin cấp. Admin **KHÔNG** auto-equip
   // method mới grant; player phải tự gọi POST /equip qua public endpoint
   // (server vẫn validateLearnable — admin KHÔNG bypass equip gate).
   // ---------------------------------------------------------------------------
@@ -608,9 +607,7 @@ async function main() {
     restoreCookies(playerCookieSnap);
   });
 
-  // 15. GET /cultivation-method — learned[] post-admin-seed: starter +
-  //     cuu_cuc_kim_cuong_quyet (admin grant không dup), equipped vẫn=
-  //     starter (admin grant-method KHÔNG auto-equip).
+  // 15. GET /cultivation-method — giữ công pháp đã học và thêm đúng một cuu_cuc.
   /** @type {ReturnType<typeof snapshotCM>} */
   let postSeedCM;
   await step('GET /cultivation-method — post-admin-seed: learned starter+cuu_cuc, equipped vẫn starter', async () => {
@@ -624,14 +621,18 @@ async function main() {
       `GET post-seed: equippedMethodKey phải vẫn starter (admin KHÔNG auto-equip), got ${cm.equippedMethodKey}`,
     );
     assert(Array.isArray(cm.learned), 'GET post-seed: learned phải array');
-    assert(
-      cm.learned.length === 2,
-      `GET post-seed: learned phải 2 row (starter + cuu_cuc, idempotent grant không dup), got ${cm.learned.length}`,
-    );
+    const initialKeys = initialCM.learnedKeys.split(',');
+    assert(!initialKeys.includes(HIGH_TIER_METHOD_KEY),
+      `GET post-seed: fixture already knew ${HIGH_TIER_METHOD_KEY} before admin grant`);
+    postSeedCM = snapshotCM(cm);
+    assertCMImmutable({
+      ...initialCM,
+      learnedKeys: [...initialKeys, HIGH_TIER_METHOD_KEY].sort().join(','),
+      learnedCount: initialCM.learnedCount + 1,
+    }, postSeedCM, 'GET post-seed');
     const seeded = cm.learned.find((/** @type {any} */ row) => row.methodKey === HIGH_TIER_METHOD_KEY);
     assert(seeded, `GET post-seed: learned phải chứa ${HIGH_TIER_METHOD_KEY}`);
     assert(seeded.source === 'admin', `GET post-seed: ${HIGH_TIER_METHOD_KEY} source phải 'admin', got ${seeded.source}`);
-    postSeedCM = snapshotCM(cm);
   });
 
   // 16. POST /equip cuu_cuc_kim_cuong_quyet → 200 switch positive (player
@@ -645,11 +646,7 @@ async function main() {
     assertStatus(r, 200, 'POST equip cuu_cuc');
     if (!r.body?.ok) throw new Error(`POST equip cuu_cuc: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     const cm = r.body?.data?.cultivationMethod;
-    assert(
-      cm?.equippedMethodKey === HIGH_TIER_METHOD_KEY,
-      `POST equip cuu_cuc: equippedMethodKey phải ${HIGH_TIER_METHOD_KEY}, got ${cm?.equippedMethodKey}`,
-    );
-    assert(Array.isArray(cm?.learned) && cm.learned.length === 2, `POST equip cuu_cuc: learned vẫn 2 row`);
+    assertCMImmutable({ ...postSeedCM, equippedMethodKey: HIGH_TIER_METHOD_KEY }, snapshotCM(cm), 'POST equip cuu_cuc');
   });
 
   // 17. POST /equip cuu_cuc_kim_cuong_quyet lần 2 → 200 idempotent
@@ -661,11 +658,7 @@ async function main() {
     });
     assertStatus(r, 200, 'POST equip cuu_cuc idempotent');
     const cm = r.body?.data?.cultivationMethod;
-    assert(
-      cm?.equippedMethodKey === HIGH_TIER_METHOD_KEY,
-      `POST equip cuu_cuc 2nd: equippedMethodKey phải ${HIGH_TIER_METHOD_KEY}`,
-    );
-    assert(Array.isArray(cm?.learned) && cm.learned.length === 2, `POST equip cuu_cuc 2nd: learned vẫn 2 row`);
+    assertCMImmutable({ ...postSeedCM, equippedMethodKey: HIGH_TIER_METHOD_KEY }, snapshotCM(cm), 'POST equip cuu_cuc 2nd');
   });
 
   // 18. POST /equip starter → 200 switch back (downgrade always OK — starter
@@ -677,15 +670,7 @@ async function main() {
     });
     assertStatus(r, 200, 'POST equip starter back');
     const cm = r.body?.data?.cultivationMethod;
-    assert(
-      cm?.equippedMethodKey === STARTER_METHOD_KEY,
-      `POST equip starter back: equippedMethodKey phải ${STARTER_METHOD_KEY}`,
-    );
-    assert(Array.isArray(cm?.learned) && cm.learned.length === 2, `POST equip starter back: learned vẫn 2 row (không mất cuu_cuc)`);
-    // Anti-FE invariant: switch back không phải delete — learned snapshot
-    // post-seed vẫn match (cuu_cuc row vẫn tồn tại).
-    const after = snapshotCM(cm);
-    assert(after.learnedKeys === postSeedCM.learnedKeys, `POST equip starter back: learnedKeys lost cuu_cuc row`);
+    assertCMImmutable(postSeedCM, snapshotCM(cm), 'POST equip starter back');
   });
 
   // 19. logout + GET /cultivation-method → 401 UNAUTHENTICATED.

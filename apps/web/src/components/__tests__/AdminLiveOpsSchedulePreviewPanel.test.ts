@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createI18n } from 'vue-i18n';
 import { createPinia, setActivePinia } from 'pinia';
+import viMessages from '@/i18n/vi.json';
 
 const adminLiveOpsSchedulePreviewMock = vi.fn();
 
@@ -25,36 +26,7 @@ const i18n = createI18n({
   legacy: false,
   locale: 'vi',
   fallbackLocale: 'vi',
-  messages: {
-    vi: {
-      adminLiveOpsPreview: {
-        title: 'Schedule Preview',
-        loading: 'Đang tải lịch…',
-        tz: 'TZ {tz}',
-        now: 'Now {iso}',
-        refresh: 'Refresh',
-        retry: 'Thử lại',
-        activeHeader: 'Active {n}',
-        activeEmpty: 'Chưa có sự kiện active.',
-        upcomingHeader: 'Upcoming {n}',
-        upcomingEmpty: 'Không có upcoming.',
-        bossTodayHeader: 'Boss hôm nay {n}',
-        bossTodayEmpty: 'Không có boss hôm nay.',
-        bossWeekHeader: 'Boss tuần {n}',
-        bossWeekEmpty: 'Không có boss tuần này.',
-        sectWarHeader: 'Sect War',
-        sectWarRow: '{week} ({tz}) {start}→{end}',
-        sectWarSummary:
-          '{sects} sects · {contributors} contributors · {contributions} entries',
-        overridesHeader: 'Overrides {n}',
-        overridesEmpty: 'Không có override.',
-        errors: {
-          UNAUTHORIZED: 'Không có quyền.',
-          UNKNOWN: 'Không thể tải.',
-        },
-      },
-    },
-  },
+  messages: { vi: viMessages },
 });
 
 const SAMPLE_PREVIEW: AdminLiveOpsSchedulePreviewView = {
@@ -208,7 +180,7 @@ describe('AdminLiveOpsSchedulePreviewPanel', () => {
 
     // Sect war season + summary.
     expect(w.text()).toContain('2030-W01');
-    expect(w.text()).toContain('3 sects');
+    expect(w.text()).toContain('3 Tông');
 
     // Override row.
     expect(
@@ -231,7 +203,7 @@ describe('AdminLiveOpsSchedulePreviewPanel', () => {
     expect(
       w.find('[data-test="admin-liveops-schedule-preview-error"]').exists(),
     ).toBe(true);
-    expect(w.text()).toContain('Không thể tải.');
+    expect(w.text()).toContain(viMessages.adminLiveOpsSchedule.errors.UNKNOWN);
 
     await w
       .find('[data-test="admin-liveops-schedule-preview-retry"]')

@@ -16,6 +16,9 @@ import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
 import XTPullRefresh from '@/components/xianxia/XTPullRefresh.vue';
 import MButton from '@/components/ui/MButton.vue';
+import SectWarActivitySummary from '@/components/SectWarActivitySummary.vue';
+import { createDailyLogin } from '@/composables/dailyLogin';
+import { useSectWarActivity } from '@/composables/sectWarActivity';
 import { extractApiErrorCodeOrDefault } from '@/lib/apiError';
 import { formatItemRewardList } from '@/lib/itemName';
 import { applyMissionProgressFrame } from '@/lib/missionProgress';
@@ -27,6 +30,10 @@ const game = useGameStore();
 const toast = useToastStore();
 const router = useRouter();
 const { t } = useI18n();
+const sectActivity = useSectWarActivity();
+const dailyLogin = createDailyLogin();
+const hasSect = computed(() => Boolean(game.character?.sectId));
+const dailyRewardClaimed = computed(() => dailyLogin.status.value?.canClaimToday === false);
 
 const tab = ref<MissionPeriod>('DAILY');
 const missions = ref<MissionProgressView[]>([]);
@@ -69,6 +76,10 @@ onUnmounted(() => {
 });
 
 async function refresh(): Promise<void> {
+  if (hasSect.value) {
+    void sectActivity.refresh();
+    void dailyLogin.refresh();
+  }
   loading.value = true;
   try {
     missions.value = await listMissions();
@@ -255,6 +266,17 @@ function rewardSummary(m: MissionProgressView): string {
         </MButton>
       </div>
 
+      <SectWarActivitySummary
+        v-if="tab === 'DAILY' && game.character"
+        class="mb-4"
+        :state="sectActivity.state.value"
+        :member="hasSect"
+        :loading="sectActivity.loading.value"
+        :error="sectActivity.error.value"
+        :daily-reward-claimed="dailyRewardClaimed"
+        @retry="sectActivity.refresh"
+      />
+
       <div v-if="loading && missions.length === 0" class="text-ink-300 text-sm">
         {{ t('common.loadingData') }}
       </div>
@@ -267,7 +289,7 @@ function rewardSummary(m: MissionProgressView): string {
         <li
           v-for="m in filtered"
           :key="m.key"
-          class="border border-ink-300/40 rounded p-4 bg-ink-700/30"
+          class="xt-material-panel xt-journal-entry border p-4"
         >
           <div class="flex items-start gap-3 flex-wrap">
             <div class="flex-1 min-w-0">

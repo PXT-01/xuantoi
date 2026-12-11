@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useNpcStore } from '@/stores/npc';
@@ -32,6 +32,7 @@ const npcStore = useNpcStore();
 const npcAffinityStore = useNpcAffinityStore();
 const storyDialogue = useStoryDialogueStore();
 const router = useRouter();
+const route = useRoute();
 const { t } = useI18n();
 
 const loading = computed(() => npcStore.loading);
@@ -96,6 +97,11 @@ onMounted(async () => {
     npcStore.load(),
     npcAffinityStore.load().catch(() => null),
   ]);
+  const requestedNpc = route.query.storyNpc;
+  if (typeof requestedNpc === 'string') {
+    const npc = npcStore.findNpc(requestedNpc);
+    if (npc) await openStory(npc);
+  }
 });
 </script>
 
@@ -132,7 +138,7 @@ onMounted(async () => {
         <button
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-800/60 hover:bg-gray-700/60 transition"
           data-testid="cross-nav-story"
-          @click="$router.push('/story')"
+          @click="$router.push('/story-v2')"
         >
           <span>{{ t('npc.crossNav.story') }}</span>
           <span class="text-gray-500 hidden sm:inline">{{ t('npc.crossNav.storyDesc') }}</span>

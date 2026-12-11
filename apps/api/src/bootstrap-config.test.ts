@@ -204,6 +204,16 @@ describe('bootstrap-config / helmetConfig', () => {
     expect(flat.filter((s) => s === '*' || s.includes('://*'))).toEqual([]);
   });
 
+  it.each(['0', '1'])('includes the production CSP receiver when report-only is %s', (reportOnly) => {
+    const receiver = 'https://reports.example.test/csp/?sentry_key=fixture';
+    const csp = helmetConfig(envOf({
+      CSP_REPORT_ONLY: reportOnly,
+      CSP_REPORT_URI: receiver,
+    })).contentSecurityPolicy as CspObject;
+    expect(csp.directives?.reportUri).toEqual([receiver]);
+    expect(csp.reportOnly).toBe(reportOnly === '1');
+  });
+
   it('production HSTS 180 ngày + includeSubDomains + preload off', () => {
     const cfg = helmetConfig(envOf());
     expect(cfg.hsts).toEqual({

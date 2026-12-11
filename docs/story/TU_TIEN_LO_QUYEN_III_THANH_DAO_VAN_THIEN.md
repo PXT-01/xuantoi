@@ -68,5 +68,4 @@ Cấu trúc 11 quest/chap như Quyển II nhưng reward cap nâng lên (Thánh t
 ## 6. Tham chiếu
 
 - Source: `~/attachments/dfc0b4e8-2ff9-4be0-96c0-c96063876edf/TuTienLo_QuyenIII_ThanhDaoVanThien_CotTruyen.docx`, file 4 Master.
-- Implementation plan: [`./TU_TIEN_LO_QUYEN_II_IV_IMPLEMENTATION_PLAN.md`](./TU_TIEN_LO_QUYEN_II_IV_IMPLEMENTATION_PLAN.md).
 - Catalog code: `packages/shared/src/story-chapters-quyen-ii-iv.ts`, `packages/shared/src/story-quest-expansion.ts`.

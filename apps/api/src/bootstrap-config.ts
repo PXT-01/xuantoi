@@ -140,16 +140,14 @@ export function helmetConfig(
     return { contentSecurityPolicy: false };
   }
   const cspResult = buildCspDirectives(env);
-  // Helmet expects each directive value as `Iterable<string>`. Cast to
-  // `Record<string, Iterable<string>>` since our types are pure `string[]`.
+  const directives: Record<string, Iterable<string>> = { ...cspResult.directives };
+  if (cspResult.reportUri) directives.reportUri = [cspResult.reportUri];
+
   return {
     contentSecurityPolicy: {
       useDefaults: true,
       reportOnly: cspResult.reportOnly,
-      directives: cspResult.directives as unknown as Record<
-        string,
-        Iterable<string>
-      >,
+      directives,
     },
     crossOriginResourcePolicy: { policy: 'same-site' },
     crossOriginEmbedderPolicy: false,

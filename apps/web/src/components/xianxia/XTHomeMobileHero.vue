@@ -1,17 +1,8 @@
 <script setup lang="ts">
-/**
- * Cửu Thiên Mộng — `XTHomeMobileHero` (UI-3.2 mobile hero card).
- *
- * Hero card nhỏ cho mobile. Hiển thị:
- *   - Cảnh giới Bậc 9 + progress 61%
- *   - Tu vi 32.456.789
- *   - Quick actions 4 ô: Phúc lợi / Sự kiện / Nạp lần đầu / Truyền công
- *
- * Emits `quick-action(key)`.
- */
+// The dashboard passes the current character and cultivation progress.
 import {
+  heroBanner,
   heroQuickActions,
-  playerHeader,
   type HomeQuickAction,
 } from '@/data/homeDashboardMock';
 
@@ -22,14 +13,16 @@ withDefaults(
     tuVi?: string;
     realm?: string;
     stage?: string;
+    playerName?: string | null;
     testId?: string;
   }>(),
   {
     actions: () => heroQuickActions,
-    progressPct: 61,
-    tuVi: '32.456.789',
-    realm: () => playerHeader.realm,
-    stage: () => playerHeader.stagePill,
+    progressPct: 0,
+    tuVi: '0',
+    playerName: null,
+    realm: '',
+    stage: '',
     testId: 'home-mobile-hero',
   },
 );
@@ -46,6 +39,7 @@ defineEmits<{
     role="region"
     aria-label="Tu vi và thao tác nhanh"
   >
+    <h1 class="xt-home-mhero__name">{{ playerName || heroBanner.brand }}</h1>
     <div class="xt-home-mhero__top">
       <div class="xt-home-mhero__realm">
         <span class="xt-home-mhero__realm-glyph" aria-hidden="true">✦</span>
@@ -92,6 +86,12 @@ defineEmits<{
 </template>
 
 <style scoped>
+.xt-home-mhero__name {
+  font: 600 clamp(2.35rem, 10vw, 3.4rem)/1.05 var(--xt-font-display);
+  overflow-wrap: anywhere;
+  color: #fff0d4;
+  margin-top: 4.4rem;
+}
 .xt-home-mhero {
   position: relative;
   isolation: isolate;
@@ -99,20 +99,21 @@ defineEmits<{
   flex-direction: column;
   gap: 10px;
   padding: 14px;
-  border-radius: 18px;
+  border-radius: 9px;
   background:
-    radial-gradient(120% 80% at 50% 0%, rgba(242, 215, 137, 0.16) 0%, transparent 60%),
-    linear-gradient(180deg, rgba(20, 28, 38, 0.88) 0%, rgba(8, 9, 11, 0.96) 100%);
+    linear-gradient(0deg, #101e24 38%, rgb(13 27 32 / 72%) 63%, transparent 100%),
+    var(--xt-court-art) 73% center / cover,
+    #101e24;
   border: 1px solid rgba(242, 215, 137, 0.35);
   box-shadow: 0 14px 26px rgba(0, 0, 0, 0.42);
-  color: var(--xt-text-primary, #f0e6cc);
+  color: #f5e8c9;
 }
 
 .xt-home-mhero::before {
   content: '';
   position: absolute;
   inset: 6px;
-  border-radius: 14px;
+  border-radius: 5px;
   border: 1px solid rgba(242, 215, 137, 0.12);
   pointer-events: none;
 }

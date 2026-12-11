@@ -484,7 +484,7 @@ onMounted(async () => {
         <article
           v-for="row in filtered"
           :key="row.view.skillKey"
-          class="bg-ink-700/30 border border-ink-300/20 rounded p-3 space-y-2"
+          class="xt-material-panel xt-scroll-card border border-ink-300/20 rounded p-3 space-y-2"
           :data-testid="`skill-book-card-${row.view.skillKey}`"
         >
           <header class="flex items-baseline justify-between gap-2 flex-wrap">

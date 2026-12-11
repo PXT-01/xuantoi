@@ -22,6 +22,8 @@ import { setActivePinia, createPinia } from 'pinia';
 interface CharacterStub {
   realmKey: string;
   realmStage: number;
+  exp?: string;
+  expNext?: string;
   tribulationCooldownAt?: string | null;
   taoMaUntil?: string | null;
 }
@@ -311,7 +313,8 @@ vi.mock('@/stores/game', () => ({
     fetchState: fetchStateMock,
     bindSocket: vi.fn(),
     get character() {
-      return gameState.character;
+      const character = gameState.character;
+      return character ? { exp: '1000', expNext: '1000', ...character } : null;
     },
     get realmFullName() {
       return gameState.realmFullName;

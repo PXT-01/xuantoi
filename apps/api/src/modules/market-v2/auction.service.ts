@@ -18,6 +18,9 @@ import { CurrencyKind, Prisma } from '@prisma/client';
 import {
   validateAuctionInput,
   validateBid,
+  validateListingPolicy,
+  isItemTradability,
+  itemOrGemByKey,
   classifyMarketAnomaly,
   MIN_AUCTION_DURATION_MINUTES,
   MAX_AUCTION_DURATION_MINUTES,
@@ -26,6 +29,8 @@ import {
 } from '@xuantoi/shared';
 
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
+import { tradableInventoryState } from '../inventory/tradable-inventory';
 import { CurrencyService, CurrencyError, type LedgerReason } from '../character/currency.service';
 import { ClaimBoxService } from './claim-box.service';
 
@@ -41,6 +46,11 @@ const MARKET_CURRENCY_TO_KIND: Record<MarketCurrency, CurrencyKind> = {
   EVENT_TOKEN: CurrencyKind.EVENT_TOKEN,
   TIEN_NGOC_KHOA: CurrencyKind.TIEN_NGOC_KHOA,
 };
+
+export async function readLockedAuction(tx: Prisma.TransactionClient, auctionId: string) {
+  await tx.$queryRaw`SELECT id FROM "MarketAuction" WHERE id = ${auctionId} FOR UPDATE`;
+  return tx.marketAuction.findUnique({ where: { id: auctionId } });
+}
 
 export interface CreateAuctionInput {
   sellerCharacterId: string;
@@ -87,41 +97,79 @@ export class AuctionService {
     ) {
       throw new AuctionError('MARKET_AUCTION_DURATION_OUT_OF_RANGE');
     }
-    if (input.currency === 'TIEN_NGOC_KHOA') {
-      // Allowed in policy nhưng admin có thể chọn block ở MarketItemPolicy.
-    }
-
     const now = new Date();
     const endsAt = new Date(now.getTime() + input.durationMinutes * 60 * 1000);
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, input.sellerCharacterId);
+      const item = itemOrGemByKey(input.itemKey);
+      if (!item) throw new AuctionError('ITEM_NOT_FOUND');
+      const savedPolicy = await tx.marketItemPolicy.findUnique({ where: { itemKey: input.itemKey } });
+      const tradability = savedPolicy?.tradability;
+      const itemPolicy = savedPolicy && isItemTradability(tradability)
+        ? {
+            itemKey: input.itemKey,
+            tradability,
+            maxListingsPerDay: savedPolicy.maxListingsPerDay ?? undefined,
+            maxQtyPerListing: savedPolicy.maxQtyPerListing ?? undefined,
+          }
+        : undefined;
+      const dayStart = new Date(now);
+      dayStart.setUTCHours(0, 0, 0, 0);
+      const todayListingCountForItem = itemPolicy?.maxListingsPerDay === undefined
+        ? undefined
+        : await tx.marketAuction.count({
+            where: {
+              sellerCharacterId: input.sellerCharacterId,
+              itemKey: input.itemKey,
+              startsAt: { gte: dayStart },
+            },
+          });
+      const listingPolicy = validateListingPolicy({
+        sellerCharacterId: input.sellerCharacterId,
+        itemKey: input.itemKey,
+        itemTradability: item.bindOnPickup || item.marketTradeable === false
+          ? 'BIND_ON_PICKUP'
+          : itemPolicy?.tradability ?? 'TRADEABLE',
+        quantity: input.quantity,
+        unitPrice: Number(input.startPrice) / input.quantity,
+        currency: input.currency,
+        isEquipped: false,
+        isLockedExternal: false,
+        isExpired: false,
+        itemPolicy,
+        todayListingCountForItem,
+      });
+      if (!listingPolicy.ok) throw new AuctionError(listingPolicy.code);
+      const units = BigInt(input.quantity);
+      if (savedPolicy?.minPrice != null && input.startPrice < savedPolicy.minPrice * units) {
+        throw new AuctionError('MARKET_PRICE_BELOW_MIN');
+      }
+      if (savedPolicy?.maxPrice != null &&
+          (input.startPrice > savedPolicy.maxPrice * units ||
+            (input.buyoutPrice !== undefined && input.buyoutPrice > savedPolicy.maxPrice * units))) {
+        throw new AuctionError('MARKET_PRICE_ABOVE_MAX');
+      }
       // Lock item: trừ inventory + ghi ledger consume.
       const inv = await tx.inventoryItem.findFirst({
         where: {
+          ...tradableInventoryState,
           characterId: input.sellerCharacterId,
           itemKey: input.itemKey,
-          equippedSlot: null,
+          qty: { gte: input.quantity },
         },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
       if (!inv || inv.qty < input.quantity) {
         throw new AuctionError('AUCTION_INVENTORY_INSUFFICIENT');
       }
       const dec = await tx.inventoryItem.updateMany({
-        where: { id: inv.id, qty: { gte: input.quantity } },
+        where: { ...tradableInventoryState, id: inv.id, qty: { gte: input.quantity } },
         data: { qty: { decrement: input.quantity } },
       });
       if (dec.count === 0) throw new AuctionError('AUCTION_INVENTORY_INSUFFICIENT');
 
-      await tx.itemLedger.create({
-        data: {
-          characterId: input.sellerCharacterId,
-          itemKey: input.itemKey,
-          qtyDelta: -input.quantity,
-          reason: 'MARKET_AUCTION_LIST',
-          refType: 'MarketAuction',
-          refId: 'pending',
-        },
-      });
+      await tx.inventoryItem.deleteMany({ where: { id: inv.id, qty: 0 } });
 
       const auction = await tx.marketAuction.create({
         data: {
@@ -135,6 +183,16 @@ export class AuctionService {
           startsAt: now,
           endsAt,
           status: 'ACTIVE',
+        },
+      });
+      await tx.itemLedger.create({
+        data: {
+          characterId: input.sellerCharacterId,
+          itemKey: input.itemKey,
+          qtyDelta: -input.quantity,
+          reason: 'MARKET_AUCTION_LIST',
+          refType: 'MarketAuction',
+          refId: auction.id,
         },
       });
 
@@ -188,7 +246,7 @@ export class AuctionService {
 
   async placeBid(input: PlaceBidInput) {
     return this.prisma.$transaction(async (tx) => {
-      const a = await tx.marketAuction.findUnique({ where: { id: input.auctionId } });
+      const a = await readLockedAuction(tx, input.auctionId);
       if (!a) throw new AuctionError('AUCTION_NOT_FOUND');
       if (a.status !== 'ACTIVE') throw new AuctionError('MARKET_AUCTION_NOT_ACTIVE');
       const now = new Date();
@@ -229,13 +287,18 @@ export class AuctionService {
 
       // Refund previous high bid into claim box.
       if (a.currentBid && a.currentBidderId) {
-        await this.claimBox.deposit({
+        const previous = await tx.marketBid.findFirst({
+          where: { auctionId: a.id, bidderCharacterId: a.currentBidderId, status: 'ACTIVE' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { id: true },
+        });
+        await this.claimBox.depositTx(tx, {
           characterId: a.currentBidderId,
           source: 'AUCTION_REFUND',
-          sourceRefId: a.id,
+          sourceRefId: previous?.id ?? a.id,
           currency: kind as 'LINH_THACH' | 'TIEN_NGOC_KHOA' | 'EVENT_TOKEN' | 'CONG_HIEN_TONG_MON',
           amount: a.currentBid,
-          metadata: { reason: 'OUTBID' },
+          metadata: { reason: 'OUTBID', auctionId: a.id },
         });
       }
 
@@ -289,7 +352,7 @@ export class AuctionService {
 
   async cancelBySeller(auctionId: string, sellerCharacterId: string) {
     return this.prisma.$transaction(async (tx) => {
-      const a = await tx.marketAuction.findUnique({ where: { id: auctionId } });
+      const a = await readLockedAuction(tx, auctionId);
       if (!a) throw new AuctionError('AUCTION_NOT_FOUND');
       if (a.sellerCharacterId !== sellerCharacterId) {
         throw new AuctionError('AUCTION_NOT_OWNER');
@@ -307,7 +370,7 @@ export class AuctionService {
       if (flip.count === 0) throw new AuctionError('MARKET_AUCTION_NOT_ACTIVE');
 
       // Return item to seller claim box.
-      await this.claimBox.deposit({
+      await this.claimBox.depositTx(tx, {
         characterId: a.sellerCharacterId,
         source: 'AUCTION_REFUND',
         sourceRefId: a.id,
@@ -349,8 +412,13 @@ export class AuctionService {
     let finalized = 0;
     for (const a of due) {
       try {
-        await this.prisma.$transaction((tx) => this.finalizeInner(tx, a.id));
-        finalized++;
+        const didFinalize = await this.prisma.$transaction(async (tx) => {
+          const current = await readLockedAuction(tx, a.id);
+          if (current?.status !== 'ACTIVE' || current.endsAt > now) return false;
+          await this.finalizeInner(tx, a.id);
+          return true;
+        });
+        if (didFinalize) finalized++;
       } catch (e) {
         this.logger.error(`finalize auction ${a.id} failed`, e);
       }
@@ -405,7 +473,7 @@ export class AuctionService {
         where: { id: a.id, status: 'ACTIVE' },
         data: { status: 'EXPIRED', finalizedAt: new Date() },
       });
-      await this.claimBox.deposit({
+      await this.claimBox.depositTx(tx, {
         characterId: a.sellerCharacterId,
         source: 'LISTING_EXPIRED',
         sourceRefId: a.id,
@@ -438,7 +506,7 @@ export class AuctionService {
       });
     }
 
-    await this.claimBox.deposit({
+    await this.claimBox.depositTx(tx, {
       characterId: a.currentBidderId,
       source: 'AUCTION_WON',
       sourceRefId: a.id,
@@ -451,7 +519,7 @@ export class AuctionService {
         taxPct,
       },
     });
-    await this.claimBox.deposit({
+    await this.claimBox.depositTx(tx, {
       characterId: a.sellerCharacterId,
       source: 'AUCTION_SELLER_PAYOUT',
       sourceRefId: a.id,

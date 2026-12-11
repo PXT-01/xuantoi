@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service';
-import { expCostForStage } from '@xuantoi/shared';
-import { getMissionResetTz } from '../mission/mission.service';
+import { readyRealmTransition, tribulationRequiredForBreakthrough } from '@xuantoi/shared';
+import { getMissionResetTz, missionsForRealm } from '../mission/mission.service';
 import { getLocalDateString } from '../daily-login/daily-login.service';
 
 /**
@@ -78,17 +78,24 @@ export class NextActionService {
       // Prisma không so sánh 2 cột trong `where`; mỗi character có ≤ ~10 row,
       // fetch all rồi filter trong code rẻ hơn raw SQL.
       this.prisma.missionProgress.findMany({
-        where: { characterId, claimed: false },
+        where: {
+          characterId,
+          claimed: false,
+          missionKey: { in: missionsForRealm(character.realmKey).map(({ key }) => key) },
+          OR: [{ windowEnd: null }, { windowEnd: { gt: now } }],
+        },
         select: { currentAmount: true, goalAmount: true },
       }),
       this.prisma.mail.count({
         where: {
           recipientId: characterId,
           claimedAt: null,
+          deletedAt: null,
           OR: [
             { rewardLinhThach: { gt: 0n } },
             { rewardTienNgoc: { gt: 0 } },
             { rewardExp: { gt: 0n } },
+            { NOT: { rewardItems: { equals: [] } } },
           ],
           AND: [
             {
@@ -101,6 +108,7 @@ export class NextActionService {
         where: {
           recipientId: characterId,
           readAt: null,
+          deletedAt: null,
           AND: [
             {
               OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
@@ -134,14 +142,15 @@ export class NextActionService {
 
     const actions: NextAction[] = [];
 
-    // Breakthrough ready: realmStage === 9 (peak) + exp đã đạt expNext.
-    const expNext = expCostForStage(character.realmKey, character.realmStage);
-    if (character.realmStage === 9 && expNext !== null && character.exp >= expNext) {
+    const transition = readyRealmTransition(character.realmKey, character.realmStage, character.exp);
+    if (transition) {
       actions.push({
         key: 'BREAKTHROUGH_READY',
         priority: 1,
         params: {},
-        route: '/',
+        route: tribulationRequiredForBreakthrough(transition.from.key, transition.to.key)
+          ? '/tribulation'
+          : '/breakthrough',
       });
     }
 
@@ -197,7 +206,7 @@ export class NextActionService {
         key: 'TOPUP_PENDING',
         priority: 4,
         params: { code: pendingTopup.transferCode },
-        route: '/settings',
+        route: '/topup',
       });
     }
 
@@ -207,7 +216,7 @@ export class NextActionService {
         key: 'CULTIVATE_IDLE',
         priority: 5,
         params: {},
-        route: '/',
+        route: '/cultivation',
       });
     }
 

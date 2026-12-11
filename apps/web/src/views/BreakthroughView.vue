@@ -27,36 +27,33 @@
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
+import { nextRealm } from '@xuantoi/shared';
+import { isBreakthroughReady } from '@/utils/realmProgress';
+import { formatRealmName } from '@/lib/xianxiaFormat';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useBreakthroughStore } from '@/stores/breakthrough';
 import { useToastStore } from '@/stores/toast';
+import { useFeatureFlagsStore } from '@/stores/featureFlags';
 import AppShell from '@/components/shell/AppShell.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import MButton from '@/components/ui/MButton.vue';
+import XTCultivationSigil from '@/components/xianxia/XTCultivationSigil.vue';
 import type { BreakthroughHistoryFilter } from '@/stores/breakthrough';
 
 const auth = useAuthStore();
 const game = useGameStore();
 const bt = useBreakthroughStore();
+const effects = useFeatureFlagsStore();
 const toast = useToastStore();
 const router = useRouter();
 const { t, locale } = useI18n();
 
 const submitting = ref(false);
 
-/** atPeak detection: stage 9 + đủ EXP cost (mirror HomeView gate). */
-const atPeak = computed<boolean>(() => {
-  const c = game.character;
-  if (!c) return false;
-  if (c.realmStage !== 9) return false;
-  try {
-    return BigInt(c.exp) >= BigInt(c.expNext);
-  } catch {
-    return false;
-  }
-});
+const atPeak = computed(() => isBreakthroughReady(game.character));
+const hasNextRealm = computed(() => !!game.character && nextRealm(game.character.realmKey) !== null);
 
 /** Realm name + stage (e.g. "Trúc Cơ Cửu Trọng"). */
 const currentRealmFull = computed<string>(() => game.realmFullName);
@@ -224,18 +221,27 @@ function setFilter(f: BreakthroughHistoryFilter): void {
       <!-- Pre-attempt action card -->
       <section
         v-if="game.character"
-        class="rounded border border-ink-300/40 bg-ink-700/30 p-4"
+        class="xt-material-panel xt-breakthrough-stage rounded border border-ink-300/40 p-5"
       >
+        <XTCultivationSigil
+          class="xt-breakthrough-stage__sigil"
+          :energy="(submitting || bt.inFlight) ? 'charging' : 'idle'"
+          :motion="effects.isEnabled('VISUAL_EFFECTS_ENABLED')"
+        />
         <h3 class="text-sm tracking-widest text-ink-300 uppercase mb-2">
           {{ t('breakthrough.action.title') }}
         </h3>
-        <p class="text-xs text-ink-300 mb-3">
+        <p v-if="!hasNextRealm" class="text-xs text-ink-300">
+          {{ t('breakthrough.action.finalRealmHint') }}
+        </p>
+        <p v-else class="text-xs text-ink-300 mb-3">
           {{ atPeak ? t('breakthrough.action.peakHint') : t('breakthrough.action.notPeakHint') }}
         </p>
-        <p class="text-xs text-ink-300 mb-3">
+        <p v-if="hasNextRealm" class="text-xs text-ink-300 mb-3">
           {{ t('breakthrough.action.chanceHint') }}
         </p>
         <MButton
+          v-if="hasNextRealm"
           data-testid="breakthrough-attempt-btn"
           :loading="submitting || bt.inFlight"
           :disabled="!atPeak"
@@ -249,11 +255,16 @@ function setFilter(f: BreakthroughHistoryFilter): void {
       <section
         v-if="bt.lastOutcome"
         :data-testid="'breakthrough-outcome-' + (bt.lastOutcome.success ? 'success' : 'fail')"
-        class="rounded border p-4"
+        class="xt-breakthrough-stage xt-breakthrough-stage--result rounded border p-4"
         :class="bt.lastOutcome.success
           ? 'border-emerald-400/60 bg-emerald-900/20'
           : 'border-rose-400/60 bg-rose-900/20'"
       >
+        <XTCultivationSigil
+          class="xt-breakthrough-stage__sigil"
+          :energy="bt.lastOutcome.success ? 'success' : 'failure'"
+          :motion="effects.isEnabled('VISUAL_EFFECTS_ENABLED')"
+        />
         <header class="flex items-center justify-between">
           <h3 class="text-sm tracking-widest uppercase">
             {{ bt.lastOutcome.success
@@ -269,8 +280,8 @@ function setFilter(f: BreakthroughHistoryFilter): void {
         </header>
         <p class="text-xs mt-2">
           {{ t('breakthrough.outcome.transition', {
-            from: bt.lastOutcome.fromRealmKey + '/' + bt.lastOutcome.fromRealmStage,
-            to: bt.lastOutcome.toRealmKey + '/' + bt.lastOutcome.toRealmStage,
+            from: formatRealmName(bt.lastOutcome.fromRealmKey, bt.lastOutcome.fromRealmStage),
+            to: formatRealmName(bt.lastOutcome.toRealmKey, bt.lastOutcome.toRealmStage),
           }) }}
         </p>
         <dl class="grid grid-cols-2 gap-y-1 text-xs mt-3">
@@ -388,8 +399,8 @@ function setFilter(f: BreakthroughHistoryFilter): void {
             <div class="flex items-center justify-between text-xs">
               <span class="font-medium tracking-wide">
                 #{{ row.attemptIndex }} ·
-                {{ row.fromRealmKey }}/{{ row.fromRealmStage }} →
-                {{ row.toRealmKey }}/{{ row.toRealmStage }}
+                {{ formatRealmName(row.fromRealmKey, row.fromRealmStage) }} →
+                {{ formatRealmName(row.toRealmKey, row.toRealmStage) }}
               </span>
               <span
                 :class="row.success ? 'text-emerald-300' : 'text-rose-300'"

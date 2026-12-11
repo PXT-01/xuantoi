@@ -315,7 +315,7 @@ const sectAccent = computed<string>(() => {
     <!-- TÔNG CỦA TÔI -->
     <section v-if="tab === 'mine' && me" class="space-y-4">
       <div
-        class="xt-sect-tinted border border-ink-300/40 rounded p-4 bg-ink-700/30"
+        class="xt-material-panel xt-sect-hall xt-sect-tinted border border-ink-300/40 rounded p-4 bg-ink-700/30"
         :style="{ '--xt-accent-sect': sectAccent }"
         data-testid="sect-mine-card"
       >

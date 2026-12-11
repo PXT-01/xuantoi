@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
 import { expCostForStage } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
@@ -25,7 +26,7 @@ import {
   readTribulationMiniBattleMetrics,
   resetTribulationMiniBattleMetrics,
 } from './tribulation-mini-battle.service';
-import { makeUserChar, wipeAll } from '../../test-helpers';
+import { makeMissionService, makeUserChar, wipeAll } from '../../test-helpers';
 
 const TEST_DATABASE_URL =
   process.env.TEST_DATABASE_URL ??
@@ -38,6 +39,7 @@ let tribulation: TribulationService;
 let svc: TribulationMiniBattleService;
 
 const KIM_DAN_COST_9 = expCostForStage('kim_dan', 9) ?? 0n;
+const NGUYEN_ANH_MISSION = 'once_breakthrough_nguyen_anh';
 
 beforeAll(() => {
   process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -330,6 +332,68 @@ describe('TribulationMiniBattleService.resolve', () => {
       },
     });
   }
+
+  describe('realm breakthrough mission progress', () => {
+    let missions: ReturnType<typeof makeMissionService>;
+    let tribulationWithMissions: TribulationService;
+    let battles: TribulationMiniBattleService;
+
+    beforeEach(() => {
+      missions = makeMissionService(prisma);
+      tribulationWithMissions = new TribulationService(
+        prisma, currency, undefined, undefined, undefined, undefined, undefined, missions,
+      );
+      battles = new TribulationMiniBattleService(prisma, tribulationWithMissions);
+    });
+
+    it.each(['battle', 'encounter'] as const)('shares mission settlement with concurrent %s resolve', async (route) => {
+      const { userId, characterId } = await setupCharAtPeak();
+      const battle = await battles.start(characterId);
+      await forceTerminalState(battle.id, 'RESOLVED', 5000);
+      const notify = vi.spyOn(missions, 'publishProgress');
+
+      const [first, concurrent] = await Promise.all([
+        battles.resolve(characterId, battle.id, () => 0),
+        route === 'encounter'
+          ? tribulationWithMissions.resolveEncounter(characterId, () => 0)
+          : battles.resolve(characterId, battle.id, () => 0),
+      ]);
+      const replay = await battles.resolve(characterId, battle.id, () => 0.99);
+
+      expect(first).toMatchObject({ success: true, toRealmKey: 'nguyen_anh' });
+      expect(concurrent).toMatchObject({ success: true, logId: first.logId, reward: first.reward });
+      expect(replay).toMatchObject({ success: true, logId: first.logId, reward: first.reward });
+      expect(first).not.toHaveProperty('progress');
+      expect(replay).not.toHaveProperty('progress');
+      expect(await prisma.missionProgress.findUniqueOrThrow({
+        where: { characterId_missionKey: { characterId, missionKey: NGUYEN_ANH_MISSION } },
+      })).toMatchObject({ currentAmount: 1, claimed: false });
+      expect(await prisma.tribulationAttemptLog.count({ where: { characterId } })).toBe(1);
+      expect(readTribulationMiniBattleMetrics().resolved).toBeLessThanOrEqual(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(userId, characterId, expect.arrayContaining([
+        expect.objectContaining({ missionKey: NGUYEN_ANH_MISSION, currentAmount: 1 }),
+      ]));
+    });
+
+    it('keeps progress unchanged after settling and replaying a defeat', async () => {
+      const { userId, characterId } = await setupCharAtPeak();
+      const battle = await battles.start(characterId);
+      await forceTerminalState(battle.id, 'FAILED', 0);
+      await missions.listForUser(userId);
+      const notify = vi.spyOn(missions, 'publishProgress');
+
+      const failed = await battles.resolve(characterId, battle.id, () => 0.99);
+      const replay = await battles.resolve(characterId, battle.id, () => 0);
+      expect(failed).toMatchObject({ success: false, reward: null });
+      expect(replay).toMatchObject({ success: false, logId: failed.logId, reward: null });
+      expect(await prisma.missionProgress.count({
+        where: { characterId, currentAmount: { gt: 0 } },
+      })).toBe(0);
+      expect(await prisma.tribulationAttemptLog.count({ where: { characterId } })).toBe(1);
+      expect(notify).not.toHaveBeenCalled();
+    });
+  });
 
   it('WIN path — resolve advances realm + grants reward + writes attempt log', async () => {
     const ctx = await setupCharAtPeak({ hpMax: 10_000 });

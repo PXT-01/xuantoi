@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
 import type { SectWarActivityRule } from '@/api/sectWar';
+import { SECT_WAR_ACTIONS } from '@/composables/sectWarActivity';
 
 interface Props {
   activities: ReadonlyArray<SectWarActivityRule>;
@@ -35,7 +36,11 @@ function activityLabel(key: string): string {
           :key="a.key"
           data-test="sect-war-activity-row"
         >
-          <td class="px-3 py-1">{{ activityLabel(a.key) }}</td>
+          <td class="px-3 py-1">
+            <router-link :to="SECT_WAR_ACTIONS[a.key]" class="text-amber-200 underline hover:text-amber-100">
+              {{ activityLabel(a.key) }}
+            </router-link>
+          </td>
           <td class="px-3 py-1 text-right text-amber-300">+{{ a.points }}</td>
           <td class="px-3 py-1 text-right text-ink-300">
             <template v-if="a.dailyCap !== undefined">{{ a.dailyCap }}</template>

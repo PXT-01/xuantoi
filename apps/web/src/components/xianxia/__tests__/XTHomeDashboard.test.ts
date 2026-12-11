@@ -235,7 +235,7 @@ describe('XTHomeDashboard', () => {
     await router.isReady();
     const text = w.text();
     expect(text).toContain('Xuân Tôi');
-    expect(text).toContain('Cửu Thiên Mộng');
+    expect(w.get('[data-testid="home-hero-title"]').text()).toBe('Xuân Tôi');
     expect(text).toContain('Tu luyện');
     expect(text).toContain('Boss & Phụ bản');
     expect(text).toContain('PvP & Đấu trường');

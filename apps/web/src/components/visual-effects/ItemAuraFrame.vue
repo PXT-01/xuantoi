@@ -10,7 +10,8 @@
  * `@xuantoi/shared/equipment-images`). Slot ngoài 8 slot ảnh sẽ fallback về
  * slot trống (chỉ render slot content qua `<slot>`).
  */
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import { revealItemAura, useGameMotion } from '@/lib/gameMotion';
 import { mapItemToAuraProps } from '@/lib/visual-effect-adapters';
 import {
   getEquipmentImage,
@@ -82,21 +83,6 @@ const containerClass = computed(() => {
   const parts: string[] = ['relative rounded inline-block'];
   parts.push(aura.value.cssClass);
   if (aura.value.elementClass) parts.push(aura.value.elementClass);
-  if (
-    !props.reducedMotion &&
-    props.visualEffectLevel === 'HIGH' &&
-    (aura.value.intensity === 'HIGH' ||
-      aura.value.intensity === 'LEGENDARY' ||
-      aura.value.intensity === 'IMMORTAL')
-  ) {
-    parts.push('ve-anim-aura-ring');
-  } else if (
-    !props.reducedMotion &&
-    props.visualEffectLevel !== 'OFF' &&
-    aura.value.intensity === 'MEDIUM'
-  ) {
-    parts.push('ve-anim-glow-subtle');
-  }
   return parts.join(' ');
 });
 
@@ -106,16 +92,22 @@ const showAnimated = computed(
     props.visualEffectLevel !== 'OFF' &&
     aura.value.intensity !== 'NONE',
 );
+const auraLight = ref<HTMLElement | null>(null);
+const pulse = ref(0);
+useGameMotion(auraLight, () => showAnimated.value && pulse.value > 0 && String(pulse.value), revealItemAura);
 </script>
 
 <template>
   <span
+    class="xt-item-frame"
     :class="containerClass"
     :data-testid="props.testId"
     :data-aura-key="aura.effectKey"
     :data-aura-intensity="aura.intensity"
     :data-aura-animated="showAnimated ? 'true' : 'false'"
     :data-equipment-art="equipmentImage?.artName ?? undefined"
+    @pointerenter="pulse++"
+    @focusin="pulse++"
   >
     <img
       v-if="equipmentImage"
@@ -127,10 +119,23 @@ const showAnimated = computed(
       data-testid="item-aura-frame-art"
     />
     <slot v-else />
+    <span v-if="showAnimated" ref="auraLight" class="xt-item-frame__light" aria-hidden="true" />
   </span>
 </template>
 
 <style scoped>
+.xt-item-frame { isolation: isolate; }
+.xt-item-frame__light {
+  position: absolute;
+  inset: -7%;
+  z-index: 1;
+  background: radial-gradient(ellipse, rgb(255 229 168 / 45%), transparent 64%);
+  opacity: 0;
+  pointer-events: none;
+}
+.xt-item-frame[data-aura-intensity='MEDIUM'] .xt-item-frame__light {
+  background: radial-gradient(ellipse, rgb(161 229 203 / 38%), transparent 64%);
+}
 .xt-item-art {
   background: linear-gradient(
     160deg,

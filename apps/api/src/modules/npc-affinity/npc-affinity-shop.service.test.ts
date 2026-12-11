@@ -224,6 +224,18 @@ describe('NpcAffinityShopService.buy', () => {
     expect(inv?.qty).toBe(def.dailyLimit);
   });
 
+  it('enforces affinity shop stock for concurrent purchases', async () => {
+    const { characterId } = await makeUserChar(prisma, { linhThach: 1000n });
+    await setAffinity(characterId, 10);
+    const purchase = { characterId, npcKey: NPC, itemKey: ITEM_QUEN_BIET, qty: 3 };
+    const results = await Promise.allSettled([service.buy(purchase), service.buy(purchase)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'DAILY_LIMIT_REACHED' },
+    });
+    expect(await prisma.inventoryItem.findFirst({ where: { characterId } })).toMatchObject({ qty: 3 });
+  });
+
   it('throws ITEM_NOT_IN_SHOP cho cặp (npc, item) không tồn tại', async () => {
     const { characterId } = await makeUserChar(prisma, {
       realmKey: 'phamnhan',

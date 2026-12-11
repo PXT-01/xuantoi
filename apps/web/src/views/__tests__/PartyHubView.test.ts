@@ -50,7 +50,8 @@ vi.mock('@/stores/game', () => ({
   useGameStore: () => gameState,
 }));
 
-vi.mock('@xuantoi/shared', () => ({
+vi.mock('@xuantoi/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@xuantoi/shared')>()),
   PARTY_LIMITS: { maxMembers: 5, inviteExpireMinutes: 10, maxPendingInvitesPerInvitee: 5, maxPendingInvitesPerParty: 10, nameMin: 3, nameMax: 40 },
 }));
 

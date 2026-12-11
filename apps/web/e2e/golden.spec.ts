@@ -23,11 +23,11 @@
  *   18. Talent catalog — fresh char Loadout empty + filter row gate + sticky CSS + catalog grid render (Phase 11.7.G)
  *   19. Talent learn → cast → cooldown badge — admin seed (PR #389) + UI learn click + API combat cast + cooldown badge UI (Phase 11.X UI E2E)
  *   20. Breakthrough attempt → outcome banner + history row appended (success/fail RNG branch, reload-persist) — admin seed (PR #383 grant-exp peak) + UI click attempt + RNG outcome banner + server-authoritative log persist (Phase 11 nâng cao §5 PR3 UI E2E)
- *   21. Phase 12 Story PR-5 — main storyline Chapter 1 playable (`phamnhan_main_01`): accept (UI button) → progress talk×2 (server `/quests/progress`) → admin track kill 3 son_thu (PR-5 admin harness) → COMPLETED → claim (UI button) → CLAIMED + CurrencyLedger row (LINH_THACH +100) + ItemLedger row (so_kiem +1)
+ *   21. Phase 12 Story — Hoa Thiên (`phamnhan_main_01`): accept in the journal, choose both NPC lines, defeat Sơn Thử in combat, then claim the reward in the journal.
  *   22. Phase 12.3 DungeonRun flow — start son_coc (UI button) → next×3 encounters (UI button) → COMPLETED → claim (UI button) → CLAIMED. Cross-check: kill log loot span hiển thị sau next (Phase 12.3 per-encounter loot wire) + claim modal hiển thị reward + CurrencyLedger DUNGEON_RUN_REWARD (+50 LT) + ItemLedger DUNGEON_LOOT/DUNGEON_RUN_REWARD rows + Inventory huyet_chi_dan qty ≥ 1
- *   23. Sect Boss — spawn → fight → claim (API-driven): LEADER spawns sect_boss_thu_ho_linh_mach, fights, verifies active boss state + canSpawn=false when active.
+ *   23. Sect Boss — leader spawns and fights Thủ Hộ Linh Mạch; duplicate spawn and premature claim are rejected.
  *   24. Market V2 — auction create → list → cancel (API-driven): admin grants item, seller creates auction, verifies list, cancels. Feature-flag aware (skip if disabled).
- *   25. Story V2 daily quest — accept → admin track → claim → double-claim 409 (API-driven). Feature-flag aware (skip if disabled).
+ *   25. Story V2 ch09 — visible at Độ Kiếp, main quest requires the Nhân Giới epilogue, daily requires the chapter's core quest.
  *
  * Yêu cầu chạy local:
  *   1. `pnpm infra:up` (Postgres + Redis)
@@ -52,9 +52,10 @@ import {
   buyShopItem,
   listInventoryApi,
   adminSeedTalent,
-  adminSeedBreakthroughPeak,
+  adminGrantExp,
+  adminSetRealm,
+  apiBase,
   castTalentViaCombat,
-  adminQuestTrack,
 } from './helpers';
 
 const FULL_E2E = process.env.E2E_FULL === '1';
@@ -233,6 +234,42 @@ test.describe('Golden path — full stack required', () => {
 
     // Page vẫn ở /missions, không bị redirect /auth.
     await expect(page).toHaveURL(/\/missions/);
+  });
+
+  test('mission reward claim updates both open tabs and pays once', async ({ page, context }) => {
+    const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_mission_sync' });
+    const base = apiBase();
+    const fresh = await getCharacterMe(page);
+    const neededExp = BigInt(String(fresh.expNext)) - BigInt(String(fresh.exp));
+    expect(neededExp).toBeGreaterThan(0n);
+    await adminGrantExp(seed.userId, neededExp, 'e2e mission claim prerequisite');
+    const breakthrough = await page.request.post(`${base}/api/character/breakthrough`);
+    expect(breakthrough.ok()).toBe(true);
+    const before = await getCharacterMe(page);
+
+    const secondTab = await context.newPage();
+    const missionRow = (tab: typeof page) => tab.locator('li').filter({
+      has: tab.getByText('Phá cảnh lần đầu', { exact: true }),
+    });
+    const claimButton = (tab: typeof page) => missionRow(tab).getByRole('button', { name: 'Nhận Thưởng' });
+    for (const tab of [page, secondTab]) {
+      await tab.goto('/missions');
+      await tab.getByRole('button', { name: /Thiên Kiếp/ }).click();
+      await expect(claimButton(tab)).toBeEnabled();
+    }
+    await claimButton(page).click();
+    for (const tab of [page, secondTab]) {
+      await expect(missionRow(tab).getByText('Đã nhận', { exact: true })).toBeVisible();
+      await expect(claimButton(tab)).toHaveCount(0);
+    }
+
+    const replay = await secondTab.request.post(`${base}/api/missions/claim`, {
+      data: { missionKey: 'once_first_breakthrough' },
+    });
+    expect(replay.status()).toBe(409);
+    expect((await replay.json()).error.code).toBe('ALREADY_CLAIMED');
+    const after = await getCharacterMe(page);
+    expect(BigInt(String(after.linhThach)) - BigInt(String(before.linhThach))).toBe(300n);
   });
 
   // ---------------------------------------------------------------------------
@@ -871,9 +908,8 @@ test.describe('Golden path — full stack required', () => {
   //   - PR #419 BreakthroughView (`/breakthrough`) + Pinia store + i18n.
   //
   // Setup:
-  //   1. registerAndOnboard fresh char (luyenkhi stage 1, sect thanh_van).
-  //   2. adminSeedBreakthroughPeak(userId) → grant-exp '200000' (cumulative
-  //      cost 1..8 = 55031, residual = 144969 ≥ cost(9)=23613 → peak).
+  //   1. Create a Phàm Nhân character.
+  //   2. Grant the exact EXP still needed to leave Phàm Nhân.
   //
   // Test:
   //   3. Visit /breakthrough → assert title + atPeak gate satisfied + history
@@ -901,29 +937,17 @@ test.describe('Golden path — full stack required', () => {
   test('breakthrough attempt → outcome banner + history row appended (success/fail RNG branch) — Phase 11 nâng cao §5 PR3 UI E2E', async ({
     page,
   }) => {
-    // 1. Onboard fresh char (sect thanh_van mặc định, realm luyenkhi stage 1).
     const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_break_full' });
-
-    // 2. Admin grant-exp 200000 → server auto-advance luyenkhi stage 1→9 +
-    //    residual exp 144969 ≥ cost(9) 23613. Char now atPeak deterministic.
-    await adminSeedBreakthroughPeak(seed.userId);
-
-    // Cross-check qua /character/me — invariant pre-attempt.
-    const charPre = await waitCharacter(
-      page,
-      (c) => {
-        if (c.realmKey !== 'luyenkhi') return false;
-        if (c.realmStage !== 9) return false;
-        try {
-          return BigInt(String(c.exp ?? '0')) >= BigInt(String(c.expNext ?? '0'));
-        } catch {
-          return false;
-        }
-      },
-      { timeoutMs: 10_000, label: 'breakthrough peak seed' },
-    );
-    expect(charPre.realmKey).toBe('luyenkhi');
-    expect(charPre.realmStage).toBe(9);
+    const fresh = await getCharacterMe(page);
+    expect(fresh).toMatchObject({ realmKey: 'phamnhan', realmStage: 1 });
+    const neededExp = BigInt(String(fresh.expNext)) - BigInt(String(fresh.exp));
+    expect(neededExp).toBeGreaterThan(0n);
+    await adminGrantExp(seed.userId, neededExp, 'e2e first breakthrough prerequisite');
+    expect(await getCharacterMe(page)).toMatchObject({
+      realmKey: 'phamnhan',
+      realmStage: 1,
+      exp: fresh.expNext,
+    });
 
     // 3. Navigate /breakthrough → header + atPeak hint + empty history.
     await page.goto('/breakthrough');
@@ -953,9 +977,9 @@ test.describe('Golden path — full stack required', () => {
     await expect(outcomeBanner).toBeVisible({ timeout: 10_000 });
     await expect(outcomeBanner).toHaveCount(1);
 
-    // 5. Verify outcome banner internals — transition (luyenkhi/9 → next),
+    // 5. Verify outcome banner internals — transition (Phàm Nhân → next),
     //    finalChance + rngRoll + attemptIndex#1.
-    await expect(outcomeBanner).toContainText('luyenkhi/9');
+    await expect(outcomeBanner).toContainText('Phàm Nhân');
     await expect(outcomeBanner).toContainText('#1');
     // Breakdown summary collapsible (cursor-pointer text-ink-300) — verify
     // label "Chi tiết tính tỷ lệ" present (i18n breakthrough.outcome.breakdownLabel).
@@ -965,8 +989,7 @@ test.describe('Golden path — full stack required', () => {
     //    fetchHistory() refetch sau attempt → 1 row attemptIndex=1.
     await expect(historyRows).toHaveCount(1, { timeout: 10_000 });
     await expect(historyRows.first()).toContainText('#1');
-    // History row chứa transition luyenkhi/9 (fromRealm/Stage).
-    await expect(historyRows.first()).toContainText('luyenkhi/9');
+    await expect(historyRows.first()).toContainText('Phàm Nhân');
 
     // 7. Reload /breakthrough → session-only `lastOutcome` cleared (Pinia
     //    state reset on mount), nhưng history row persist từ server log.
@@ -1034,8 +1057,7 @@ test.describe('Golden path — full stack required', () => {
   test('phase 12 chapter 1 main storyline playable — phamnhan_main_01 accept → progress → claim end-to-end (PR-5)', async ({
     page,
   }) => {
-    // 1. Onboard fresh char (luyenkhi/1 default → unlock phamnhan_main_01 realm gate).
-    const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_quest_main01' });
+    await registerAndOnboard(page, { emailPrefix: 'e2e_quest_main01' });
 
     // 2. Navigate /quests → list lazy-create AVAILABLE row cho phamnhan_main_01.
     await page.goto('/quests');
@@ -1058,26 +1080,32 @@ test.describe('Golden path — full stack required', () => {
       page.locator('[data-testid="quest-status-phamnhan_main_01"]'),
     ).toContainText(/Đang thực hiện|Accepted/i, { timeout: 10_000 });
 
-    // 4. Progress talk steps via API (kind=talk; player-driven endpoint).
-    //    step_01 talk npc_lang_van_sinh, step_02 talk npc_moc_thanh_y.
     const base = process.env.E2E_API_BASE ?? 'http://localhost:3000';
-    for (const stepId of ['step_01', 'step_02']) {
-      const r = await page.request.post(`${base}/api/quests/progress`, {
-        data: { questKey: 'phamnhan_main_01', stepId },
+    const conversations = [
+      ['npc_lang_van_sinh', 'story_dlg_lang_van_sinh_admission', 'report_to_moc_thanh_y'],
+      ['npc_moc_thanh_y', 'story_dlg_moc_thanh_y_back_mountain', 'prepare_for_son_coc'],
+    ];
+    for (const [npcKey, nodeId, choiceKey] of conversations) {
+      const choice = await page.request.post(`${base}/api/story/dialogue/${npcKey}/choice`, {
+        data: { nodeId, choiceKey },
       });
-      expect(r.status(), `progress ${stepId}`).toBe(200);
-      const body = await r.json();
-      expect(body?.ok).toBe(true);
+      expect(choice.ok(), nodeId).toBe(true);
     }
 
-    // 5. Admin track kill son_thu × 3 → all steps done → auto COMPLETED.
-    await adminQuestTrack(seed.userId, {
-      kind: 'kill',
-      targetType: 'monster',
-      targetId: 'son_thu',
-      amount: 3,
-      reason: 'e2e Phase 12 PR-5 chapter 1 kill seed',
+    const start = await page.request.post(`${base}/api/combat/encounter/start`, {
+      data: { dungeonKey: 'son_coc' },
     });
+    expect(start.ok()).toBe(true);
+    let { data: { encounter } } = await start.json();
+    expect(encounter.monster.key).toBe('son_thu_lon');
+    const encounterPath = `${base}/api/combat/encounter/${encounter.id}`;
+    for (let turn = 0; turn < 12 && encounter.status === 'ACTIVE' && encounter.monsterIndex === 0; turn++) {
+      const action = await page.request.post(`${encounterPath}/action`, { data: {} });
+      expect(action.ok()).toBe(true);
+      ({ data: { encounter } } = await action.json());
+    }
+    expect(encounter.monsterIndex).toBe(1);
+    expect((await page.request.post(`${encounterPath}/abandon`, { data: {} })).ok()).toBe(true);
 
     // 6. Reload /quests → verify COMPLETED + claim button enabled.
     await page.reload();
@@ -1165,8 +1193,7 @@ test.describe('Golden path — full stack required', () => {
   test('phase 12.3 dungeon-run flow — son_coc start → next×3 → claim end-to-end with per-encounter loot render', async ({
     page,
   }) => {
-    // 1. Onboard fresh char (luyenkhi/1 default).
-    await registerAndOnboard(page, { emailPrefix: 'e2e_dungeon_run' });
+    const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_dungeon_run' });
 
     // 2. Navigate /dungeon-run → list render.
     await page.goto('/dungeon-run');
@@ -1178,6 +1205,19 @@ test.describe('Golden path — full stack required', () => {
       timeout: 10_000,
     });
     await expect(page.locator('[data-testid="dungeon-run-row-son_coc"]')).toBeVisible();
+    const start = page.getByTestId('dungeon-run-start-son_coc');
+    await expect(start).toBeDisabled();
+
+    const fresh = await getCharacterMe(page);
+    expect(fresh).toMatchObject({ realmKey: 'phamnhan', realmStage: 1 });
+    const neededExp = BigInt(String(fresh.expNext)) - BigInt(String(fresh.exp));
+    expect(neededExp).toBeGreaterThan(0n);
+    await adminGrantExp(seed.userId, neededExp, 'e2e Sơn Cốc entry prerequisite');
+    const breakthrough = await page.request.post(`${apiBase()}/api/character/breakthrough`);
+    expect(breakthrough.ok()).toBe(true);
+    expect(await getCharacterMe(page)).toMatchObject({ realmKey: 'luyenkhi', realmStage: 1, exp: '0' });
+
+    await page.reload();
     await expect(
       page.locator('[data-testid="dungeon-run-startable-son_coc"]'),
     ).toBeVisible();
@@ -1187,7 +1227,7 @@ test.describe('Golden path — full stack required', () => {
     const linhThachPre = BigInt(String(charPre.linhThach ?? '0'));
 
     // 3. Click start son_coc → POST /dungeons/son_coc/start → ACTIVE.
-    await page.locator('[data-testid="dungeon-run-start-son_coc"]').click();
+    await start.click();
     await expect(page.locator('[data-testid="dungeon-run-active"]')).toBeVisible({
       timeout: 10_000,
     });
@@ -1266,68 +1306,58 @@ test.describe('Golden path — full stack required', () => {
   });
 
   // ---------------------------------------------------------------------------
-  // 23. Sect Boss — spawn → fight → claim (API-driven).
-  // Requires: sect member with ELDER role, admin grant-currency for power.
+  // 23. Sect Boss — create a sect, then check the boss lifecycle.
   // ---------------------------------------------------------------------------
   test('spec #23 — sect boss spawn → fight → claim (API-driven)', async ({ page }) => {
-    const base = process.env.E2E_API_BASE ?? 'http://localhost:3000';
-    // Use thanh_van sect (auto-joined on onboard) — character is already MEMBER.
-    // Need a LEADER to spawn — create fresh user who creates their own sect.
+    const base = apiBase();
     const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_sectboss', sectKey: 'thanh_van' });
+    const bossUrl = `${base}/api/sect-boss`;
+    const bossKey = 'sect_boss_thu_ho_linh_mach';
+    const spawn = () => page.request.post(`${bossUrl}/spawn`, { data: { bossKey } });
 
-    // 1. Get current sect via /sect/me.
-    const meRes = await page.request.get(`${base}/api/sect/me`);
-    if (!meRes.ok()) {
-      test.skip(true, `Sect me returned ${meRes.status()} — skipping spec #23`);
-      return;
-    }
-    const meData = (await meRes.json()) as { data?: { sect?: { id?: string }; isMyLeader?: boolean } };
-    const sectId = meData.data?.sect?.id;
-    const isLeader = meData.data?.isMyLeader;
-    if (!sectId) {
-      test.skip(true, 'No sect found — skipping spec #23');
-      return;
-    }
+    const memberSpawn = await spawn();
+    expect(memberSpawn.status()).toBe(400);
+    expect((await memberSpawn.json()).error.code).toBe('NOT_ELDER_OR_LEADER');
 
-    // 2. Only LEADER can spawn — if not leader, skip gracefully.
-    if (!isLeader) {
-      test.skip(true, 'Not sect leader — cannot spawn boss, skipping spec #23');
-      return;
-    }
-
-    // 3. Spawn sect boss (LEADER can spawn).
-    const spawnRes = await page.request.post(`${base}/api/sect-boss/spawn`, {
-      data: { bossKey: 'sect_boss_thu_ho_linh_mach' },
+    const leave = await page.request.post(`${base}/api/sect/leave`);
+    expect(leave.ok(), await leave.text()).toBe(true);
+    const create = await page.request.post(`${base}/api/sect/create`, {
+      data: { name: `QA ${seed.charName}` },
     });
-    if (!spawnRes.ok()) {
-      test.skip(true, `Sect boss spawn returned ${spawnRes.status()} — skipping spec #23`);
-      return;
-    }
-    const spawnData = (await spawnRes.json()) as { data?: { boss?: { bossKey?: string; currentHp?: number } } };
-    expect(spawnData.data?.boss?.bossKey).toBe('sect_boss_thu_ho_linh_mach');
-    expect(spawnData.data?.boss?.currentHp).toBeGreaterThan(0);
+    expect(create.ok(), await create.text()).toBe(true);
+    expect((await create.json()).data.sect.isMyLeader).toBe(true);
 
-    // 4. Fight the boss.
-    const fightRes = await page.request.post(`${base}/api/sect-boss/fight`, { data: {} });
-    expect(fightRes.ok()).toBeTruthy();
-    const fightData = (await fightRes.json()) as { data?: { damage?: number; currentHp?: number } };
-    expect(fightData.data?.damage).toBeGreaterThan(0);
+    const listing = await page.request.get(`${bossUrl}/list`);
+    expect(listing.ok()).toBe(true);
+    expect((await listing.json()).data.bosses).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: bossKey, canSpawn: true }),
+    ]));
+    const spawned = await spawn();
+    expect(spawned.ok(), await spawned.text()).toBe(true);
+    const boss = (await spawned.json()).data.boss;
+    expect(boss.bossKey).toBe(bossKey);
+    expect(boss.currentHp).toBeGreaterThan(0);
 
-    // 5. Verify active boss endpoint returns correct state.
-    const activeRes = await page.request.get(`${base}/api/sect-boss/active`);
-    expect(activeRes.ok()).toBeTruthy();
-    const activeData = (await activeRes.json()) as { data?: { boss?: { bossKey?: string } | null } };
-    expect(activeData.data).toBeDefined();
+    const duplicate = await spawn();
+    expect(duplicate.status()).toBe(400);
+    expect((await duplicate.json()).error.code).toBe('BOSS_ALREADY_ACTIVE');
 
-    // 6. List bosses — verify canSpawn=false (already active).
-    const listRes = await page.request.get(`${base}/api/sect-boss/list`);
-    expect(listRes.ok()).toBeTruthy();
-    const listData = (await listRes.json()) as { data?: { bosses?: Array<{ key: string; canSpawn: boolean }> } };
-    const guardian = listData.data?.bosses?.find((b) => b.key === 'sect_boss_thu_ho_linh_mach');
-    expect(guardian).toBeDefined();
-    expect(guardian?.canSpawn).toBe(false);
+    const fight = await page.request.post(`${bossUrl}/fight`);
+    expect(fight.ok(), await fight.text()).toBe(true);
+    const hit = (await fight.json()).data;
+    expect(hit.damage).toBeGreaterThan(0);
+    expect(hit.currentHp).toBe(boss.currentHp - hit.damage);
 
-    void seed;
+    const active = await page.request.get(`${bossUrl}/active`);
+    expect(active.ok()).toBe(true);
+    expect((await active.json()).data.boss).toMatchObject({
+      bossKey, currentHp: hit.currentHp,
+      participants: [{ characterId: seed.characterId, damage: hit.damage }],
+    });
+
+    const earlyClaim = await page.request.post(`${bossUrl}/claim`);
+    expect(earlyClaim.status()).toBe(400);
+    expect((await earlyClaim.json()).error.code).toBe('BOSS_NOT_DEFEATED');
   });
 
   // ---------------------------------------------------------------------------
@@ -1335,8 +1365,16 @@ test.describe('Golden path — full stack required', () => {
   // Requires: admin grant item to seller, then post auction, verify list, cancel.
   // ---------------------------------------------------------------------------
   test('spec #24 — market V2 auction create → list → cancel (API-driven)', async ({ page }) => {
-    const base = process.env.E2E_API_BASE ?? 'http://localhost:3000';
+    const base = apiBase();
     const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_mktv2' });
+    const auctionsUrl = `${base}/api/market-v2/auctions`;
+    const availability = await page.request.get(auctionsUrl);
+    const availabilityData = await availability.json();
+    test.skip(
+      availability.status() === 503 && availabilityData.error?.code === 'FEATURE_DISABLED',
+      'Auction House feature flag is disabled',
+    );
+    expect(availability.ok(), JSON.stringify(availabilityData)).toBe(true);
 
     // 1. Admin grant item to seller.
     const adminEmail = process.env.E2E_ADMIN_EMAIL ?? 'admin@example.com';
@@ -1359,107 +1397,87 @@ test.describe('Golden path — full stack required', () => {
       await adminCtx.dispose();
     }
 
-    // 2. Verify inventory has item.
-    const inv = await listInventoryApi(page);
-    const item = inv.find((it) => (it as Record<string, unknown>).itemKey === 'huyet_chi_dan');
-    expect(item).toBeDefined();
+    const pillQuantity = async () => (await listInventoryApi(page))
+      .filter((item) => item.itemKey === 'huyet_chi_dan')
+      .reduce((quantity, item) => quantity + Number(item.qty), 0);
+    expect(await pillQuantity()).toBe(5);
 
-    // 3. Create auction.
-    const now = new Date();
-    const endsAt = new Date(now.getTime() + 3600_000).toISOString();
-    const createRes = await page.request.post(`${base}/api/market-v2/auctions`, {
+    const createRes = await page.request.post(auctionsUrl, {
       data: {
         itemKey: 'huyet_chi_dan',
         quantity: 2,
         currency: 'LINH_THACH',
-        startPrice: 100,
-        minBidStep: 10,
-        startsAt: now.toISOString(),
-        endsAt,
+        startPrice: '100',
+        minBidStep: '10',
+        durationMinutes: 60,
       },
     });
-    // Market V2 may be feature-flagged — skip gracefully if disabled (any non-2xx from flag check).
-    if (!createRes.ok()) {
-      test.skip(true, `Market V2 auction create returned ${createRes.status()} — feature flag likely disabled, skipping spec #24`);
-      return;
-    }
-    const createData = (await createRes.json()) as { data?: { auction?: { id?: string; status?: string } } };
-    const auctionId = createData.data?.auction?.id;
+    const createData = await createRes.json();
+    expect(createRes.ok(), JSON.stringify(createData)).toBe(true);
+    const auctionId = createData.data?.id;
     expect(auctionId).toBeTruthy();
-    expect(createData.data?.auction?.status).toBe('ACTIVE');
+    expect(createData.data).toMatchObject({ status: 'ACTIVE', startPrice: '100', minBidStep: '10' });
+    expect(await pillQuantity()).toBe(3);
 
-    // 4. List auctions — verify our auction appears.
-    const listRes = await page.request.get(`${base}/api/market-v2/auctions`);
+    const listRes = await page.request.get(`${auctionsUrl}?itemKey=huyet_chi_dan`);
     expect(listRes.ok()).toBeTruthy();
-    const listData = (await listRes.json()) as { data?: { auctions?: Array<{ id: string }> } };
-    const found = listData.data?.auctions?.find((a) => a.id === auctionId);
-    expect(found).toBeDefined();
+    expect((await listRes.json()).data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: auctionId, startPrice: '100', status: 'ACTIVE' }),
+    ]));
 
-    // 5. Cancel auction.
-    const cancelRes = await page.request.post(`${base}/api/market-v2/auctions/${auctionId}/cancel`, { data: {} });
+    const cancelRes = await page.request.post(`${auctionsUrl}/${auctionId}/cancel`);
     expect(cancelRes.ok()).toBeTruthy();
-    const cancelData = (await cancelRes.json()) as { data?: { auction?: { status?: string } } };
-    expect(cancelData.data?.auction?.status).toBe('CANCELLED');
+    const detailRes = await page.request.get(`${auctionsUrl}/${auctionId}`);
+    expect(detailRes.ok()).toBeTruthy();
+    expect((await detailRes.json()).data).toMatchObject({ status: 'CANCELLED', bids: [] });
 
-    void seed;
+    const claimBoxUrl = `${base}/api/market-v2/claim-box`;
+    const claimBox = await page.request.get(`${claimBoxUrl}?status=PENDING`);
+    expect(claimBox.ok()).toBeTruthy();
+    const entries = (await claimBox.json()).data as Array<{ id: string; sourceRefId: string }>;
+    const refund = entries.find((entry) => entry.sourceRefId === auctionId);
+    expect(refund).toMatchObject({ source: 'AUCTION_REFUND', itemKey: 'huyet_chi_dan', itemQty: 2 });
+    const claimUrl = `${claimBoxUrl}/${refund!.id}/claim`;
+    const claim = await page.request.post(claimUrl);
+    expect(claim.ok()).toBeTruthy();
+    expect((await claim.json()).data.status).toBe('CLAIMED');
+    const replay = await page.request.post(claimUrl);
+    expect(replay.status()).toBe(400);
+    expect((await replay.json()).error.code).toBe('ENTRY_NOT_PENDING');
+    expect(await pillQuantity()).toBe(5);
   });
 
   // ---------------------------------------------------------------------------
-  // 25. Story V2 daily quest — claim → verify CLAIMED → window expiry reset.
-  // API-driven: accept quest, admin track progress, claim, verify CLAIMED.
+  // 25. Story V2 — verify the first chapter's realm and quest gates.
   // ---------------------------------------------------------------------------
-  test('spec #25 — story V2 daily quest claim + idempotency (API-driven)', async ({ page }) => {
-    const base = process.env.E2E_API_BASE ?? 'http://localhost:3000';
+  test('spec #25 — Story V2 first chapter realm and quest gates (API-driven)', async ({ page }) => {
+    const storyUrl = `${apiBase()}/api/story/v2`;
     const seed = await registerAndOnboard(page, { emailPrefix: 'e2e_storyv2' });
 
-    // 1. List story chapters — verify endpoint works.
-    const chaptersRes = await page.request.get(`${base}/api/story-v2/chapters`);
-    // Story V2 may be feature-flagged — skip gracefully if disabled (any non-2xx).
-    if (!chaptersRes.ok()) {
-      test.skip(true, `Story V2 chapters returned ${chaptersRes.status()} — feature flag likely disabled, skipping spec #25`);
-      return;
-    }
-    const chaptersData = (await chaptersRes.json()) as { data?: { chapters?: Array<{ chapKey: string }> } };
-    expect(Array.isArray(chaptersData.data?.chapters)).toBe(true);
+    const lockedChapters = await page.request.get(`${storyUrl}/chapters`);
+    expect(lockedChapters.ok()).toBe(true);
+    expect((await lockedChapters.json()).data.chapters).toEqual([]);
+    await adminSetRealm(seed.userId, 'do_kiep', 'e2e Story V2 realm prerequisite');
 
-    // 2. List quests for chapter 1 (ch01).
-    const questsRes = await page.request.get(`${base}/api/story-v2/chapters/ch01/quests`);
-    if (!questsRes.ok()) {
-      // Chapter may not exist yet — skip gracefully.
-      test.skip(true, 'Story V2 ch01 not available — skipping spec #25');
-      return;
-    }
-    const questsData = (await questsRes.json()) as { data?: { quests?: Array<{ questKey: string; status: string }> } };
-    const quests = questsData.data?.quests ?? [];
-    expect(quests.length).toBeGreaterThan(0);
+    const chapters = await page.request.get(`${storyUrl}/chapters`);
+    expect(chapters.ok()).toBe(true);
+    expect((await chapters.json()).data.chapters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ chapKey: 'ch09' }),
+    ]));
 
-    // 3. Find a daily quest.
-    const dailyQuest = quests.find((q) => q.questKey.includes('daily'));
-    if (!dailyQuest) {
-      test.skip(true, 'No daily quest in ch01 — skipping spec #25');
-      return;
-    }
-
-    // 4. Accept the daily quest.
-    const acceptRes = await page.request.post(`${base}/api/story-v2/quests/${dailyQuest.questKey}/accept`, { data: {} });
-    // Accept may fail if already accepted — that's OK.
-    if (!acceptRes.ok() && acceptRes.status() !== 409) {
-      expect(acceptRes.ok()).toBeTruthy();
-    }
-
-    // 5. Admin track progress to complete the quest.
-    await adminQuestTrack(seed.userId, dailyQuest.questKey);
-
-    // 6. Claim the quest reward.
-    const claimRes = await page.request.post(`${base}/api/story-v2/quests/${dailyQuest.questKey}/claim`, { data: {} });
-    expect(claimRes.ok()).toBeTruthy();
-    const claimData = (await claimRes.json()) as { data?: { quest?: { status?: string } } };
-    expect(claimData.data?.quest?.status).toBe('CLAIMED');
-
-    // 7. Double-claim → 409 ALREADY_CLAIMED (idempotency).
-    const doubleClaimRes = await page.request.post(`${base}/api/story-v2/quests/${dailyQuest.questKey}/claim`, { data: {} });
-    expect(doubleClaimRes.status()).toBe(409);
-
-    void seed;
+    const questKey = 'q_ch09_main_01';
+    const accept = await page.request.post(`${storyUrl}/quests/accept`, { data: { questKey } });
+    const accepted = await accept.json();
+    test.skip(
+      accept.status() === 503 && accepted.error?.code === 'FEATURE_DISABLED',
+      'Story V2 feature flag is disabled',
+    );
+    expect(accept.status()).toBe(403);
+    expect(accepted.error.code).toBe('STORY_V2_QUEST_LOCKED_PREREQUISITE');
+    const daily = await page.request.post(`${storyUrl}/quests/accept`, {
+      data: { questKey: 'q_ch09_daily_01' },
+    });
+    expect(daily.status()).toBe(403);
+    expect((await daily.json()).error.code).toBe('STORY_V2_QUEST_LOCKED_PREREQUISITE');
   });
 });

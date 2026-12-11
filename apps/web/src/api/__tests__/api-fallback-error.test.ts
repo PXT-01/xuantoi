@@ -19,31 +19,27 @@ vi.mock('@/api/client', () => ({
   },
 }));
 
-import { i18n } from '@/i18n';
+import { getLocale, setLocale, type LocaleKey } from '@/i18n';
 import { register, login, changePassword, forgotPassword, resetPassword, logoutAll } from '@/api/auth';
 import { listNpcShop, buyFromShop } from '@/api/shop';
 import { onboard } from '@/api/character';
 
 describe('api fallback error i18n parity', () => {
-  let original: string;
+  let original: LocaleKey;
 
   beforeEach(() => {
     postMock.mockReset();
     getMock.mockReset();
-    original = (i18n.global.locale as unknown as { value: string }).value;
+    original = getLocale();
   });
 
-  afterEach(() => {
-    (i18n.global.locale as unknown as { value: string }).value = original;
-  });
+  afterEach(() => setLocale(original));
 
   // Helper: BE trả { ok: false } không có error → fallback Error fires.
   const noErrorEnvelope = { data: { ok: false } };
 
   describe('locale=vi (default)', () => {
-    beforeEach(() => {
-      (i18n.global.locale as unknown as { value: string }).value = 'vi';
-    });
+    beforeEach(() => setLocale('vi'));
 
     it.each([
       ['register', 'Đăng ký thất bại', () => register({ email: 'a@a.com', password: 'x' } as never)],
@@ -69,9 +65,7 @@ describe('api fallback error i18n parity', () => {
   });
 
   describe('locale=en', () => {
-    beforeEach(() => {
-      (i18n.global.locale as unknown as { value: string }).value = 'en';
-    });
+    beforeEach(() => setLocale('en'));
 
     it.each([
       ['register', 'Registration failed', () => register({ email: 'a@a.com', password: 'x' } as never)],
@@ -98,7 +92,7 @@ describe('api fallback error i18n parity', () => {
 
   describe('BE error precedence', () => {
     it('khi data.error có, fallback i18n KHÔNG được dùng', async () => {
-      (i18n.global.locale as unknown as { value: string }).value = 'en';
+      await setLocale('en');
       postMock.mockResolvedValueOnce({
         data: { ok: false, error: { code: 'RATE_LIMITED', message: 'too many' } },
       });

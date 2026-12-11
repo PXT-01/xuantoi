@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createI18n } from 'vue-i18n';
 import { setActivePinia, createPinia } from 'pinia';
+import { KIM_SON_TRIAL_KEY } from '@xuantoi/shared';
 import type { QuestProgressView, QuestStatus } from '@/api/quest';
 
 const fetchQuestsMock = vi.fn();
@@ -55,6 +56,7 @@ vi.mock('@/stores/toast', () => ({
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: vi.fn(), push: routerPushMock }),
+  useRoute: () => ({ query: {} }),
 }));
 
 import QuestView from '@/views/QuestView.vue';
@@ -637,7 +639,7 @@ describe('QuestView — Phase 12.8 Story Dungeon CTA', () => {
     w.unmount();
   });
 
-  it('click CTA → router.push("/story-dungeons")', async () => {
+  it('links to the required story dungeon', async () => {
     fetchStoryDungeonListMock.mockResolvedValue({
       dungeons: [sdView],
       activeRun: null,
@@ -648,8 +650,31 @@ describe('QuestView — Phase 12.8 Story Dungeon CTA', () => {
     const w = mountView();
     await flushPromises();
     await w.find('[data-testid="quest-story-dungeon-cta-q_main"]').trigger('click');
-    expect(routerPushMock).toHaveBeenCalledWith('/story-dungeons');
+    expect(routerPushMock).toHaveBeenCalledWith({ path: '/story-dungeons', query: { dungeon: 'sd_q1' } });
     w.unmount();
+  });
+
+  it('leads the Kim Đan assassination objective into the story trial', async () => {
+    const key = 'kim_dan_main_01';
+    fetchStoryDungeonListMock.mockResolvedValue({
+      dungeons: [{ ...sdView, key: KIM_SON_TRIAL_KEY, requiredQuestKey: key, combatTrial: true }],
+      activeRun: null,
+    });
+    fetchQuestsMock.mockResolvedValue([buildQuest({
+      key,
+      status: 'ACCEPTED',
+      steps: [{
+        id: 'step_02', kind: 'kill', targetType: 'monster', targetId: 'tich_thien_sat_thu',
+        count: 1, currentCount: 0, done: false, description: 'Chặn Tịch Thiên Sát Thủ.',
+      }],
+    })]);
+    const view = mountView();
+    await flushPromises();
+    await view.get(`[data-testid="quest-toggle-${key}"]`).trigger('click');
+    expect(view.find(`[data-testid="quest-step-hint-${key}-step_02"]`).exists()).toBe(false);
+    await view.get(`[data-testid="quest-story-dungeon-cta-${key}"]`).trigger('click');
+    expect(routerPushMock).toHaveBeenCalledWith({ path: '/explore/kim-son-thien-lo', query: { focus: 'kim-trial' } });
+    view.unmount();
   });
 });
 

@@ -18,7 +18,13 @@ import { PrismaService } from '../../common/prisma.service';
 const ACCESS_COOKIE = 'xt_access';
 
 const StartInput = z.object({ dungeonKey: z.string().min(1) });
-const ActionInput = z.object({ skillKey: z.string().optional() });
+const ActionInput = z.object({
+  skillKey: z.string().optional(),
+  guard: z.literal(true).optional(),
+  itemKey: z.string().min(1).max(120).optional(),
+  expectedTurn: z.number().int().nonnegative().safe().optional(),
+  expectedRevision: z.number().int().nonnegative().safe().optional(),
+});
 
 function fail(code: string, status = HttpStatus.BAD_REQUEST): never {
   throw new HttpException({ ok: false, error: { code, message: code } }, status);
@@ -58,6 +64,18 @@ export class CombatController {
     const characterId = await this.requireCharacterId(userId);
     const encounter = await this.combat.getActive(characterId);
     return { ok: true, data: { encounter } };
+  }
+
+  @Get('encounter/latest/:dungeonKey')
+  async latest(@Req() req: Request, @Param('dungeonKey') dungeonKey: string) {
+    const userId = await this.requireUserId(req);
+    const characterId = await this.requireCharacterId(userId);
+    try {
+      const encounter = await this.combat.getLatest(characterId, dungeonKey);
+      return { ok: true, data: { encounter } };
+    } catch (e) {
+      this.handleErr(e);
+    }
   }
 
   @Post('encounter/start')
@@ -115,6 +133,10 @@ export class CombatController {
       case 'SKILL_NOT_USABLE':
       case 'ALREADY_IN_FIGHT':
       case 'ENCOUNTER_ENDED':
+      case 'COMBAT_STATE_CHANGED':
+      case 'INVALID_COMBAT_ACTION':
+      case 'PILL_NOT_AVAILABLE':
+      case 'PILL_NOT_NEEDED':
       case 'CONTROLLED':
       case 'TALENT_NOT_LEARNED':
       case 'TALENT_NOT_ACTIVE':

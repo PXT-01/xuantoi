@@ -38,6 +38,7 @@ vi.mock('@/stores/toast', () => ({
 }));
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: vi.fn() }),
+  useRoute: () => ({ query: {} }),
 }));
 vi.mock('@/components/shell/AppShell.vue', () => ({
   default: { name: 'AppShellStub', template: '<div data-testid="app-shell"><slot /></div>' },

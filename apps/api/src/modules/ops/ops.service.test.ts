@@ -1,6 +1,6 @@
 /**
  * Pure-unit tests cho `OpsService.scheduleRecurring` — ghost cleanup +
- * recurring add cho BullMQ ops queue (`prune` job).
+ * recurring prune and auction settlement on the BullMQ ops queue.
  *
  * Lock-in invariants quan trọng:
  *   - Trước khi add lại job, MỌI repeatable job tên 'prune' cũ phải bị
@@ -15,7 +15,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Queue } from 'bullmq';
 import { OpsService } from './ops.service';
-import { OPS_PRUNE_INTERVAL_MS } from './ops.queue';
+import { OPS_AUCTION_INTERVAL_MS, OPS_FINALIZE_AUCTIONS, OPS_PRUNE_INTERVAL_MS } from './ops.queue';
 
 type RepeatableJob = { name: string; key: string };
 
@@ -43,13 +43,13 @@ function makeService(queue: FakeQueue): OpsService {
 }
 
 describe('OpsService.scheduleRecurring', () => {
-  it('queue rỗng: chỉ gọi add("prune", ...) đúng 1 lần với interval từ ops.queue', async () => {
+  it('schedules both prune and auction settlement at their own intervals', async () => {
     const q = makeFakeQueue();
     const svc = makeService(q);
     await svc.scheduleRecurring();
     expect(q.getRepeatableJobs).toHaveBeenCalledOnce();
     expect(q.removeRepeatableByKey).not.toHaveBeenCalled();
-    expect(q.add).toHaveBeenCalledOnce();
+    expect(q.add).toHaveBeenCalledTimes(2);
     const [name, payload, opts] = q.add.mock.calls[0];
     expect(name).toBe('prune');
     expect(payload).toEqual({});
@@ -58,6 +58,9 @@ describe('OpsService.scheduleRecurring', () => {
       removeOnComplete: { count: 10 },
       removeOnFail: { count: 10 },
     });
+    expect(q.add).toHaveBeenCalledWith(OPS_FINALIZE_AUCTIONS, {}, expect.objectContaining({
+      repeat: { every: OPS_AUCTION_INTERVAL_MS },
+    }));
   });
 
   it('có 1 prune cũ: removeRepeatableByKey gọi với key cũ trước khi add', async () => {
@@ -70,7 +73,7 @@ describe('OpsService.scheduleRecurring', () => {
     expect(q.removeRepeatableByKey).toHaveBeenCalledWith(
       'prune::repeat-key-old',
     );
-    expect(q.add).toHaveBeenCalledOnce();
+    expect(q.add).toHaveBeenCalledTimes(2);
     // Order: getRepeatableJobs → removeRepeatableByKey → add
     const callOrder = [
       ...q.getRepeatableJobs.mock.invocationCallOrder,
@@ -105,7 +108,7 @@ describe('OpsService.scheduleRecurring', () => {
     const svc = makeService(q);
     await svc.scheduleRecurring();
     expect(q.removeRepeatableByKey).not.toHaveBeenCalled();
-    expect(q.add).toHaveBeenCalledOnce();
+    expect(q.add).toHaveBeenCalledTimes(2);
   });
 
   it('mix prune + non-prune: chỉ xoá prune', async () => {

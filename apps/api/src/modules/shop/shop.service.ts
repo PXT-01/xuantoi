@@ -9,6 +9,8 @@ import {
   type ShopEntryView,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
+import { floorDecimalProduct } from '../../common/decimal-multiplier';
 import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import {
@@ -35,9 +37,7 @@ export class ShopError extends Error {
 }
 
 /**
- * M10 — Per-user buy rate limit. 30 request / 60s. Đủ cho người chơi
- * thật click mua nhanh, nhưng chặn script abuse hoặc race exploit
- * concurrent bypass `dailyLimit` qua nhiều req cùng lúc.
+ * M10 — Per-user buy rate limit. 30 request / 60s.
  */
 export const SHOP_BUY_RATE_LIMIT_WINDOW_MS = 60_000;
 export const SHOP_BUY_RATE_LIMIT_MAX = 30;
@@ -93,9 +93,7 @@ export class ShopService {
    *   IP với người khác không bị liên đới.
    * - **Per-item daily cap** (`ShopEntryDef.dailyLimit`, opt-in) — count
    *   `sum(qtyDelta)` của ItemLedger reason='SHOP_BUY' trong cửa sổ DAILY
-   *   local tz (`MISSION_RESET_TZ`). Pre-check `current + qty > dailyLimit`
-   *   → throw `SHOP_DAILY_LIMIT`. Race window có thể slip 1-2 req nhưng
-   *   rate limit chặn 30/min nên overshoot vẫn bounded.
+   *   local tz (`MISSION_RESET_TZ`). Check dưới khóa nhân vật trong transaction.
    *
    * Validate:
    * - itemKey phải có trong NPC_SHOP catalog (anti-spoof — không cho mua boss item).
@@ -145,27 +143,6 @@ export class ShopService {
     });
     if (!character) throw new ShopError('NO_CHARACTER');
 
-    // Daily limit pre-check. Count = sum(qtyDelta>0 ledger SHOP_BUY hôm nay).
-    // Refund (qty âm) không xảy ra ở shop nhưng dùng `gt: 0` để defensive.
-    const limit = shopEntry.entry.dailyLimit;
-    if (typeof limit === 'number' && limit > 0) {
-      const dayStart = startOfLocalDay(new Date(), getShopResetTz());
-      const agg = await this.prisma.itemLedger.aggregate({
-        where: {
-          characterId: character.id,
-          itemKey,
-          reason: 'SHOP_BUY',
-          qtyDelta: { gt: 0 },
-          createdAt: { gte: dayStart },
-        },
-        _sum: { qtyDelta: true },
-      });
-      const todayQty = agg._sum.qtyDelta ?? 0;
-      if (todayQty + qty > limit) {
-        throw new ShopError('SHOP_DAILY_LIMIT');
-      }
-    }
-
     const originalPrice = shopEntry.price * qty;
     const currencyKind: CurrencyKind =
       shopEntry.entry.currency === 'TIEN_NGOC'
@@ -204,16 +181,29 @@ export class ShopService {
       liveOpsDiscount = null;
     }
 
-    // finalPrice ≥ 0 luôn — nếu discount = 1 (impossible vì cap 0.5
-    // nhưng defensive), `Math.max(0, ...)` chặn negative.
-    const discountAmount =
-      discountMultiplier > 0
-        ? Math.floor(originalPrice * discountMultiplier)
-        : 0;
-    const finalPrice = Math.max(0, originalPrice - discountAmount);
+    const finalPrice = originalPrice - Number(floorDecimalProduct(BigInt(originalPrice), discountMultiplier));
 
+    const limit = shopEntry.entry.dailyLimit;
+    const dayStart = startOfLocalDay(new Date(), getShopResetTz());
     try {
       await this.prisma.$transaction(async (tx) => {
+        await lockCharacter(tx, character.id);
+        if (typeof limit === 'number' && limit > 0) {
+          const agg = await tx.itemLedger.aggregate({
+            where: {
+              characterId: character.id,
+              itemKey,
+              reason: 'SHOP_BUY',
+              refType: 'NPC_SHOP',
+              qtyDelta: { gt: 0 },
+              createdAt: { gte: dayStart },
+            },
+            _sum: { qtyDelta: true },
+          });
+          if ((agg._sum.qtyDelta ?? 0) + qty > limit) {
+            throw new ShopError('SHOP_DAILY_LIMIT');
+          }
+        }
         if (finalPrice > 0) {
           await this.currency.applyTx(tx, {
             characterId: character.id,

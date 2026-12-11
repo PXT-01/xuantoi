@@ -7,7 +7,9 @@ import {
   SPIRITUAL_ROOT_GRADES,
   STAMINA_REGEN_PER_TICK,
   cultivationRateForRealm,
+  advanceRealmStages,
   expCostForStage,
+  nextRealm,
   getSpiritualRootGradeDef,
   type CultivateTickPayload,
   type SpiritualRootGrade,
@@ -288,22 +290,13 @@ export class CultivationProcessor extends WorkerHost {
           }
 
           const grantedGain = cap.grantedExp;
-          let exp = c.exp + grantedGain;
-          let realmKey = c.realmKey;
-          let realmStage = c.realmStage;
-          let brokeThrough = false;
-
-          let stageCost = expCostForStage(realmKey, realmStage);
-          while (stageCost !== null && exp >= stageCost && realmStage < 9) {
-            exp -= stageCost;
-            realmStage += 1;
-            brokeThrough = true;
-            stageCost = expCostForStage(realmKey, realmStage);
-          }
+          const { exp, realmStage, advanced: brokeThrough } =
+            advanceRealmStages(c.realmKey, c.realmStage, c.exp + grantedGain);
 
           const updateResult = await tx.character.updateMany({
             where: {
               id: c.id,
+              realmKey: c.realmKey,
               exp: c.exp,
               realmStage: c.realmStage,
               cultivating: true,
@@ -385,7 +378,7 @@ export class CultivationProcessor extends WorkerHost {
             Number(txOutcome.grantedGain),
           );
           if (brokeThrough) {
-            await this.missions.track(c.id, 'BREAKTHROUGH', 1);
+            await this.missions.track(c.id, 'BREAKTHROUGH', 1, { periodOnly: true });
           }
           if (this.achievements) {
             await this.achievements.trackEvent(
@@ -412,7 +405,7 @@ export class CultivationProcessor extends WorkerHost {
           );
         }
 
-        const expNext = expCostForStage(realmKey, realmStage);
+        const expNext = nextRealm(realmKey) ? expCostForStage(realmKey, realmStage) : 0n;
         const payload: CultivateTickPayload = {
           characterId: c.id,
           expGained: txOutcome.grantedGain.toString(),

@@ -23,7 +23,9 @@ import {
   MAX_ADMIN_GRANT_LINH_THACH,
   MAX_ADMIN_GRANT_TIEN_NGOC,
   MIN_REASON_LENGTH,
+  missionsByPeriod,
 } from '@xuantoi/shared';
+import { getMissionResetTz } from '../mission/mission.service';
 
 /** Reason mà reward log dup phải bị flag — mỗi reason chỉ được 1 row /
  *  (characterId, refType, refId).
@@ -146,6 +148,9 @@ export async function checkSystemGiftDuplicates(
 export async function checkRewardLogDuplicates(
   prisma: AnyPrisma,
 ): Promise<IntegrityFinding[]> {
+  const dailyMissionKeys = missionsByPeriod('DAILY').map(({ key }) => key);
+  const weeklyMissionKeys = missionsByPeriod('WEEKLY').map(({ key }) => key);
+  const resetTz = getMissionResetTz();
   const dupes = await prisma.$queryRaw<
     Array<{
       characterId: string;
@@ -162,12 +167,18 @@ export async function checkRewardLogDuplicates(
       "reason",
       "refType",
       "refId",
-      COUNT(*)::int AS c
+      COUNT(*)::int AS c,
+      CASE
+        WHEN "reason" = 'MISSION_CLAIM' AND "refId" = ANY(${dailyMissionKeys}::text[])
+          THEN date_trunc('day', timezone(${resetTz}, "createdAt" AT TIME ZONE 'UTC'))
+        WHEN "reason" = 'MISSION_CLAIM' AND "refId" = ANY(${weeklyMissionKeys}::text[])
+          THEN date_trunc('week', timezone(${resetTz}, "createdAt" AT TIME ZONE 'UTC'))
+      END AS mission_bucket
     FROM "CurrencyLedger"
     WHERE "reason" = ANY(${CLAIM_ONLY_LEDGER_REASONS as readonly string[]}::text[])
       AND "refType" IS NOT NULL
       AND "refId" IS NOT NULL
-    GROUP BY "characterId", "currency", "reason", "refType", "refId"
+    GROUP BY "characterId", "currency", "reason", "refType", "refId", mission_bucket
     HAVING COUNT(*) > 1
     LIMIT 50
   `;

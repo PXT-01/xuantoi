@@ -2,16 +2,14 @@
  * Phase 17.5 — k6 WebSocket baseline.
  *
  * Verify `/ws` Socket.IO gateway: connect → authenticate (cookie
- * `xt_access`) → join `world` room → wait for any frame → disconnect
+ * `xt_access`) → application ping/ack → hold the socket → disconnect
  * cleanly. Default 5 VU × 20s — đủ tạo baseline connect success rate.
  *
  * **CHÚ Ý**: API `/ws` dùng socket.io protocol; k6 hỗ trợ WebSocket
  * native nhưng KHÔNG handle socket.io handshake (engine.io v4). Script
  * này dùng raw WebSocket vào engine.io endpoint
- * `/ws/?EIO=4&transport=websocket` và parse 1-2 frame đầu (open packet
- * `0{...}`, message `40`, ...). Đủ để verify gateway accept connection
- * + auth cookie. Full message exchange (gửi/nhận event business) cần
- * load test engine khác (vd Artillery với engine.io plugin).
+ * `/ws/?EIO=4&transport=websocket` rồi gửi Socket.IO CONNECT và ping.
+ * Yêu cầu pong từ app và socket giữ kết nối trong cửa sổ đo.
  *
  * Run:
  *   BASE_URL=http://localhost:3000 \
@@ -33,6 +31,7 @@
  *   AUTH_TOKEN      — JWT cookie value `xt_access`. Skip login nếu có.
  *   VUS             — số VU đồng thời, default 5.
  *   DURATION        — duration string k6, default '20s'.
+ *   HOLD_MS         — giữ socket mở bao lâu mỗi iteration, default 2000.
  *
  * Threshold gợi ý closed beta:
  *   - WS connect success rate > 95%.
@@ -42,8 +41,8 @@
  */
 import http from 'k6/http';
 import ws from 'k6/ws';
-import { check, fail } from 'k6';
-import { Counter, Rate } from 'k6/metrics';
+import { check, fail, sleep } from 'k6';
+import { Counter, Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const WS_URL = (__ENV.WS_URL || BASE_URL.replace(/^http/, 'ws')).replace(/\/$/, '');
@@ -53,9 +52,11 @@ const AUTH_TOKEN = __ENV.AUTH_TOKEN || '';
 
 const VUS = parseInt(__ENV.VUS || '5', 10);
 const DURATION = __ENV.DURATION || '20s';
+const HOLD_MS = parseInt(__ENV.HOLD_MS || '2000', 10);
 
 const wsConnectFail = new Counter('xt_ws_connect_failures');
 const wsConnectSuccess = new Rate('xt_ws_connect_success_rate');
+const wsAckTime = new Trend('xt_ws_ack_ms', true);
 
 export const options = {
   vus: VUS,
@@ -63,6 +64,7 @@ export const options = {
   thresholds: {
     'xt_ws_connect_success_rate': ['rate>0.95'],
     'xt_ws_connect_failures': ['count<20'],
+    'xt_ws_ack_ms': ['p(95)<1000'],
   },
 };
 
@@ -98,41 +100,48 @@ export default function (data) {
     tags: { endpoint: 'ws_connect' },
   };
 
+  let acknowledged = false;
+  let completedHold = false;
+  let failed = false;
+  const startedAt = Date.now();
   const res = ws.connect(url, params, function (socket) {
-    let opened = false;
     socket.on('open', function open() {
-      opened = true;
-      // engine.io upgrade probe: gửi `2probe` để kích hoạt handshake.
-      // Một số deployment không cần, default OK với welcome frame `0`.
       socket.setTimeout(function () {
+        completedHold = true;
         socket.close();
-      }, 2000);
+      }, HOLD_MS);
     });
 
-    socket.on('message', function (_msg) {
-      // Bất cứ frame nào nhận được = gateway accept connection. Có
-      // thể là `0{...}` (open) hoặc `40` (connect ack) hoặc `42[...]`
-      // (event). Đếm là success.
-    });
-
-    socket.on('error', function (_e) {
-      // Network error — counter sẽ ghi qua check.
-    });
-
-    socket.on('close', function () {
-      check(opened, { 'ws: opened ít nhất 1 lần': (v) => v === true });
-      if (opened) {
-        wsConnectSuccess.add(1);
-      } else {
-        wsConnectSuccess.add(0);
-        wsConnectFail.add(1);
+    socket.on('message', function (message) {
+      if (message.startsWith('0')) {
+        socket.send('40');
+      } else if (message === '2') {
+        socket.send('3');
+      } else if (message.startsWith('40')) {
+        socket.send('420["ping",{}]');
+      } else if (message.startsWith('430')) {
+        try {
+          acknowledged = JSON.parse(message.slice(3))[0]?.type === 'pong';
+          if (acknowledged) wsAckTime.add(Date.now() - startedAt);
+        } catch {
+          failed = true;
+          socket.close();
+        }
+      } else if (message.startsWith('42["error",') || message.startsWith('41') || message.startsWith('44')) {
+        failed = true;
+        socket.close();
       }
+    });
+
+    socket.on('error', function () {
+      failed = true;
     });
   });
 
-  if (!res || res.status >= 400) {
-    wsConnectSuccess.add(0);
-    wsConnectFail.add(1);
-  }
+  const success = Boolean(res && res.status === 101 && acknowledged && completedHold && !failed);
+  wsConnectSuccess.add(success ? 1 : 0);
+  wsConnectFail.add(success ? 0 : 1);
   check(res, { 'ws: handshake status 101': (r) => r && r.status === 101 });
+  check(success, { 'ws: ứng dụng pong và giữ kết nối đến hết cửa sổ': (ok) => ok });
+  if (!success) sleep(1);
 }

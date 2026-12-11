@@ -271,7 +271,7 @@ export function mapV1MonsterTypeToV2(
 /**
  * Quyết định auto-battle có được phép vs monster này.
  *
- * Rule (xem `docs/phase-26-5-world-content-v2-plan.md` §Auto farm rule):
+ * Quy tắc auto-battle. Xem `docs/BALANCE_MODEL.md` (World Content V2).
  *
  *   canAutoBattle =
  *     monsterType === 'NORMAL'

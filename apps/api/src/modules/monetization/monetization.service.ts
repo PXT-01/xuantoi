@@ -416,21 +416,15 @@ export class MonetizationService {
           });
         }
         if (reward.key === 'tienNgocKhoa') {
-          await tx.character.update({
-            where: { id: characterId },
-            data: { tienNgocKhoa: { increment: reward.qty } },
-          });
-          await tx.currencyLedger.create({
-            data: {
-              characterId,
-              currency: CurrencyKind.TIEN_NGOC,
-              delta: BigInt(reward.qty),
-              reason: meta.reason,
-              refType: meta.refType,
-              refId: meta.refId,
-              meta: { ...meta.meta, locked: true },
-              actorUserId: meta.actorUserId,
-            },
+          await this.currency.applyTx(tx, {
+            characterId,
+            currency: CurrencyKind.TIEN_NGOC_KHOA,
+            delta: BigInt(reward.qty),
+            reason: meta.reason,
+            refType: meta.refType,
+            refId: meta.refId,
+            meta: { ...meta.meta, locked: true },
+            actorUserId: meta.actorUserId,
           });
         }
       }

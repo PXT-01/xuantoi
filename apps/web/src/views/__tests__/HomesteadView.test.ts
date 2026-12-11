@@ -10,6 +10,7 @@ const harvestMock = vi.fn();
 const startGardenMock = vi.fn();
 const claimGardenMock = vi.fn();
 const toastPushMock = vi.fn();
+const authState = reactive({ user: null as { id: string } | null });
 
 const homesteadState = reactive({
   loading: false,
@@ -110,7 +111,10 @@ const homesteadState = reactive({
 });
 
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { id: 'u1' } }),
+  useAuthStore: () => ({
+    get user() { return authState.user; },
+    hydrate: async () => { authState.user = { id: 'u1' }; },
+  }),
 }));
 vi.mock('@/stores/homestead', () => ({
   useHomesteadStore: () => homesteadState,
@@ -132,6 +136,8 @@ const i18n = createI18n({
       common: { refresh: 'Làm mới' },
       homestead: {
         title: 'Động Phủ',
+        map: { open: 'Bản đồ Động Phủ' },
+        plotState: { EMPTY: 'Trống', GROWING: 'Đang lớn', READY: 'Có thể nhận', PROCESSING: 'Đang sản xuất' },
         subtitle: 'sub',
         loading: 'Đang tải',
         empty: 'Trống',
@@ -171,10 +177,11 @@ const i18n = createI18n({
 });
 
 function mountView() {
-  return mount(HomesteadView, { global: { plugins: [i18n] } });
+  return mount(HomesteadView, { global: { plugins: [i18n], stubs: ['RouterLink'] } });
 }
 
 beforeEach(() => {
+  authState.user = null;
   homesteadState.loading = false;
   homesteadState.lastError = null;
   homesteadState.activeTab = 'fields';
@@ -193,6 +200,7 @@ describe('HomesteadView', () => {
     await flushPromises();
     expect(wrapper.find('[data-testid="homestead-page"]').text()).toContain('Động Phủ');
     expect(wrapper.findAll('[data-testid^="homestead-field-"]')).toHaveLength(2);
+    expect(loadMock).toHaveBeenCalled();
   });
 
   it('plants and harvests field slots through store actions', async () => {

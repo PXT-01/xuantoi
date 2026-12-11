@@ -13,6 +13,7 @@ import { RealtimeService } from '../realtime/realtime.service';
  *  2. FE có thể luôn fallback `GET /mission/list` để chốt lại nếu cần.
  *  3. Tránh tạo timer thường trú trong service không có lifecycle quản lý.
  *
+ * Claim đã commit phát ngay và không ảnh hưởng throttle tiến độ.
  * `now()` có thể inject để test dễ mock thời gian (không cần fake-timers).
  */
 @Injectable()
@@ -31,10 +32,12 @@ export class MissionWsEmitter {
    */
   pushProgress(userId: string, payload: MissionProgressFramePayload): boolean {
     if (payload.changes.length === 0) return false;
-    const t = this.now();
-    const last = this.lastEmitMs.get(userId) ?? 0;
-    if (t - last < this.throttleMs) return false;
-    this.lastEmitMs.set(userId, t);
+    if (!payload.changes.some((change) => change.claim)) {
+      const t = this.now();
+      const last = this.lastEmitMs.get(userId) ?? 0;
+      if (t - last < this.throttleMs) return false;
+      this.lastEmitMs.set(userId, t);
+    }
     this.realtime.emitToUser(userId, 'mission:progress', payload);
     return true;
   }

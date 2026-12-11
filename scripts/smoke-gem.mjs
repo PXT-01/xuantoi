@@ -4,23 +4,24 @@
  *
  * Cover negative path:
  *   1. POST /character/gem/socket (no auth)    → 401 UNAUTHENTICATED.
- *   2. POST /_auth/register                      — fresh user.
- *   3. POST /character/gem/combine (no auth)   → 401 UNAUTHENTICATED.
+ *   2. POST /character/gem/combine (no auth)   → 401 UNAUTHENTICATED.
+ *   3. POST /_auth/register                      — fresh user.
  *   4. POST /character/gem/socket (no char)    → 404 NO_CHARACTER.
  *   5. POST /character/onboard                   — create character.
  *   6. POST /character/gem/socket {}            → 400 INVALID_INPUT.
  *   7. POST /character/gem/unsocket {}          → 400 INVALID_INPUT.
  *   8. POST /character/gem/combine {}           → 400 INVALID_INPUT.
- *   9. POST /character/gem/combine { bad key }  → 409 INSUFFICIENT_QTY.
- *  10. POST /character/gem/socket { fake ids }  → 404 GEM_NOT_FOUND / EQUIPMENT_NOT_FOUND.
- *  11. Logout + POST /character/gem/combine     → 401.
+ *   9. POST /character/gem/combine (no gems)    → 409 INSUFFICIENT_QTY.
+ *  10. POST /character/gem/socket { fake id }   → 404 EQUIPMENT_NOT_FOUND.
  *
  * Cover positive path (admin grant-gem → combine 3→1):
- *  12. Admin login → grant 3× gem_kim_pham.
- *  13. Admin logout → restore player.
- *  14. GET /character/inventory — verify gem_kim_pham qty = 3.
- *  15. POST /character/gem/combine { srcGemKey: gem_kim_pham } → verify next-tier.
- *  16. GET /character/inventory — verify gem_kim_linh qty = 1, gem_kim_pham = 0.
+ *  11. Admin login → grant 3× gem_kim_pham.
+ *  12. Admin logout → restore player.
+ *  13. GET /inventory — verify gem_kim_pham qty = 3.
+ *  14. POST /character/gem/combine → verify next-tier.
+ *  15. Retry with exhausted gems → 409 INSUFFICIENT_QTY.
+ *  16. GET /inventory — verify gem_kim_linh qty = 1, gem_kim_pham = 0.
+ *  17. Logout + POST /character/gem/combine → 401.
  *
  * Chạy: pnpm smoke:gem
  *
@@ -217,7 +218,17 @@ async function main() {
     assert(r.body?.error?.code === 'UNAUTHENTICATED', `expect UNAUTHENTICATED, got ${r.body?.error?.code}`);
   });
 
-  // 2. Register fresh user.
+  // 2. POST /gem/combine chưa auth → 401.
+  await step('gem/combine — 401 UNAUTHENTICATED khi chưa register', async () => {
+    const r = await http('/api/character/gem/combine', {
+      method: 'POST',
+      body: { srcGemKey: 'gem_kim_pham' },
+    });
+    assertStatus(r, 401, 'gem/combine unauth');
+    assert(r.body?.error?.code === 'UNAUTHENTICATED', `expect UNAUTHENTICATED, got ${r.body?.error?.code}`);
+  });
+
+  // 3. Register fresh user.
   const email = randomEmail();
   const password = randomPassword();
   state.email = email;
@@ -230,16 +241,6 @@ async function main() {
     if (!r.body?.ok) throw new Error(`register: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     state.userId = r.body?.data?.user?.id;
     assert(state.userId, 'register: missing user.id');
-  });
-
-  // 3. POST /gem/combine chưa auth → 401.
-  await step('gem/combine — 401 UNAUTHENTICATED khi chưa register', async () => {
-    const r = await http('/api/character/gem/combine', {
-      method: 'POST',
-      body: { srcGemKey: 'gem_kim_pham' },
-    });
-    assertStatus(r, 401, 'gem/combine unauth');
-    assert(r.body?.error?.code === 'UNAUTHENTICATED', `expect UNAUTHENTICATED, got ${r.body?.error?.code}`);
   });
 
   // 4. POST /gem/socket khi chưa onboard → 404 NO_CHARACTER.
@@ -313,37 +314,24 @@ async function main() {
       body: { equipmentInventoryItemId: 'nonexistent-id-12345', gemKey: 'gem_kim_pham' },
     });
     assertStatus(r, 404, 'gem/socket fake-equip');
-    assert(
-      r.body?.error?.code === 'EQUIPMENT_NOT_FOUND' || r.body?.error?.code === 'GEM_NOT_FOUND',
-      `expect EQUIPMENT_NOT_FOUND|GEM_NOT_FOUND, got ${r.body?.error?.code}`,
-    );
-  });
-
-  // 11. Logout + gem/combine → 401.
-  await step('logout + gem/combine — 401 UNAUTHENTICATED post-logout', async () => {
-    const logout = await http('/api/_auth/logout', { method: 'POST' });
-    assertStatus(logout, [200, 204], 'logout');
-    const r = await http('/api/character/gem/combine', {
-      method: 'POST',
-      body: { srcGemKey: 'gem_kim_pham' },
-    });
-    assertStatus(r, 401, 'gem/combine post-logout');
-    assert(r.body?.error?.code === 'UNAUTHENTICATED', `expect UNAUTHENTICATED, got ${r.body?.error?.code}`);
+    assert(r.body?.error?.code === 'EQUIPMENT_NOT_FOUND', `expect EQUIPMENT_NOT_FOUND, got ${r.body?.error?.code}`);
   });
 
   // =============================================================================
   // Positive path — admin grant gems → combine 3→1 → verify inventory.
   // =============================================================================
 
-  // 12. Snapshot player cookies + admin login → grant 3× gem_kim_pham.
+  // 11. Snapshot player cookies + admin login → grant 3× gem_kim_pham.
   const playerSnapshot = snapshotCookies();
   await step('admin login + grant 3× gem_kim_pham', async () => {
+    cookieJar.clear();
     const login = await http('/api/_auth/login', {
       method: 'POST',
       body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     });
     assertStatus(login, 200, 'admin login');
     assert(login.body?.ok, `admin login: ok=false body=${JSON.stringify(login.body).slice(0, 200)}`);
+    assert(login.body?.data?.user?.role === 'ADMIN', 'admin login must return ADMIN');
 
     const grant = await http(`/api/admin/users/${state.userId}/grant-gem`, {
       method: 'POST',
@@ -353,29 +341,29 @@ async function main() {
     assert(grant.body?.ok, `admin grant-gem: ok=false body=${JSON.stringify(grant.body).slice(0, 200)}`);
   });
 
-  // 13. Admin logout + restore player cookies.
+  // 12. Admin logout + restore player cookies.
   await step('admin logout + restore player', async () => {
     const r = await http('/api/_auth/logout', { method: 'POST' });
     assertStatus(r, [200, 204], 'admin logout');
     restoreCookies(playerSnapshot);
   });
 
-  // 14. GET /character/inventory — verify gem_kim_pham qty = 3.
+  // 13. GET /inventory — verify gem_kim_pham qty = 3.
   /** @param {string} gemKey @returns {Promise<number>} */
   async function getGemQty(gemKey) {
-    const r = await http('/api/character/inventory');
-    assertStatus(r, 200, 'GET /character/inventory');
-    const items = r.body?.data?.items ?? r.body?.data?.inventory ?? [];
-    const row = items.find((i) => i.itemKey === gemKey);
-    return row ? row.qty : 0;
+    const r = await http('/api/inventory');
+    assertStatus(r, 200, 'GET /inventory');
+    const items = r.body?.data?.items;
+    assert(r.body?.ok === true && Array.isArray(items), 'inventory: expected data.items');
+    return items.filter((i) => i.itemKey === gemKey).reduce((qty, i) => qty + i.qty, 0);
   }
 
-  await step('GET /character/inventory — gem_kim_pham qty = 3', async () => {
+  await step('GET /inventory — gem_kim_pham qty = 3', async () => {
     const qty = await getGemQty('gem_kim_pham');
     assert(qty === 3, `expect gem_kim_pham qty=3, got ${qty}`);
   });
 
-  // 15. POST /character/gem/combine { srcGemKey: gem_kim_pham } → verify next-tier.
+  // 14. POST /character/gem/combine { srcGemKey: gem_kim_pham } → verify next-tier.
   await step('POST /character/gem/combine — 3× gem_kim_pham → 1× gem_kim_linh', async () => {
     const r = await http('/api/character/gem/combine', {
       method: 'POST',
@@ -383,18 +371,40 @@ async function main() {
     });
     assertStatus(r, 200, 'gem/combine positive');
     assert(r.body?.ok, `gem/combine: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
-    const data = r.body?.data;
+    const data = r.body?.data?.combine;
+    assert(data?.srcGemKey === 'gem_kim_pham', `expect srcGemKey=gem_kim_pham, got ${data?.srcGemKey}`);
     assert(data?.resultGemKey === 'gem_kim_linh', `expect resultGemKey=gem_kim_linh, got ${data?.resultGemKey}`);
     assert(data?.srcQtyConsumed === 3, `expect srcQtyConsumed=3, got ${data?.srcQtyConsumed}`);
     assert(data?.resultQtyGained === 1, `expect resultQtyGained=1, got ${data?.resultQtyGained}`);
   });
 
-  // 16. GET /character/inventory — verify gem_kim_linh qty = 1, gem_kim_pham = 0.
-  await step('GET /character/inventory — gem_kim_linh=1, gem_kim_pham=0', async () => {
+  await step('gem/combine — 409 INSUFFICIENT_QTY after consuming the input gems', async () => {
+    const r = await http('/api/character/gem/combine', {
+      method: 'POST',
+      body: { srcGemKey: 'gem_kim_pham' },
+    });
+    assertStatus(r, 409, 'gem/combine exhausted');
+    assert(r.body?.error?.code === 'INSUFFICIENT_QTY', `expect INSUFFICIENT_QTY, got ${r.body?.error?.code}`);
+  });
+
+  // 16. GET /inventory — verify gem_kim_linh qty = 1, gem_kim_pham = 0.
+  await step('GET /inventory — gem_kim_linh=1, gem_kim_pham=0', async () => {
     const phamQty = await getGemQty('gem_kim_pham');
     assert(phamQty === 0, `expect gem_kim_pham qty=0 after combine, got ${phamQty}`);
     const linhQty = await getGemQty('gem_kim_linh');
     assert(linhQty === 1, `expect gem_kim_linh qty=1 after combine, got ${linhQty}`);
+  });
+
+  // 17. Logout + gem/combine → 401.
+  await step('logout + gem/combine — 401 UNAUTHENTICATED post-logout', async () => {
+    const logout = await http('/api/_auth/logout', { method: 'POST' });
+    assertStatus(logout, [200, 204], 'logout');
+    const r = await http('/api/character/gem/combine', {
+      method: 'POST',
+      body: { srcGemKey: 'gem_kim_pham' },
+    });
+    assertStatus(r, 401, 'gem/combine post-logout');
+    assert(r.body?.error?.code === 'UNAUTHENTICATED', `expect UNAUTHENTICATED, got ${r.body?.error?.code}`);
   });
 
   // -----------------------------------------------------------------------------

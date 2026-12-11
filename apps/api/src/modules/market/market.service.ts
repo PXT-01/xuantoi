@@ -14,6 +14,8 @@ import { MissionService } from '../mission/mission.service';
 import { AchievementService } from '../character/achievement.service';
 import { MarketTradeAbuseService } from '../admin-market-abuse/market-trade-abuse.service';
 import { createModuleLogger } from '../../common/logger.helper';
+import { lockCharacter } from '../../common/character-lock';
+import { tradableInventoryState } from '../inventory/tradable-inventory';
 
 class MarketError extends Error {
   constructor(
@@ -22,6 +24,7 @@ class MarketError extends Error {
       | 'INVENTORY_ITEM_NOT_FOUND'
       | 'ITEM_NOT_FOUND'
       | 'ITEM_EQUIPPED'
+      | 'ITEM_NOT_TRADABLE'
       | 'INVALID_QTY'
       | 'INVALID_PRICE'
       | 'PRICE_TOO_LOW'
@@ -159,6 +162,7 @@ export class MarketService {
     // Re-load + lock-style validate inv qty/equip status TRONG transaction để
     // tránh TOCTOU khi 2 request đồng thời cùng inventoryItemId.
     const { listing, item } = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
       const inv = await tx.inventoryItem.findUnique({
         where: { id: input.inventoryItemId },
       });
@@ -166,8 +170,16 @@ export class MarketService {
         throw new MarketError('INVENTORY_ITEM_NOT_FOUND');
       }
       if (inv.equippedSlot) throw new MarketError('ITEM_EQUIPPED');
+      const eligible = await tx.inventoryItem.findFirst({
+        where: { ...tradableInventoryState, id: inv.id },
+        select: { id: true },
+      });
+      if (!eligible) throw new MarketError('ITEM_NOT_TRADABLE');
       const itemDef = itemByKey(inv.itemKey);
       if (!itemDef) throw new MarketError('ITEM_NOT_FOUND');
+      if (itemDef.bindOnPickup || itemDef.marketTradeable === false) {
+        throw new MarketError('ITEM_NOT_TRADABLE');
+      }
       if (input.qty > inv.qty) throw new MarketError('INVALID_QTY');
 
       // Phase 16.6 — Market Price Band check. Reject listing có
@@ -184,13 +196,13 @@ export class MarketService {
       if (inv.qty - input.qty <= 0) {
         // Xoá row, ràng buộc qty cũ phải khớp để invalidate concurrent updater.
         const del = await tx.inventoryItem.deleteMany({
-          where: { id: inv.id, qty: inv.qty },
+          where: { ...tradableInventoryState, id: inv.id, qty: inv.qty },
         });
         if (del.count === 0) throw new MarketError('INVALID_QTY');
       } else {
         // Atomic decrement với guard qty đủ.
         const upd = await tx.inventoryItem.updateMany({
-          where: { id: inv.id, qty: { gte: input.qty } },
+          where: { ...tradableInventoryState, id: inv.id, qty: { gte: input.qty } },
           data: { qty: { decrement: input.qty } },
         });
         if (upd.count === 0) throw new MarketError('INVALID_QTY');

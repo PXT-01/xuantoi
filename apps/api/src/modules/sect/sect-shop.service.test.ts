@@ -216,6 +216,19 @@ describe('SectShopService.buy — error paths', () => {
     expect(afterBal).toBe(beforeBal);
   });
 
+  it.each([
+    ['sect_shop_huyet_chi_dan', 3, 'DAILY_LIMIT'],
+    ['sect_shop_co_thien_dan', 2, 'WEEKLY_LIMIT'],
+  ] as const)('serializes capped purchases of %s', async (entryKey, qty, code) => {
+    const member = await makeMember();
+    const results = await Promise.allSettled([
+      svc.buy(member.userId, entryKey, qty), svc.buy(member.userId, entryKey, qty),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({ reason: { code } });
+    expect(await prisma.sectShopPurchase.count({ where: { characterId: member.characterId, entryKey } })).toBe(1);
+  });
+
   it('NON_STACKABLE_QTY_GT_1: stackable=false item mua qty=2 reject sớm — KHÔNG CAS, không trừ', async () => {
     // Catalog hiện tại không có entry non-stackable; force qua mock
     // `itemByKey` để cover defensive code path. Production catalog stable

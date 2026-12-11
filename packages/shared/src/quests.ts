@@ -59,6 +59,14 @@ export type QuestKind = 'main' | 'realm' | 'sect' | 'npc' | 'grind' | 'side' | '
  */
 export type QuestStepKind = 'kill' | 'collect' | 'talk' | 'explore' | 'choice';
 
+export interface QuestChoiceOption {
+  key: string;
+  labelVi: string;
+  labelEn: string;
+  consequenceVi: string;
+  consequenceEn: string;
+}
+
 export interface QuestStepDef {
   /** Step id unique trong cùng quest, format `step_<seq>`. */
   id: string;
@@ -71,6 +79,8 @@ export interface QuestStepDef {
   count: number;
   /** Mô tả step cho UI (Vietnamese). */
   description: string;
+  descriptionEn?: string;
+  choiceOptions?: readonly QuestChoiceOption[];
 }
 
 /**
@@ -114,8 +124,10 @@ export interface QuestDef {
   key: string;
   /** Display name (Vietnamese). */
   name: string;
+  nameEn?: string;
   /** Description / flavor text cho UI quest list. */
   description: string;
+  descriptionEn?: string;
   kind: QuestKind;
   /**
    * Realm gate — match `REALMS[].key`. Player phải đạt realm này (order >= `requiredRealmOrder`)
@@ -143,8 +155,10 @@ export interface QuestDef {
   nextQuestKey?: string | null;
   /** Optional player-facing objective summary for journal UI. */
   objective?: string;
+  objectiveEn?: string;
   /** Optional requirement summary for journal UI. */
   requirement?: string;
+  requirementEn?: string;
   /** Optional NPC where quest starts; defaults to giverNpcKey. */
   startNpcKey?: string;
   /** Optional NPC where quest ends; defaults to giverNpcKey. */
@@ -174,8 +188,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'phamnhan_main_01',
     name: 'Hoa Thiên Tuyển Đồ',
-    description:
-      'Lăng Vân Sinh chưởng môn nhận con vào ngoại môn. Bị coi thường vì căn cơ yếu — chứng minh bằng hành động.',
+    description: 'Lăng Vân Sinh cho con thử việc ở ngoại môn. Mộc Thanh Y dẫn con ra Sơn Cốc, nơi Sơn Thử đang phá lối chuyển thuốc của tông môn.',
+    descriptionEn: 'Ling Yunsheng offers you an outer-sect trial. Mu Qingyi takes you to Mountain Valley, where rodents have cut off the sect’s medicine route.',
     kind: 'main',
     realmKey: 'phamnhan',
     requiredRealmOrder: 0,
@@ -204,8 +218,9 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'son_thu',
-        count: 3,
-        description: 'Đánh bại 3 Sơn Thử ở hậu sơn — chứng minh thực lực.',
+        count: 1,
+        description: 'Hạ Sơn Thử đang chặn lối vận thuốc ở Sơn Cốc.',
+        descriptionEn: 'Defeat the rodent blocking the medicine route in Mountain Valley.',
       },
     ],
     rewards: {
@@ -244,7 +259,7 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'region',
         targetId: 'hoa_thien_hau_son',
         count: 1,
-        description: 'Vào Hậu Sơn Hoa Thiên Môn.',
+        description: 'Xin Lăng Vân Sinh cho phép vào Hậu Sơn.',
       },
       {
         id: 'step_02',
@@ -265,7 +280,8 @@ export const QUESTS: readonly QuestDef[] = [
     ],
     rewards: {
       linhThach: 50,
-      exp: 100,
+      exp: 150,
+      items: [{ itemKey: 'co_thien_dan', qty: 1 }],
       // Phase 12.10.B — Lăng Vân Sinh tin tưởng giao tìm Hạt Giống → +affinity.
       affinity: [{ npcKey: 'npc_lang_van_sinh', delta: 3 }],
     },
@@ -274,9 +290,9 @@ export const QUESTS: readonly QuestDef[] = [
   },
   {
     key: 'phamnhan_sect_01',
-    name: 'Quét Lá Hậu Sơn',
-    description:
-      'Mộc Thanh Y giao việc quét lá — kiểm tra tâm tính + dạy quy củ tông môn.',
+    name: 'Hòm Thuốc Cho Đội Gác',
+    description: 'Chuyến đi Sơn Cốc cho thấy hòm thuốc của đội trực đã cạn. Mộc Thanh Y nhờ con bổ sung một liều cho người gác đường.',
+    descriptionEn: 'The valley patrol’s medicine chest is empty. Mu Qingyi asks you to replenish a dose for the road wardens.',
     kind: 'sect',
     realmKey: 'phamnhan',
     requiredRealmOrder: 0,
@@ -288,9 +304,9 @@ export const QUESTS: readonly QuestDef[] = [
         id: 'step_01',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'la_la_phong',
-        count: 30,
-        description: 'Quét gom 30 Lá La Phong.',
+        targetId: 'huyet_chi_dan',
+        count: 1,
+        description: 'Chuẩn bị 1 Huyết Chỉ Đan từ Sơn Cốc hoặc cửa hàng.',
       },
     ],
     rewards: {
@@ -305,7 +321,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'phamnhan_grind_01',
     name: 'Diệt Sơn Thử',
-    description: 'Hậu sơn nhiều Sơn Thử ăn linh thảo — Mộc Thanh Y nhờ con dọn sạch.',
+    description: 'Sau đợt đầu, Sơn Thử lại bới kho thuốc vào chạng vạng. Dọn bầy ở lối Sơn Cốc để người gác đường có thời gian dời kho.',
+    descriptionEn: 'Rodents are digging into the medicine store at dusk. Clear the valley approach so the wardens have time to move the supplies.',
     kind: 'grind',
     realmKey: 'phamnhan',
     requiredRealmOrder: 0,
@@ -318,8 +335,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'son_thu',
-        count: 10,
-        description: 'Đánh bại 10 Sơn Thử ở hậu sơn.',
+        count: 5,
+        description: 'Dọn 5 Sơn Thử dọc đường Sơn Cốc.',
       },
     ],
     rewards: {
@@ -331,8 +348,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'phamnhan_npc_01',
     name: 'Linh Căn Vấn Đáp',
-    description:
-      'Mộc Thanh Y giảng giải linh căn — con phải báo lại nhận thức của mình về linh căn để nhận đan nhập môn.',
+    description: 'Thấy con vội định đường tu sau ngày thử việc, Mộc Thanh Y đề nghị ghi lại mục đích đầu tiên. Sau này con có thể đọc lại lời mình đã chọn.',
+    descriptionEn: 'Seeing you rush to choose a path, Mu Qingyi asks you to write down what first brought you here. You can revisit that answer later.',
     kind: 'npc',
     realmKey: 'phamnhan',
     requiredRealmOrder: 0,
@@ -355,6 +372,22 @@ export const QUESTS: readonly QuestDef[] = [
         targetId: 'choice_linh_can_path',
         count: 1,
         description: 'Chọn hướng tu đầu tiên (Kim/Mộc/Thuỷ/Hoả/Thổ).',
+        choiceOptions: [
+          {
+            key: 'protect',
+            labelVi: 'Bảo vệ người đi đường',
+            labelEn: 'Protect travelers',
+            consequenceVi: 'Mộc Thanh Y ghi mục tiêu giữ lối thuốc cho người làng.',
+            consequenceEn: 'Mu Qingyi records your pledge to keep the medicine trail open.',
+          },
+          {
+            key: 'study',
+            labelVi: 'Tìm hiểu dấu vết',
+            labelEn: 'Study the traces',
+            consequenceVi: 'Mộc Thanh Y lưu mục tiêu điều tra vào sổ.',
+            consequenceEn: 'Mu Qingyi records your pledge to investigate the traces.',
+          },
+        ],
       },
     ],
     rewards: {
@@ -375,29 +408,29 @@ export const QUESTS: readonly QuestDef[] = [
     key: 'luyenkhi_main_01',
     name: 'Linh Khí Nhập Thể',
     description:
-      'Mở 9 trọng Luyện Khí — học hấp thu linh khí. Lần đầu gặp dấu vết Tịch Linh khí trong Linh Tuyền Động.',
+      'Hạt Giống Vô Danh đổi nhịp mỗi khi dẫn linh khí từ Hắc Lâm. Lăng Vân Sinh cho con theo dấu luồng khí đến trận tâm, mang vật chứng về trước khi thử nhập thể lần nữa.',
     kind: 'main',
     realmKey: 'luyenkhi',
     requiredRealmOrder: 1,
     giverNpcKey: 'npc_lang_van_sinh',
     chainKey: 'hoa_thien_main',
-    prerequisiteQuestKey: 'phamnhan_main_01',
+    prerequisiteQuestKey: 'phamnhan_realm_01',
     steps: [
       {
         id: 'step_01',
         kind: 'explore',
         targetType: 'region',
-        targetId: 'linh_tuyen_dong',
+        targetId: 'hac_lam',
         count: 1,
-        description: 'Vào Linh Tuyền Động.',
+        description: 'Hỏi Lăng Vân Sinh cách dẫn khí để vào Hắc Lâm Tâm Thử.',
       },
       {
         id: 'step_02',
         kind: 'kill',
         targetType: 'monster',
         targetId: 'tich_linh_anh',
-        count: 5,
-        description: 'Đánh bại 5 Tịch Linh Ảnh.',
+        count: 1,
+        description: 'Hạ Tịch Linh Ảnh giữ trận ở Hắc Lâm.',
       },
       {
         id: 'step_03',
@@ -405,7 +438,7 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'item',
         targetId: 'tich_linh_chung_mau',
         count: 1,
-        description: 'Lấy mẫu Tịch Linh Chủng — bằng chứng cho Lăng Vân Sinh.',
+        description: 'Vượt Hắc Lâm Tâm Thử để thu dấu vết Tịch Linh Chủng.',
       },
       {
         id: 'step_04',
@@ -413,24 +446,24 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'npc',
         targetId: 'npc_lang_van_sinh',
         count: 1,
-        description: 'Báo cáo Lăng Vân Sinh — nhận hướng dẫn Trúc Cơ.',
+        description: 'Đem dấu vết về cho Lăng Vân Sinh phân biệt linh khí thật và khí bị dẫn lệch.',
       },
     ],
     rewards: {
       linhThach: 300,
       exp: 800,
-      items: [{ itemKey: 'linh_lo_dan', qty: 3 }],
+      items: [{ itemKey: 'linh_lo_dan', qty: 2 }],
       // Phase 12.10.B — main quest Lăng Vân Sinh Luyện Khí gate.
       affinity: [{ npcKey: 'npc_lang_van_sinh', delta: 8 }],
     },
     loreSummary:
-      'Foreshadow Tịch Thiên Điện — main villain xuất hiện gián tiếp. Story bible §9.1 row 1 + §3.',
+      'Dấu vết Hắc Lâm cho thấy linh khí bị chuyển hướng có chủ đích. Lăng Vân Sinh dạy người chơi tự kiểm tra khí mạch trước khi dựng đạo cơ.',
   },
   {
     key: 'luyenkhi_realm_01',
     name: 'Linh Tuyền Mở Cửa',
-    description:
-      'Linh Tuyền Động chỉ mở 1 lần / ngày — Mộc Thanh Y dạy con khoá / mở phong ấn.',
+    description: 'Biên bản Hắc Lâm cho thấy các vết rạn đổi màu theo dòng nước. Mộc Thanh Y dùng dược dịch thử phản ứng trước khi cho người đến xem linh tuyền.',
+    descriptionEn: 'The Black Forest report shows that the cracks change color with the water flow. Mu Qingyi needs reagents to test them before sending anyone to the spring.',
     kind: 'realm',
     realmKey: 'luyenkhi',
     requiredRealmOrder: 1,
@@ -444,15 +477,15 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'npc',
         targetId: 'npc_moc_thanh_y',
         count: 1,
-        description: 'Học khoá / mở phong ấn từ Mộc Thanh Y.',
+        description: 'Nghe Mộc Thanh Y giải thích cách thử nước bên vết rạn.',
       },
       {
         id: 'step_02',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'phong_an_phu',
-        count: 3,
-        description: 'Thu thập 3 Phong Ấn Phù.',
+        targetId: 'linh_lo_dan',
+        count: 2,
+        description: 'Chuẩn bị 2 Linh Lộ Đan để thử phản ứng.',
       },
     ],
     rewards: {
@@ -465,29 +498,30 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'luyenkhi_sect_01',
     name: 'Hộ Pháp Tông Môn',
-    description: 'Tông môn bị Sơn Tặc tấn công cổng ngoài — đẩy lui chúng và bảo vệ trận pháp.',
+    description: 'Sau vụ Hắc Lâm, đội gác đi kiểm lại tuyến vận dược. Mộc Thanh Y nhờ con dọn đường và chuẩn bị một liều cứu thương cho chuyến trở về.',
+    descriptionEn: 'After Black Forest, the wardens check the medicine route again. Mu Qingyi asks you to clear the path and bring a dose for the return journey.',
     kind: 'sect',
     realmKey: 'luyenkhi',
     requiredRealmOrder: 1,
     giverNpcKey: 'npc_moc_thanh_y',
     chainKey: null,
-    prerequisiteQuestKey: null,
+    prerequisiteQuestKey: 'luyenkhi_main_01',
     steps: [
       {
         id: 'step_01',
         kind: 'kill',
         targetType: 'monster',
         targetId: 'son_tac_dau_muc',
-        count: 5,
-        description: 'Đánh bại 5 Sơn Tặc đầu mục.',
+        count: 3,
+        description: 'Đẩy lui 3 Sơn Tặc trên tuyến vận thuốc.',
       },
       {
         id: 'step_02',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'tran_phap_thach',
+        targetId: 'huyet_chi_dan',
         count: 1,
-        description: 'Khôi phục Trận Pháp Thạch.',
+        description: 'Chuẩn bị 1 Huyết Chỉ Đan cho đội gác.',
       },
     ],
     rewards: {
@@ -500,7 +534,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'luyenkhi_grind_01',
     name: 'Hắc Mộc Lâm Thanh Tẩy',
-    description: 'Hắc Mộc Lâm phía bắc bị quái yêu xâm nhập — Mộc Thanh Y nhờ con thanh tẩy.',
+    description: 'Quái theo mùi lõi bị nứt đến khu rừng. Dọn một lượt ở Hắc Lâm để đội tuần có thể đưa dấu mốc mới vào.',
+    descriptionEn: 'Beasts have followed the cracked core’s scent to the forest. Clear a patrol through Black Forest so the scouts can replace the markers.',
     kind: 'grind',
     realmKey: 'luyenkhi',
     requiredRealmOrder: 1,
@@ -513,8 +548,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'hac_moc_yeu',
-        count: 15,
-        description: 'Đánh bại 15 Hắc Mộc Yêu trong Hắc Mộc Lâm.',
+        count: 5,
+        description: 'Dẹp 5 Hắc Mộc Yêu ở lối tuần tra.',
       },
     ],
     rewards: {
@@ -526,8 +561,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'luyenkhi_npc_01',
     name: 'Lời Thách Đấu',
-    description:
-      'Hàn Dạ — đệ tử Huyền Kiếm Tông — thách con đấu. Lựa chọn nhận hay từ chối ảnh hưởng karma rivalry.',
+    description: 'Hàn Dạ bảo kết quả ở Hắc Lâm chỉ có giá trị khi người khác kiểm được. Hắn mời con thử sức hoặc cùng đối chiếu cách đọc dấu vết.',
+    descriptionEn: 'Han Ye says the Black Forest findings only matter if someone else can verify them. He offers a sparring challenge or a chance to compare notes.',
     kind: 'npc',
     realmKey: 'luyenkhi',
     requiredRealmOrder: 1,
@@ -550,6 +585,22 @@ export const QUESTS: readonly QuestDef[] = [
         targetId: 'choice_han_da_duel',
         count: 1,
         description: 'Chọn nhận thách đấu hay từ chối.',
+        choiceOptions: [
+          {
+            key: 'spar',
+            labelVi: 'Thử sức với Hàn Dạ',
+            labelEn: 'Accept a practice bout',
+            consequenceVi: 'Hàn Dạ ghi lại lời hẹn đấu tập.',
+            consequenceEn: 'Han Ye records the sparring agreement.',
+          },
+          {
+            key: 'compare',
+            labelVi: 'Đối chiếu biên bản',
+            labelEn: 'Compare the reports',
+            consequenceVi: 'Hai người ghi lại điểm chưa thống nhất trong biên bản.',
+            consequenceEn: 'You record the points the reports disagree on.',
+          },
+        ],
       },
     ],
     rewards: {
@@ -569,8 +620,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'truc_co_main_01',
     name: 'Trúc Đạo Cơ',
-    description:
-      'Xây nền đạo cơ — chọn hướng tu luyện đầu tiên. Lăng Vân Sinh trao Trúc Cơ Đan.',
+    description: 'Khi đạo cơ đã ổn, Lăng Vân Sinh mời con vào nội môn. Con chuẩn bị dược lực cho chuyến đi đầu tiên rồi ghi lời cam kết sẽ dùng điều mình học để làm gì.',
+    descriptionEn: 'Once your foundation has settled, Ling Yunsheng invites you into the inner sect. Prepare a travel remedy and record what you intend to do with what you learn.',
     kind: 'main',
     realmKey: 'truc_co',
     requiredRealmOrder: 2,
@@ -582,9 +633,9 @@ export const QUESTS: readonly QuestDef[] = [
         id: 'step_01',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'truc_co_dan',
+        targetId: 'thanh_lam_dan',
         count: 1,
-        description: 'Nhận Trúc Cơ Đan từ Lăng Vân Sinh.',
+        description: 'Kiểm tra 1 Thanh Lam Đan dùng trên đường vào nội môn.',
       },
       {
         id: 'step_02',
@@ -592,15 +643,31 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'choice',
         targetId: 'choice_truc_co_path',
         count: 1,
-        description: 'Chọn hướng tu Trúc Cơ (Pháp / Khí / Đan / Kiếm / Trận).',
+        description: 'Ghi điều con sẽ làm sau khi vào nội môn.',
+        choiceOptions: [
+          {
+            key: 'serve',
+            labelVi: 'Giữ lời với ngoại môn',
+            labelEn: 'Keep faith with the outer sect',
+            consequenceVi: 'Sổ nội môn ghi ưu tiên giữ đường cho người đi sau.',
+            consequenceEn: 'The inner-sect record notes your pledge to keep the route open.',
+          },
+          {
+            key: 'inquire',
+            labelVi: 'Theo dấu lõi nứt',
+            labelEn: 'Investigate the cracked core',
+            consequenceVi: 'Sổ nội môn ghi mục tiêu theo tận nguồn vết rạn.',
+            consequenceEn: 'The register records your intent to trace the fissure to its source.',
+          },
+        ],
       },
       {
         id: 'step_03',
         kind: 'explore',
         targetType: 'region',
-        targetId: 'hoa_thien_noi_mon',
+        targetId: 'moc_huyen_lam',
         count: 1,
-        description: 'Vào nội môn Hoa Thiên — chính thức trở thành nội môn đệ tử.',
+        description: 'Vượt Ký Ức Cổ Thụ ở Mộc Huyền Lâm để đối chứng trước khi vào nội môn.',
       },
     ],
     rewards: {
@@ -617,8 +684,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'truc_co_realm_01',
     name: 'Đạo Tâm Lựa Chọn',
-    description:
-      'Đạo tâm phải vững — Lăng Vân Sinh đưa con vào tâm cảnh thử thách trước khi cấp công pháp sơ cấp.',
+    description: 'Những dấu vết mang về từ Hắc Lâm có thể đánh lừa người tưởng mình nhớ rõ. Con đối chiếu một ký ức với chứng tích trước khi ghi vào sổ tâm cảnh.',
+    descriptionEn: 'The traces from Black Forest can fool even those who trust their memories. Compare a memory against the evidence before committing it to the trial record.',
     kind: 'realm',
     realmKey: 'truc_co',
     requiredRealmOrder: 2,
@@ -649,6 +716,22 @@ export const QUESTS: readonly QuestDef[] = [
         targetId: 'choice_dao_tam',
         count: 1,
         description: 'Lựa chọn cốt lõi đạo tâm: Chính / Trung / Ma.',
+        choiceOptions: [
+          {
+            key: 'keep',
+            labelVi: 'Giữ ký ức để đối chứng',
+            labelEn: 'Keep the memory as evidence',
+            consequenceVi: 'Con ghi rõ phần chính mình có thể xác nhận.',
+            consequenceEn: 'You record the portion you can verify yourself.',
+          },
+          {
+            key: 'wait',
+            labelVi: 'Hoãn kết luận',
+            labelEn: 'Wait before ruling',
+            consequenceVi: 'Con ghi câu hỏi cần người làm chứng trả lời.',
+            consequenceEn: 'You record the question a witness still needs to answer.',
+          },
+        ],
       },
     ],
     rewards: {
@@ -661,8 +744,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'truc_co_sect_01',
     name: 'Cứu Đại Sư Tỷ',
-    description:
-      'Mộc Thanh Y bị Tịch Linh Chủng ăn mòn — Lăng Vân Sinh nhờ con vào Vô Trụ Cốc tìm Tịch Linh Khử Đan.',
+    description: 'Mộc Thanh Y vào Mộc Huyền Lâm tìm đoàn vận thuốc mất liên lạc. Lăng Vân Sinh gửi con theo lối phụ để dẹp quỷ bám đường và mang thuốc giữ sức cho người bị thương.',
+    descriptionEn: 'Mu Qingyi entered Mystic Wood to find a missing medicine convoy. Ling Yunsheng sends you along a side path to clear the spirits and bring restorative medicine.',
     kind: 'sect',
     realmKey: 'truc_co',
     requiredRealmOrder: 2,
@@ -683,16 +766,16 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'tich_linh_quy',
-        count: 8,
-        description: 'Đánh bại 8 Tịch Linh Quỷ.',
+        count: 3,
+        description: 'Dẹp 3 Tịch Linh Quỷ ở Mộc Huyền Lâm.',
       },
       {
         id: 'step_03',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'tich_linh_khu_dan',
+        targetId: 'thanh_lam_dan',
         count: 1,
-        description: 'Lấy Tịch Linh Khử Đan.',
+        description: 'Chuẩn bị 1 Thanh Lam Đan để đưa đội cứu hộ về.',
       },
       {
         id: 'step_04',
@@ -715,8 +798,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'truc_co_grind_01',
     name: 'Linh Điền Khai Hoang',
-    description:
-      'Hoa Thiên Môn cần linh điền mới — Mộc Thanh Y nhờ con thu thập linh thạch khai hoang.',
+    description: 'Dược điền Hoa Thiên cần giống mới sau đợt cứu hộ. Lấy một phần Linh Thảo ở Mộc Huyền Lâm để Mộc Thanh Y có thể chia giống cho cả hai đội trực.',
+    descriptionEn: 'The sect garden needs new stock after the rescue. Bring Spirit Herbs from Mystic Wood so Mu Qingyi can share the seedlings between the wardens.',
     kind: 'grind',
     realmKey: 'truc_co',
     requiredRealmOrder: 2,
@@ -728,9 +811,9 @@ export const QUESTS: readonly QuestDef[] = [
         id: 'step_01',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'linh_thach_tho',
-        count: 50,
-        description: 'Thu thập 50 Linh Thạch Thô từ Trúc Cơ dungeon.',
+        targetId: 'linh_thao',
+        count: 5,
+        description: 'Chọn 5 Linh Thảo từ Mộc Huyền Lâm để ươm lại.',
       },
     ],
     rewards: {
@@ -743,8 +826,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'truc_co_npc_01',
     name: 'Bóng Trong Sương',
-    description:
-      'Tô Nguyệt Ly — bí ẩn xuất hiện ở rừng Vạn Tỉnh — đưa con manh mối truyền thừa Hoa Thiên đã bị xoá.',
+    description: 'Tô Nguyệt Ly giữ một bản chép có hai lớp chữ. Nàng chỉ cho con xem chỗ người chép lại cố tình bỏ mất một cái tên.',
+    descriptionEn: 'Su Yueli has a copy with two layers of writing. She shows you where a later scribe left out a name.',
     kind: 'npc',
     realmKey: 'truc_co',
     requiredRealmOrder: 2,
@@ -762,11 +845,11 @@ export const QUESTS: readonly QuestDef[] = [
       },
       {
         id: 'step_02',
-        kind: 'collect',
-        targetType: 'item',
-        targetId: 'manh_giay_co',
+        kind: 'explore',
+        targetType: 'region',
+        targetId: 'van_tinh',
         count: 1,
-        description: 'Nhận Mảnh Giấy Cổ — manh mối truyền thừa.',
+        description: 'Đọc bản chép dưới ánh đèn và tìm chỗ thiếu tên.',
       },
       {
         id: 'step_03',
@@ -775,6 +858,22 @@ export const QUESTS: readonly QuestDef[] = [
         targetId: 'choice_to_nguyet_ly_trust',
         count: 1,
         description: 'Lựa chọn tin Tô Nguyệt Ly hay báo Lăng Vân Sinh.',
+        choiceOptions: [
+          {
+            key: 'private',
+            labelVi: 'Giao bản chép cho Tô Nguyệt Ly giữ',
+            labelEn: 'Leave the copy with Su Yueli',
+            consequenceVi: 'Nàng ghi lời hẹn đối chiếu khi tìm được người chép.',
+            consequenceEn: 'She records a promise to compare it with the original scribe.',
+          },
+          {
+            key: 'report',
+            labelVi: 'Đưa bản sao vào hồ sơ Hoa Thiên',
+            labelEn: 'File a copy with the sect',
+            consequenceVi: 'Lời khai của nàng được ghi kèm bản sao.',
+            consequenceEn: 'Her testimony accompanies the copy.',
+          },
+        ],
       },
     ],
     rewards: {
@@ -794,8 +893,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'kim_dan_main_01',
     name: 'Kết Đan Phong Ba',
-    description:
-      'Kết Kim Đan — Hạt Giống Vô Danh cộng hưởng khiến Tịch Thiên Điện phát hiện. Lăng Vân Sinh hộ pháp.',
+    description: 'Tịch Thiên đã lần theo người mang dấu vết từ Hắc Lâm. Con chuẩn bị thuốc hồi sức trước khi vào Kim Sơn Mạch lấy chứng cứ về kẻ đã ra lệnh ám sát.',
+    descriptionEn: 'Silent Heaven has traced the Black Forest evidence to its bearer. Stock restorative medicine before entering Gold Mountain to find who ordered the ambush.',
     kind: 'main',
     realmKey: 'kim_dan',
     requiredRealmOrder: 3,
@@ -807,17 +906,17 @@ export const QUESTS: readonly QuestDef[] = [
         id: 'step_01',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'hoi_nguyen_dan',
+        targetId: 'thanh_lam_dan',
         count: 1,
-        description: 'Chuẩn bị Hồi Nguyên Đan trước khi kết đan.',
+        description: 'Chuẩn bị 1 Thanh Lam Đan trước khi lần dấu thích khách.',
       },
       {
         id: 'step_02',
         kind: 'kill',
         targetType: 'monster',
         targetId: 'tich_thien_sat_thu',
-        count: 3,
-        description: 'Đánh bại 3 Tịch Thiên Sát Thủ tới ám sát.',
+        count: 1,
+        description: 'Chặn Tịch Thiên Sát Thủ ở Kim Sơn Mạch.',
       },
       {
         id: 'step_03',
@@ -825,7 +924,23 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'choice',
         targetId: 'choice_kim_dan_di_tuong',
         count: 1,
-        description: 'Chọn Kim Đan dị tượng theo build (Pháp / Khí / Đan / Kiếm / Trận).',
+        description: 'Chọn chứng cứ sẽ bảo toàn trước.',
+        choiceOptions: [
+          {
+            key: 'witness',
+            labelVi: 'Giữ lời khai người sống sót',
+            labelEn: 'Preserve the witness statement',
+            consequenceVi: 'Con ưu tiên đưa lời khai về tông môn.',
+            consequenceEn: 'You secure the statement for the sect first.',
+          },
+          {
+            key: 'trace',
+            labelVi: 'Niêm phong vết trận',
+            labelEn: 'Seal the array trace',
+            consequenceVi: 'Con giữ vết trận nguyên trạng để đối chiếu.',
+            consequenceEn: 'You preserve the array trace for comparison.',
+          },
+        ],
       },
       {
         id: 'step_04',
@@ -847,8 +962,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'kim_dan_realm_01',
     name: 'Kim Đan Dị Tượng',
-    description:
-      'Kim Đan dị tượng cần ổn định — Lăng Vân Sinh đưa con vào Kim Sơn Mạch luyện đan tâm.',
+    description: 'Dị tượng xuất hiện sau cuộc giao tranh ở Kim Sơn Mạch. Lấy mẫu Tinh Thiết tại đó để so hoa văn với dấu ấn trên vách.',
+    descriptionEn: 'A strange pattern followed the fighting in Gold Mountain. Bring back Refined Iron to compare its markings with those on the wall.',
     kind: 'realm',
     realmKey: 'kim_dan',
     requiredRealmOrder: 3,
@@ -869,22 +984,22 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'kim_son_yeu',
-        count: 6,
-        description: 'Đánh bại 6 Kim Sơn Yêu để giành linh thạch luyện đan.',
+        count: 3,
+        description: 'Dọn 3 Kim Sơn Yêu ở lối vào mạch quặng.',
       },
       {
         id: 'step_03',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'thien_linh_ngoc',
-        count: 1,
-        description: 'Lấy Thiên Linh Ngọc — vật liệu luyện pháp bảo Kim Đan.',
+        targetId: 'tinh_thiet',
+        count: 2,
+        description: 'Đối chứng 2 Tinh Thiết lấy ở Kim Sơn Mạch.',
       },
     ],
     rewards: {
       linhThach: 1200,
       exp: 4000,
-      items: [{ itemKey: 'hoi_nguyen_dan', qty: 2 }],
+      items: [{ itemKey: 'tieu_phuc_dan', qty: 2 }],
     },
     loreSummary:
       'Mở pháp bảo sơ cấp + bí cảnh Kim Đan. Foreshadow Kim Đan dị tượng affinity. Story bible §9.1 row 3.',
@@ -892,8 +1007,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'kim_dan_sect_01',
     name: 'Phòng Tuyến Hoa Thiên',
-    description:
-      'Hoa Thiên Môn cần phòng tuyến mới — Mộc Thanh Y giao việc canh giữ Kim Đan tầng trận pháp dù bị Tịch Linh Chủng ăn mòn.',
+    description: 'Lời khai ở Mộc Huyền Lâm giúp xác định đường đột kích Hoa Thiên. Con theo đội Mộc Thanh Y giữ lối thoát và tìm vật liệu để sửa các mốc bị phá.',
+    descriptionEn: 'Testimony from Mystic Wood revealed the approach used to raid the sect. Hold the evacuation route with Mu Qingyi and find material to repair the broken markers.',
     kind: 'sect',
     realmKey: 'kim_dan',
     requiredRealmOrder: 3,
@@ -914,16 +1029,16 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'kim_dan_yeu_thu',
-        count: 10,
-        description: 'Diệt 10 Kim Đan Yêu Thú đột kích trận pháp.',
+        count: 4,
+        description: 'Đẩy lui 4 yêu thú ở đường rút.',
       },
       {
         id: 'step_03',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'tran_phap_thach',
+        targetId: 'tinh_thiet',
         count: 3,
-        description: 'Khôi phục 3 Trận Pháp Thạch lõi.',
+        description: 'Chuẩn bị 3 Tinh Thiết để thay lõi mốc.',
       },
       {
         id: 'step_04',
@@ -945,8 +1060,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'kim_dan_grind_01',
     name: 'Săn Bạc Lang Quần',
-    description:
-      'Bạc Lang Quần Hắc Lâm phía bắc trỗi dậy — Mộc Thanh Y nhờ con thanh tẩy.',
+    description: 'Đàn Bạc Lang dồn người chở quặng khỏi đường chính. Con dọn một đoạn an toàn để họ đưa chuyến hàng cuối cùng về Hoa Thiên.',
+    descriptionEn: 'Silver wolves drove the ore carriers off the main trail. Clear one stretch so the last shipment can reach the sect.',
     kind: 'grind',
     realmKey: 'kim_dan',
     requiredRealmOrder: 3,
@@ -959,8 +1074,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'bac_lang_quan',
-        count: 20,
-        description: 'Đánh bại 20 Bạc Lang Quần ở Hắc Lâm.',
+        count: 5,
+        description: 'Dọn 5 Bạc Lang trên tuyến vận quặng.',
       },
     ],
     rewards: {
@@ -973,8 +1088,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'kim_dan_npc_01',
     name: 'Máu Trên Thềm Đá',
-    description:
-      'Một thôn phụ thuộc Hoa Thiên bị diệt — dấu vết cho thấy chính đạo và ma đạo đều có mặt. Huyết La Sát muốn gặp con.',
+    description: 'Huyết La Sát đứng bên một người sống sót ở Thanh Khê. Con mang thuốc cầm máu để người ấy tự kể chuyện trước khi bất kỳ ai đưa ra phán quyết.',
+    descriptionEn: 'Blood Rakshasa stands beside a survivor at Clear Creek. Bring medicine so the survivor can speak before anyone passes judgment.',
     kind: 'npc',
     realmKey: 'kim_dan',
     requiredRealmOrder: 3,
@@ -1013,6 +1128,22 @@ export const QUESTS: readonly QuestDef[] = [
         targetId: 'choice_huyet_la_sat_meeting',
         count: 1,
         description: 'Chọn lập trường: nghe / cảnh báo / từ chối Huyết La Sát.',
+        choiceOptions: [
+          {
+            key: 'stay',
+            labelVi: 'Ở lại nghe người sống sót',
+            labelEn: 'Stay and listen to the survivor',
+            consequenceVi: 'Biên bản Thanh Khê lưu lời khai trực tiếp.',
+            consequenceEn: 'The Clear Creek report preserves the firsthand account.',
+          },
+          {
+            key: 'escort',
+            labelVi: 'Hộ tống người ấy đi trước',
+            labelEn: 'Escort the survivor first',
+            consequenceVi: 'Biên bản lưu quyết định hoãn hỏi đến chỗ an toàn.',
+            consequenceEn: 'The report records your choice to wait until the witness is safe.',
+          },
+        ],
       },
     ],
     rewards: {
@@ -1032,8 +1163,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'nguyen_anh_main_01',
     name: 'Nguyên Anh Vấn Tâm',
-    description:
-      'Nguyên Anh xuất khiếu — người chơi đối mặt tâm ma và quan hệ NPC quá khứ. Lăng Vân Sinh đưa vào Tâm Cảnh Phong Ấn.',
+    description: 'Tâm ma nhắc lại những lần con phải chọn giữa chứng cứ và vội phán xét. Lăng Vân Sinh yêu cầu con nhìn thẳng một ký ức sai lệch và tự viết điều sẽ làm khác đi.',
+    descriptionEn: 'The inner demons recall moments when you chose between evidence and a quick judgment. Ling Yunsheng asks you to face a distorted memory and write what you would do differently.',
     kind: 'main',
     realmKey: 'nguyen_anh',
     requiredRealmOrder: 4,
@@ -1054,8 +1185,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'tam_ma_nguyen_anh',
-        count: 5,
-        description: 'Đánh bại 5 Tâm Ma Nguyên Anh — phản chiếu lựa chọn quá khứ.',
+        count: 2,
+        description: 'Vượt qua 2 Tâm Ma ở Hoàng Thổ Huyệt.',
       },
       {
         id: 'step_03',
@@ -1063,7 +1194,23 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'choice',
         targetId: 'choice_nguyen_anh_tam_dao',
         count: 1,
-        description: 'Lựa chọn tâm đạo Nguyên Anh: Trảm tham / Trảm sợ / Trảm chấp.',
+        description: 'Ghi điều khiến con đọc sai ký ức.',
+        choiceOptions: [
+          {
+            key: 'fear',
+            labelVi: 'Ghi rõ nỗi sợ',
+            labelEn: 'Record the fear',
+            consequenceVi: 'Con ghi lại lần nỗi sợ khiến mình quy tội quá sớm.',
+            consequenceEn: 'You record where fear made you judge too soon.',
+          },
+          {
+            key: 'attachment',
+            labelVi: 'Ghi rõ điều còn chấp',
+            labelEn: 'Record the attachment',
+            consequenceVi: 'Con ghi điều mình cố giữ dù chứng cứ đã thay đổi.',
+            consequenceEn: 'You record what you held onto after the evidence changed.',
+          },
+        ],
       },
       {
         id: 'step_04',
@@ -1077,7 +1224,7 @@ export const QUESTS: readonly QuestDef[] = [
     rewards: {
       linhThach: 5000,
       exp: 18000,
-      items: [{ itemKey: 'than_dan', qty: 1 }],
+      items: [{ itemKey: 'cuu_huyen_dan', qty: 2 }],
     },
     loreSummary:
       'Trảm tâm ma + chọn tâm đạo (Trảm Tam Niệm prep). Foreshadow Chuẩn Thánh §9.1 row 17. Story bible §9.1 row 4 + §11.',
@@ -1085,8 +1232,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'nguyen_anh_realm_01',
     name: 'Tâm Cảnh Phá Chấp',
-    description:
-      'Sau khi định tâm đạo, Lăng Vân Sinh giao việc phá chấp — vào Tâm Cảnh Phong Ấn để mở Thanh Tâm Đan tầng cao.',
+    description: 'Một lời thề cũ tiếp tục lặp lại trong tâm cảnh. Chuẩn bị đan dược và tìm chấp niệm giữ lời thề ấy để tách lời hứa khỏi nỗi sợ.',
+    descriptionEn: 'An old vow keeps repeating in the trial. Prepare a remedy and find the attachment sustaining the vow, then separate the promise from the fear behind it.',
     kind: 'realm',
     realmKey: 'nguyen_anh',
     requiredRealmOrder: 4,
@@ -1115,8 +1262,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'chap_niem_anh',
-        count: 4,
-        description: 'Đánh bại 4 Chấp Niệm Ảnh.',
+        count: 2,
+        description: 'Hạ 2 Chấp Niệm Ảnh để kết thúc vòng lặp.',
       },
     ],
     rewards: {
@@ -1129,8 +1276,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'nguyen_anh_sect_01',
     name: 'Tâm Ma Của Đại Sư Tỷ',
-    description:
-      'Tịch Linh Chủng trong Mộc Thanh Y thức tỉnh — biến ký ức thành tâm cảnh. Cần vào tâm cảnh cứu sư tỷ.',
+    description: 'Mộc Thanh Y bị mắc kẹt trong ký ức về chuyến hộ tống đầu tiên. Theo dấu thuốc nàng để lại và đưa nàng về phòng tuyến để chính nàng kể lại sự việc.',
+    descriptionEn: 'Mu Qingyi is trapped in a memory of her first escort. Follow the medicine she left and bring her back so she can tell the wardens what happened.',
     kind: 'sect',
     realmKey: 'nguyen_anh',
     requiredRealmOrder: 4,
@@ -1151,8 +1298,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'ky_uc_meo',
-        count: 6,
-        description: 'Đánh bại 6 Ký Ức Méo — phản chiếu nỗi đau sư tỷ.',
+        count: 3,
+        description: 'Dẹp 3 Ký Ức Méo cản đường đưa Mộc Thanh Y về.',
       },
       {
         id: 'step_03',
@@ -1169,6 +1316,22 @@ export const QUESTS: readonly QuestDef[] = [
         targetId: 'choice_moc_thanh_y_save',
         count: 1,
         description: 'Chọn hy sinh tài nguyên cứu nhanh hay cày thuốc dài hơi.',
+        choiceOptions: [
+          {
+            key: 'return',
+            labelVi: 'Đưa Mộc Thanh Y ra trước',
+            labelEn: 'Bring Mu Qingyi out first',
+            consequenceVi: 'Con ghi lại nơi còn ký ức để quay lại cùng nàng.',
+            consequenceEn: 'You mark the remaining memory so you can return together.',
+          },
+          {
+            key: 'witness',
+            labelVi: 'Để nàng tự gọi tên người mất',
+            labelEn: 'Let her name those she lost',
+            consequenceVi: 'Con ở cạnh làm chứng khi nàng hoàn tất lời kể.',
+            consequenceEn: 'You stay as a witness while she finishes her account.',
+          },
+        ],
       },
       {
         id: 'step_05',
@@ -1183,7 +1346,7 @@ export const QUESTS: readonly QuestDef[] = [
       linhThach: 4000,
       exp: 12000,
       congHien: 400,
-      items: [{ itemKey: 'than_dan', qty: 1 }],
+      items: [{ itemKey: 'cuu_huyen_dan', qty: 2 }],
       // Phase 12.10.B — Nguyên Anh Mộc arc cao trào. Affinity reward toàn
       // catalog (cap 40 — dùng 15 vẫn an toàn) cho Mộc Thanh Y.
       affinity: [{ npcKey: 'npc_moc_thanh_y', delta: 15 }],
@@ -1194,8 +1357,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'nguyen_anh_grind_01',
     name: 'Hoang Thổ Huyết Tế',
-    description:
-      'Hoàng Thổ Huyệt linh khí ô nhiễm — Mộc Thanh Y nhờ con thanh tẩy yêu thú và thu mẫu đất.',
+    description: 'Sau vụ cứu người, Hoàng Thổ Huyệt vẫn còn mảnh hiệu lệnh gọi quỷ. Thu Phù Văn Ngọc để trên bàn đối chứng, giúp đội tuần phân biệt lệnh thật và lệnh giả.',
+    descriptionEn: 'After the rescue, fragments at Earthen Hollow still summon spirits. Bring Runic Jade to the evidence table so the patrol can spot forged orders.',
     kind: 'grind',
     realmKey: 'nguyen_anh',
     requiredRealmOrder: 4,
@@ -1208,16 +1371,16 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'hoang_tho_quy',
-        count: 25,
-        description: 'Đánh bại 25 Hoàng Thổ Quỷ ở Hoàng Thổ Huyệt.',
+        count: 5,
+        description: 'Dẹp 5 Hoàng Thổ Quỷ bảo vệ mảnh hiệu lệnh.',
       },
       {
         id: 'step_02',
         kind: 'collect',
         targetType: 'item',
-        targetId: 'linh_thach_tho',
-        count: 100,
-        description: 'Thu 100 Linh Thạch Thô từ Hoàng Thổ Huyệt.',
+        targetId: 'phu_van_ngoc',
+        count: 3,
+        description: 'Dùng 3 Phù Văn Ngọc ở Hoàng Thổ Huyệt làm mẫu đối chứng.',
       },
     ],
     rewards: {
@@ -1230,8 +1393,8 @@ export const QUESTS: readonly QuestDef[] = [
   {
     key: 'nguyen_anh_npc_01',
     name: 'Đêm Trảm Niệm',
-    description:
-      'Huyết La Sát đưa con vào đêm trảm niệm để chứng minh ma đạo không phải tà đạo. Lựa chọn nặng karma.',
+    description: 'Lời khai từ Thanh Khê đủ để lần ra nơi Huyết Ảnh sinh sôi. Cùng Huyết La Sát phá ổ rồi quyết định giao chứng cứ cho người nào giữ.',
+    descriptionEn: 'The Clear Creek testimony reveals where the Blood Shades gather. Break the nest with Blood Rakshasa and decide who should safeguard the evidence.',
     kind: 'npc',
     realmKey: 'nguyen_anh',
     requiredRealmOrder: 4,
@@ -1252,8 +1415,8 @@ export const QUESTS: readonly QuestDef[] = [
         kind: 'kill',
         targetType: 'monster',
         targetId: 'huyet_anh',
-        count: 8,
-        description: 'Đánh bại 8 Huyết Ảnh — vong hồn nuôi bằng huyết khí.',
+        count: 3,
+        description: 'Hạ 3 Huyết Ảnh ở Hoàng Thổ Huyệt.',
       },
       {
         id: 'step_03',
@@ -1261,13 +1424,29 @@ export const QUESTS: readonly QuestDef[] = [
         targetType: 'choice',
         targetId: 'choice_huyet_la_sat_judgement',
         count: 1,
-        description: 'Lựa chọn cuối: tha / giết / hợp tác Huyết La Sát.',
+        description: 'Chọn nơi lưu chứng cứ của người sống sót.',
+        choiceOptions: [
+          {
+            key: 'sect',
+            labelVi: 'Giao biên bản cho Hoa Thiên',
+            labelEn: 'File the evidence with the sect',
+            consequenceVi: 'Hoa Thiên giữ biên bản cùng tên người làm chứng.',
+            consequenceEn: 'The sect holds the evidence and the witness names.',
+          },
+          {
+            key: 'village',
+            labelVi: 'Gửi bản đối chứng cho Thanh Khê',
+            labelEn: 'Leave a copy at Clear Creek',
+            consequenceVi: 'Người làng giữ bản sao để đối chiếu về sau.',
+            consequenceEn: 'The village retains a copy for future review.',
+          },
+        ],
       },
     ],
     rewards: {
       linhThach: 2500,
       exp: 6000,
-      items: [{ itemKey: 'huyet_chi_dan', qty: 1 }],
+      items: [{ itemKey: 'cuu_huyen_dan', qty: 1 }],
       // Phase 12.10.B — đêm trảm niệm — chain tiếp với Huyết La Sát.
       affinity: [{ npcKey: 'npc_huyet_la_sat', delta: 8 }],
     },

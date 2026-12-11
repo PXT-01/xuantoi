@@ -101,6 +101,15 @@ describe('AdminService.grantExp', () => {
     expect(c?.exp).toBe(big + 1n - 55031n);
   });
 
+  it('keeps granted EXP and corrects the stored stage for a one-stage realm', async () => {
+    const adminU = await makeUserChar(prisma, { role: 'ADMIN' });
+    const player = await makeUserChar(prisma, { realmKey: 'hu_khong_chi_ton', realmStage: 9, exp: 100n });
+    await admin.grantExp(adminU.userId, 'ADMIN', player.userId, 10n ** 12n, 'stage check');
+    expect(await prisma.character.findUnique({ where: { id: player.characterId } })).toMatchObject({
+      realmKey: 'hu_khong_chi_ton', realmStage: 1, exp: 10n ** 12n + 100n,
+    });
+  });
+
   it('exp = 0 → INVALID_INPUT (chỉ cộng dương)', async () => {
     const adminU = await makeUserChar(prisma, { role: 'ADMIN' });
     const player = await makeUserChar(prisma);

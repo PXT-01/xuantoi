@@ -7,10 +7,13 @@ import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { MailService } from '../mail/mail.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { AuctionService } from '../market-v2/auction.service';
+import { ClaimBoxService } from '../market-v2/claim-box.service';
 import { OpsProcessor } from './ops.processor';
 import {
   LOGIN_ATTEMPT_TTL_DAYS,
   MAIL_CLAIMED_TTL_DAYS,
+  OPS_FINALIZE_AUCTIONS,
   REFRESH_TOKEN_STALE_TTL_DAYS,
 } from './ops.queue';
 
@@ -26,7 +29,7 @@ beforeAll(() => {
   const currency = new CurrencyService(prisma);
   const inventory = new InventoryService(prisma, realtime, chars);
   mail = new MailService(prisma, currency, inventory, realtime);
-  processor = new OpsProcessor(prisma, mail);
+  processor = new OpsProcessor(prisma, mail, new AuctionService(prisma, currency, new ClaimBoxService(prisma, currency)));
 });
 
 beforeEach(async () => {
@@ -57,6 +60,21 @@ async function mkUser(suffix: string) {
 }
 
 describe('OpsProcessor.process (prune)', () => {
+  it('settles an expired auction through the ops job only once', async () => {
+    const seller = await makeUserChar(prisma);
+    const auction = await prisma.marketAuction.create({
+      data: {
+        sellerCharacterId: seller.characterId, itemKey: 'so_kiem', quantity: 1,
+        currency: 'LINH_THACH', startPrice: 100n, minBidStep: 10n,
+        startsAt: new Date(Date.now() - 60000), endsAt: new Date(Date.now() - 1000),
+      },
+    });
+    const job = { name: OPS_FINALIZE_AUCTIONS } as Job;
+    await Promise.all([processor.process(job), processor.process(job)]);
+    expect(await prisma.marketAuction.findUnique({ where: { id: auction.id } }))
+      .toMatchObject({ status: 'EXPIRED' });
+    expect(await prisma.marketClaimBoxEntry.count({ where: { sourceRefId: auction.id } })).toBe(1);
+  });
   it('job.name không phải "prune" → noop', async () => {
     // Tạo LoginAttempt cũ 200 ngày; job khác name → không xoá.
     await prisma.loginAttempt.create({

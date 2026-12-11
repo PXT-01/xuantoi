@@ -900,10 +900,19 @@ model ShopPackPurchase {
   idempotencyKey    String?
   paymentRef        String?
   createdAt         DateTime  @default(now())
+  requests          ShopPackPurchaseRequest[]
 
   @@unique([characterId, packId, purchaseWindowKey])
   @@unique([idempotencyKey])
   @@index([characterId, packId, createdAt])
+}
+
+model ShopPackPurchaseRequest {
+  idempotencyKey String           @id
+  purchaseId     String
+  purchase       ShopPackPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+
+  @@index([purchaseId])
 }
 
 /// Phase 25.3 — Code-only Cosmetic Effects ownership.
@@ -5032,6 +5041,8 @@ model PartyDungeonRoom {
   maxMembers   Int                    @default(5)
   /// Pointer tới PartyDungeonRun.id nếu đã start (null trước đó).
   currentRunId String?
+  /// Present for the two-station expedition, including its lobby.
+  fieldJson    Json?
   createdAt    DateTime               @default(now())
   startedAt    DateTime?
   finishedAt   DateTime?
@@ -5207,6 +5218,8 @@ model CoopBossRun {
   /// Server-authoritative summary snapshot tại finishRun (mvp,
   /// totalDamage, perParticipant rows). Opaque cho FE.
   resultSummaryJson Json?
+  /// Present for server-controlled 2D arena runs.
+  arenaJson         Json?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
 
@@ -6991,7 +7004,7 @@ model CharacterStoryV2QuestProgress {
   @@index([status, windowEnd])
 }
 
-/// Phase 33.1 — Idempotent claim audit ledger. Insert duy nhất 1 row khi
+/// Phase 33.1 — Idempotent claim audit ledger. Insert duy nhất 1 row mỗi lần
 /// claim transaction commit thành công. Race-loser KHÔNG insert (CAS guard
 /// trên QuestProgress.claimedAt fail trước khi reach insert ledger).
 ///
@@ -7013,7 +7026,7 @@ model CharacterStoryV2RewardClaim {
   affinityGranted  Json      @default("[]")
   claimedAt        DateTime  @default(now())
 
-  @@unique([characterId, questKey])
+  @@unique([characterId, questKey, claimedAt])
   @@index([characterId, claimedAt])
 }
 

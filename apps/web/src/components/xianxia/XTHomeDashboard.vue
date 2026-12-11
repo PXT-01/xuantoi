@@ -47,9 +47,10 @@ import { useIsLgUp } from '@/composables/useMediaQuery';
 import { useGameStore } from '@/stores/game';
 import { useBadgesStore } from '@/stores/badges';
 import { useQuestStore } from '@/stores/quest';
+import { useFeatureFlagsStore } from '@/stores/featureFlags';
 import { useReputationGoalsStore } from '@/stores/reputationGoals';
 import { listInventory, type InventoryView } from '@/api/inventory';
-import { getDailyLoginStatus, type DailyLoginStatus } from '@/api/dailyLogin';
+import { useDailyLogin } from '@/composables/dailyLogin';
 import type { QuestKind, QuestProgressView } from '@/api/quest';
 import type { EquipSlot } from '@xuantoi/shared';
 import XTHomeSidebar from './XTHomeSidebar.vue';
@@ -80,7 +81,7 @@ import {
   type QuestTag,
 } from '@/data/homeDashboardMock';
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /**
      * `standalone`: render full chrome (sidebar / topbar / mobile header /
@@ -92,15 +93,18 @@ withDefaults(
     /** Override bottom nav items (e.g. để test highlight active tab). */
     navItems?: HomeBottomNavItem[];
     testId?: string;
+    loadQuests?: boolean;
   }>(),
   {
     chrome: 'embedded',
     navItems: () => bottomNavItems,
     testId: 'home-dashboard',
+    loadQuests: true,
   },
 );
 
 const isLgUp = useIsLgUp();
+const featureFlags = useFeatureFlagsStore();
 const router = useRouter();
 const game = useGameStore();
 const badges = useBadgesStore();
@@ -480,12 +484,12 @@ const liveInventoryInfo = computed(() => {
  * `currentStreak % 7` / 7. Khi chưa có status (chưa login hoặc API fail)
  * → reward = null → `XTHomeHeroBanner` ẩn block, KHÔNG render "6/10" mock.
  * ──────────────────────────────────────────────────────────────────── */
-const dailyStatus = ref<DailyLoginStatus | null>(null);
+const { status: dailyStatus, refresh: hydrateDailyLogin } = useDailyLogin();
 const DAILY_CYCLE = 7;
 
 const liveDailyReward = computed(() => {
   const s = dailyStatus.value;
-  if (!s) return null;
+  if (!s || !Number.isFinite(s.currentStreak)) return null;
   const claimed = s.canClaimToday
     ? s.currentStreak % DAILY_CYCLE
     : ((s.currentStreak - 1) % DAILY_CYCLE + DAILY_CYCLE) % DAILY_CYCLE + 1;
@@ -499,7 +503,7 @@ const liveDailyReward = computed(() => {
 
 /* ─────────────── lazy hydration ─────────────── */
 async function hydrateRecentQuests(): Promise<void> {
-  if (questStore.loaded) return;
+  if (!props.loadQuests || questStore.loaded || questStore.loading) return;
   await questStore.load().catch(() => undefined);
 }
 async function hydrateReputation(): Promise<void> {
@@ -514,14 +518,6 @@ async function hydrateInventory(): Promise<void> {
     // silent — panel hiển thị empty state
   }
 }
-async function hydrateDailyLogin(): Promise<void> {
-  try {
-    dailyStatus.value = await getDailyLoginStatus();
-  } catch {
-    dailyStatus.value = null;
-  }
-}
-
 onMounted(() => {
   // Fail-soft: parallel kick, không block render. Dữ liệu null/empty đã có
   // safe state ở các computed phía trên.
@@ -614,6 +610,11 @@ function onMenu(): void {
         <XTHomeMobileHero
           v-if="showMobileChrome"
           :actions="heroQuickActions"
+          :player-name="game.character?.name"
+          :realm="livePlayerHeader.realm"
+          :stage="livePlayerHeader.stagePill"
+          :tu-vi="formatVN(game.character?.exp)"
+          :progress-pct="Math.round((game.expProgress || 0) * 100)"
           data-testid="home-hero-mobile"
           @quick-action="onQuickAction"
         />
@@ -624,10 +625,16 @@ function onMenu(): void {
           :brand="heroBanner"
           :quick-actions="heroQuickActions"
           :reward="liveDailyReward"
+          :player-name="game.character?.name"
+          :realm="game.character ? livePlayerHeader.realm : null"
+          :cultivating="game.character?.cultivating"
+          :motion="!featureFlags.isDisabled('VISUAL_EFFECTS_ENABLED')"
           test-id="home-hero"
           @quick-action="onQuickAction"
           @claim-reward="onClaimReward"
         />
+
+        <slot name="guide" />
 
         <!-- Stat tiles (Phase 15.10 — wired live tu vi / lực chiến / linh thạch /
              tiên ngọc / tông môn từ `useGameStore`, fallback 0 + "Chưa gia
@@ -738,6 +745,8 @@ function onMenu(): void {
   padding: 14px;
   min-width: 0;
 }
+
+.xt-home-dash--embedded .xt-home-dash__content { padding: 0; }
 
 @media (min-width: 768px) {
   .xt-home-dash__content {

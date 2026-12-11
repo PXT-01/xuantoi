@@ -1,6 +1,6 @@
 # Phase 34.0 — 7-Day Onboarding Questline
 
-> Plan source: `docs/phase-34-campaign-plan.md` §1 (Priority P1).
+> See [`API.md`](./API.md) for the onboarding routes.
 
 ## Overview
 

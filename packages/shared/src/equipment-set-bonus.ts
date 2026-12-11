@@ -105,7 +105,7 @@ const END_TIERS: readonly number[] = [8, 9];
 
 /**
  * Catalog 10 set theo Ngũ Hành (5 element × 2 set mid/endgame). Bonus ratio
- * giữ trong envelope plan Phase 23.3 (`docs/phase-23-3-set-bonus-gear-resonance-plan.md`).
+ * giữ trong giới hạn Phase 23.3 (`docs/BALANCE_MODEL.md` §2.9.3.1C).
  *
  * Không hardcode "+50% damage" — mỗi set ≤ `SIX_PIECE_RATIO` (15%) tổng.
  */

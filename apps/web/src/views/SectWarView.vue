@@ -1,15 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useToastStore } from '@/stores/toast';
-import {
-  claimSectWarReward,
-  getSectWarCurrent,
-  type SectWarCurrent,
-} from '@/api/sectWar';
+import { claimSectWarReward } from '@/api/sectWar';
+import { useSectWarActivity } from '@/composables/sectWarActivity';
 import AppShell from '@/components/shell/AppShell.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
@@ -48,16 +45,14 @@ const router = useRouter();
 const route = useRoute();
 const { t } = useI18n();
 
-const state = ref<SectWarCurrent | null>(null);
-const loading = ref(true);
+const { state, loading, error, refresh } = useSectWarActivity();
+loading.value = true;
 const submitting = ref(false);
-const error = ref<string | null>(null);
 
-const queryTab = (route.query.tab as string | undefined) ?? '';
-const initialTab: SectWarTab = (ALL_TABS as ReadonlyArray<string>).includes(queryTab)
-  ? (queryTab as SectWarTab)
-  : 'overview';
-const tab = ref<SectWarTab>(initialTab);
+const tab = ref<SectWarTab>('overview');
+watch(() => route.query.tab, (value) => {
+  tab.value = ALL_TABS.find((key) => key === value) ?? 'overview';
+}, { immediate: true });
 
 function setTab(next: SectWarTab): void {
   tab.value = next;
@@ -67,6 +62,7 @@ function setTab(next: SectWarTab): void {
 
 const remainingMs = ref<number>(0);
 let timerHandle: ReturnType<typeof setInterval> | null = null;
+let active = true;
 
 const remainingText = computed(() => {
   if (remainingMs.value <= 0) return t('sectWar.season.ended');
@@ -86,7 +82,12 @@ onMounted(async () => {
   await game.fetchState().catch(() => null);
   game.bindSocket();
   await refresh();
-  startCountdown();
+  if (active) startCountdown();
+});
+
+onUnmounted(() => {
+  active = false;
+  if (timerHandle) clearInterval(timerHandle);
 });
 
 function startCountdown(): void {
@@ -98,19 +99,6 @@ function startCountdown(): void {
   };
   tick();
   timerHandle = setInterval(tick, 30_000);
-}
-
-async function refresh(): Promise<void> {
-  loading.value = true;
-  error.value = null;
-  try {
-    state.value = await getSectWarCurrent();
-  } catch (e) {
-    const code = extractApiErrorCodeOrDefault(e, 'UNKNOWN');
-    error.value = code;
-  } finally {
-    loading.value = false;
-  }
 }
 
 async function onClaim(): Promise<void> {
@@ -185,7 +173,8 @@ async function onClaim(): Promise<void> {
       {{ t('sectWar.loading') }}
     </div>
     <div v-else-if="error" class="text-rose-300 text-sm" data-test="sect-war-error">
-      {{ t(`sectWar.errors.${error}`, t('sectWar.errors.UNKNOWN')) }}
+      <p role="alert">{{ t(`sectWar.errors.${error}`, t('sectWar.errors.UNKNOWN')) }}</p>
+      <button type="button" class="text-amber-200 underline" @click="refresh">{{ t('common.retry') }}</button>
     </div>
     <div v-else-if="state" class="space-y-4" data-test="sect-war-content">
       <section

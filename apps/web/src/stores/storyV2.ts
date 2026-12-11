@@ -22,6 +22,7 @@ import * as api from '@/api/storyV2';
 
 function extractErrorCode(e: unknown): string {
   return (
+    (e as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code ??
     (e as { code?: string }).code ??
     (e as { error?: { code?: string } }).error?.code ??
     'UNKNOWN_ERROR'
@@ -125,11 +126,12 @@ export const useStoryV2Store = defineStore('storyV2', () => {
     questKey: string,
     stepId: string,
     amount = 1,
+    choiceKey?: string,
   ): Promise<void> {
     submittingKey.value = questKey;
     submittingError.value = null;
     try {
-      await api.progressPhase33Quest(questKey, stepId, amount);
+      await api.progressPhase33Quest(questKey, stepId, amount, choiceKey);
       if (selectedChapKey.value) await loadQuests(selectedChapKey.value);
     } catch (e) {
       submittingError.value = extractErrorCode(e);

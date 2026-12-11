@@ -12,7 +12,9 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
+import { COOP_ARENA_ACTIONS } from '@xuantoi/shared';
 import type {
+  CoopArenaView,
   CoopBossContributionDto,
   CoopBossRewardClaimDto,
   CoopBossRewardPreview,
@@ -52,6 +54,7 @@ const FinishInput = z.object({
 });
 
 const RunIdParam = z.string().min(1).max(80);
+const ArenaActionInput = z.object({ revision: z.number().int().nonnegative(), action: z.enum(COOP_ARENA_ACTIONS) }).strict();
 
 function fail(code: string, status = HttpStatus.BAD_REQUEST): never {
   throw new HttpException({ ok: false, error: { code, message: code } }, status);
@@ -118,6 +121,9 @@ export class CoopBossController {
       case 'NO_CHARACTER':
         return HttpStatus.BAD_REQUEST;
       case 'RUN_ALREADY_EXISTS':
+      case 'ARENA_ONLY':
+      case 'NOT_YOUR_TURN':
+      case 'LOW_HP':
       case 'RUN_NOT_LOBBY':
       case 'RUN_NOT_ACTIVE':
       case 'RUN_ALREADY_FINISHED':
@@ -154,6 +160,44 @@ export class CoopBossController {
   // ---------------------------------------------------------------------------
   // Reads
   // ---------------------------------------------------------------------------
+
+  @Get('arena')
+  async getArena(@Req() req: Request, @Query('run') runId?: string): Promise<{ ok: true; data: CoopArenaView }> {
+    const userId = await this.requireUserId(req);
+    const parsed = RunIdParam.optional().safeParse(runId);
+    if (!parsed.success) fail('INVALID_INPUT');
+    try {
+      return { ok: true, data: await this.coopBoss.getArena(userId, parsed.data) };
+    } catch (error) {
+      this.rethrowAsHttp(error);
+    }
+  }
+
+  @Post('arena')
+  @RateLimitPolicy('COOP_BOSS_CREATE')
+  async createArena(@Req() req: Request): Promise<{ ok: true; data: CoopArenaView }> {
+    const userId = await this.requireUserId(req);
+    try {
+      return { ok: true, data: await this.coopBoss.createArena(userId) };
+    } catch (error) {
+      this.rethrowAsHttp(error);
+    }
+  }
+
+  @Post('runs/:id/arena')
+  @HttpCode(HttpStatus.OK)
+  @RateLimitPolicy('COOP_BOSS_CONTRIBUTION')
+  async arenaAction(@Req() req: Request, @Param('id') id: string, @Body() raw: unknown): Promise<{ ok: true; data: CoopArenaView }> {
+    const userId = await this.requireUserId(req);
+    const parsedId = RunIdParam.safeParse(id);
+    const input = ArenaActionInput.safeParse(raw);
+    if (!parsedId.success || !input.success) fail('INVALID_INPUT');
+    try {
+      return { ok: true, data: await this.coopBoss.arenaAction({ userId, runId: parsedId.data, ...input.data }) };
+    } catch (error) {
+      this.rethrowAsHttp(error);
+    }
+  }
 
   @Get('runs/current')
   async getCurrent(

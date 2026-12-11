@@ -112,6 +112,5 @@ Phase 33 sử dụng 4 namespace flag:
 ## 7. Tham chiếu
 
 - Source: `~/attachments/3cc5b269-57fd-4677-95d5-46926ce4a93f/TuTienLo_QuyenII_TienGioi_CotTruyen.docx`, `~/attachments/eee2a389-ae21-444a-933c-2cbc0678d150/TuTienLo_Master_QuyenII_IV_AI_Implementation.docx`.
-- Implementation plan: [`./TU_TIEN_LO_QUYEN_II_IV_IMPLEMENTATION_PLAN.md`](./TU_TIEN_LO_QUYEN_II_IV_IMPLEMENTATION_PLAN.md).
 - Catalog code: `packages/shared/src/story-chapters-quyen-ii-iv.ts`, `packages/shared/src/story-quest-expansion.ts`.
 - Tests: `packages/shared/src/story-quest-expansion.test.ts`.

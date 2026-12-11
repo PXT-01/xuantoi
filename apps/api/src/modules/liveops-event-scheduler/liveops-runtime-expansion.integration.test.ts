@@ -24,6 +24,7 @@ import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { ShopService } from '../shop/shop.service';
+import { SectShopService } from '../sect/sect-shop.service';
 import { DailyLoginService } from '../daily-login/daily-login.service';
 import {
   TEST_DATABASE_URL,
@@ -127,22 +128,21 @@ async function activateFestival(reward: {
 // ---------------------------------------------------------------------------
 
 describe('LiveOps SHOP_DISCOUNT runtime', () => {
-  it('active SHOP_DISCOUNT → finalPrice giảm và ledger ghi finalPrice', async () => {
+  it.each([[0.3, 70], [0.29, 71]])('applies SHOP_DISCOUNT %f and charges %i for a subtotal of 100', async (multiplier, expected) => {
     const f = await makeUserChar(prisma, { linhThach: 10_000n });
-    await activate('SHOP_DISCOUNT', 0.3); // 30% off
+    await activate('SHOP_DISCOUNT', multiplier);
 
     const r = await shop.buy(f.userId, 'huyet_chi_dan', 4);
-    // huyet_chi_dan price=25 × 4 = 100 base. 30% off → final 70.
     expect(r.originalPrice).toBe(100);
-    expect(r.finalPrice).toBe(70);
-    expect(r.liveOpsDiscount?.multiplier).toBe(0.3);
+    expect(r.finalPrice).toBe(expected);
+    expect(r.liveOpsDiscount?.multiplier).toBe(multiplier);
 
     // Ledger snapshot — entry for SHOP_BUY should match finalPrice.
     const ledger = await prisma.currencyLedger.findFirst({
       where: { characterId: f.characterId, reason: 'SHOP_BUY' },
       orderBy: { createdAt: 'desc' },
     });
-    expect(ledger?.delta).toBe(-70n);
+    expect(ledger?.delta).toBe(-BigInt(expected));
   });
 
   it('multiple active SHOP_DISCOUNT → max-only (no stack)', async () => {
@@ -190,6 +190,25 @@ describe('LiveOps SHOP_DISCOUNT runtime', () => {
     expect(r.finalPrice).toBe(100);
     expect(r.liveOpsDiscount).toBeNull();
   });
+});
+
+it('charges 71 sect contribution for a subtotal of 100 with a 29% discount', async () => {
+  const fixture = await makeUserChar(prisma);
+  const sect = await prisma.sect.create({
+    data: { name: `S-${nextSuffix()}`, description: '', leaderId: fixture.characterId },
+  });
+  await prisma.character.update({
+    where: { id: fixture.characterId },
+    data: { sectId: sect.id, sectContribBalance: 100 },
+  });
+  await activate('SECT_SHOP_DISCOUNT', 0.29);
+  const sectShop = new SectShopService(prisma, inventory, undefined, liveOps);
+  expect(await sectShop.buy(fixture.userId, 'sect_shop_huyet_chi_dan', 2)).toMatchObject({
+    originalCost: 100, finalCost: 71, contributionBalance: 29,
+  });
+  expect(await prisma.sectContributionLedger.findFirst({
+    where: { characterId: fixture.characterId, reason: 'SECT_SHOP_BUY' },
+  })).toMatchObject({ delta: -71 });
 });
 
 // ---------------------------------------------------------------------------

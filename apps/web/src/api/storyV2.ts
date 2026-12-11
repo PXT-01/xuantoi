@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import type { QuestChoiceOption } from '@xuantoi/shared';
 import { apiClient } from './client';
 
 /**
@@ -55,7 +56,9 @@ export type Phase33StepKind =
   | 'choice'
   | 'flag_set'
   | 'kill'
-  | 'collect';
+  | 'collect'
+  | 'dungeon_clear'
+  | 'boss_defeat';
 
 export type Phase33TargetType =
   | 'npc'
@@ -63,7 +66,9 @@ export type Phase33TargetType =
   | 'choice'
   | 'flag'
   | 'monster'
-  | 'item';
+  | 'item'
+  | 'dungeon'
+  | 'boss';
 
 export type Phase33DialoguePhase =
   | 'INTRO'
@@ -83,8 +88,12 @@ export interface Phase33QuestStepView {
   id: string;
   kind: Phase33StepKind;
   description: string;
+  descriptionEn?: string;
   targetType: Phase33TargetType;
   targetId: string;
+  dungeonKey?: string | null;
+  choiceOptions?: readonly QuestChoiceOption[];
+  selectedChoiceKey?: string;
   count: number;
   currentCount: number;
   done: boolean;
@@ -113,6 +122,8 @@ export interface Phase33QuestView {
   requiredRealmKey: string;
   requiredRealmOrder: number;
   prerequisiteQuestKey: string | null;
+  optionalChapterReflection?: true;
+  priorDecision?: QuestChoiceOption;
   status: Phase33QuestStatus;
   steps: Phase33QuestStepView[];
   completable: boolean;
@@ -213,10 +224,11 @@ export async function progressPhase33Quest(
   questKey: string,
   stepId: string,
   amount?: number,
+  choiceKey?: string,
 ): Promise<Phase33QuestView> {
   const { data } = await apiClient.post<
     Envelope<{ quest: Phase33QuestView }>
-  >('/story/v2/quests/progress', { questKey, stepId, amount });
+  >('/story/v2/quests/progress', { questKey, stepId, amount, choiceKey });
   if (!data.ok || !data.data) throw data.error ?? fallbackError();
   return data.data.quest;
 }

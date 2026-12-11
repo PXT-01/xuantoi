@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
-import { OPS_PRUNE_INTERVAL_MS, OPS_QUEUE } from './ops.queue';
+import { OPS_AUCTION_INTERVAL_MS, OPS_FINALIZE_AUCTIONS, OPS_PRUNE_INTERVAL_MS, OPS_QUEUE } from './ops.queue';
 
 @Injectable()
 export class OpsService {
@@ -24,6 +24,11 @@ export class OpsService {
         removeOnFail: { count: 10 },
       },
     );
+    await this.queue.add(OPS_FINALIZE_AUCTIONS, {}, {
+      repeat: { every: OPS_AUCTION_INTERVAL_MS },
+      removeOnComplete: { count: 10 },
+      removeOnFail: { count: 10 },
+    });
     this.logger.log(`Ops prune scheduled every ${OPS_PRUNE_INTERVAL_MS}ms`);
   }
 }

@@ -34,5 +34,6 @@ import { OnboardingQuestModule } from '../onboarding-quest/onboarding-quest.modu
   ],
   controllers: [CombatController],
   providers: [CombatService, PrismaService],
+  exports: [CombatService],
 })
 export class CombatModule {}

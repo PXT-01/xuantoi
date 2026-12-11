@@ -30,7 +30,7 @@ describe('QUESTS catalog integrity (Phase 12 PR-1 + Story Foundation Extension)'
   });
 
   it('catalog covers baseline 25 quests plus Phase 21 expanded quests', () => {
-    expect(QUESTS).toHaveLength(409);
+    expect(QUESTS).toHaveLength(417);
     for (const realm of CATALOGED_REALMS) {
       expect(
         questsByRealm(realm).filter((q) => !q.key.startsWith('phase21_')),
@@ -38,7 +38,7 @@ describe('QUESTS catalog integrity (Phase 12 PR-1 + Story Foundation Extension)'
       ).toHaveLength(5);
     }
     expect(QUESTS.filter((q) => PHASE21_MAIN_REGEX.test(q.key))).toHaveLength(120);
-    expect(QUESTS.filter((q) => PHASE21_SIDE_REGEX.test(q.key))).toHaveLength(160);
+    expect(QUESTS.filter((q) => PHASE21_SIDE_REGEX.test(q.key))).toHaveLength(168);
     expect(QUESTS.filter((q) => PHASE21_BRANCH_REGEX.test(q.key))).toHaveLength(64);
     expect(QUESTS.filter((q) => PHASE21_HIDDEN_REGEX.test(q.key))).toHaveLength(40);
   });
@@ -173,7 +173,7 @@ describe('QUESTS catalog integrity (Phase 12 PR-1 + Story Foundation Extension)'
     expect(trucCoMain).toBeDefined();
     expect(kimDanMain).toBeDefined();
     expect(nguyenAnhMain).toBeDefined();
-    expect(luyenkhiMain!.prerequisiteQuestKey).toBe('phamnhan_main_01');
+    expect(luyenkhiMain!.prerequisiteQuestKey).toBe('phamnhan_realm_01');
     expect(trucCoMain!.prerequisiteQuestKey).toBe('luyenkhi_main_01');
     expect(kimDanMain!.prerequisiteQuestKey).toBe('truc_co_main_01');
     expect(nguyenAnhMain!.prerequisiteQuestKey).toBe('kim_dan_main_01');
@@ -262,7 +262,7 @@ describe('QUESTS catalog integrity (Phase 12 PR-1 + Story Foundation Extension)'
 
   it('questsByKind returns expected baseline plus Phase 21 counts', () => {
     expect(questsByKind('main')).toHaveLength(125);
-    expect(questsByKind('side')).toHaveLength(160);
+    expect(questsByKind('side')).toHaveLength(168);
     expect(questsByKind('branch')).toHaveLength(64);
     expect(questsByKind('hidden')).toHaveLength(40);
     expect(questsByKind('realm')).toHaveLength(5);

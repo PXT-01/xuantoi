@@ -10,7 +10,7 @@
 
 ## 1. Phạm vi
 
-Audit phát hiện 4 nhóm vấn đề:
+CLI kiểm tra số dư âm (`currency`), số lượng vật phẩm âm hoặc bằng 0 (`inventory`), lượt dùng mã trùng (`giftcode`) và ledger trỏ tới nhân vật đã xóa (`character`). Bốn nhóm dưới đây kiểm tra riêng luồng phát thưởng.
 
 1. **Mail claim duplicate** — `MailAttachmentClaim` có > 1 row trên cùng
    `(mailId, characterId)`. Schema có UNIQUE; finding ≠ 0 nghĩa là
@@ -45,9 +45,9 @@ pnpm integrity:check -- --scope=mail,admin-grant,reward-log
 pnpm integrity:check -- --no-redis
 ```
 
-Kết quả in human-readable summary + (default) push 1 artefact lên Redis
-key `ledger-integrity-check:latest` TTL 7d (Phase 43 layer giữ
-nguyên).
+CLI cần `DATABASE_URL`. Khi có `REDIS_URL`, kết quả được lưu tại `xt:system-status:integrity:last-run` trong 7 ngày và hiển thị trên `/admin/system-status`. Cờ `--no-redis` bỏ qua bước ghi này.
+
+Mặc định CLI trả mã `0` và ghi các phát hiện vào báo cáo. Đặt `INTEGRITY_STRICT=1` để trả mã `1` khi có vấn đề. Cấu hình sai hoặc lỗi khi chạy trả mã `2`.
 
 ### API runtime (admin endpoint — TBD Phase 44.1)
 

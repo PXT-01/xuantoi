@@ -1,9 +1,6 @@
 #!/usr/bin/env node
 /**
  * smoke-mission.mjs — Mission list + claim endpoints smoke cho Xuân Tôi.
- * Negative-path-only (positive claim path yêu cầu progress thực — track
- * goalKind ≥ goalAmount qua gameplay event như breakthrough/clear-dungeon
- * → defer cho future smoke với clock injection hoặc gameplay automation).
  *
  * Mục tiêu: cover 2 mission endpoints qua HTTP — `apps/api/src/modules/
  * mission`. Verify auth gate (401 unauth × 2), zod validation (400
@@ -81,7 +78,8 @@
  *                                                                  /tienNgoc
  *                                                                  KHÔNG
  *                                                                  đụng.
- *  14. `POST /api/_auth/logout` + GET /me + POST /claim            → 401.
+ *  14. Đột phá Phàm Nhân → Luyện Khí, nhận thưởng, kiểm tra gửi lại.
+ *  15. `POST /api/_auth/logout` + GET /me + POST /claim            → 401.
  *
  * Chạy:
  *   pnpm smoke:mission
@@ -104,10 +102,9 @@
  *   - `pnpm --filter @xuantoi/api dev` (API listen :3000)
  *   - Tab khác: `pnpm smoke:mission`
  *
- * Positive claim path: admin seed mission progress qua
- * `POST /admin/users/:id/mission-track` {goalKind:'BREAKTHROUGH',amount:1}
- * → player `POST /missions/claim` → ledger applyTx rewards + atomic CAS
- * update claimed=true → idempotent retry → ALREADY_CLAIMED 409.
+ * Admin chuẩn bị đúng EXP còn thiếu. Player gọi `POST /character/breakthrough`
+ * rồi nhận thưởng nhiệm vụ lần đầu. Smoke cũng gọi admin mission-track cho
+ * nhiệm vụ phó bản riêng để kiểm tra endpoint.
  *
  * Exit code:
  *   0 — toàn bộ invariant OK.
@@ -124,7 +121,8 @@ const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
 const VERBOSE = process.env.SMOKE_VERBOSE === '1';
 const SECT_KEY = process.env.SMOKE_SECT_KEY ?? 'thanh_van';
-const MISSION_KEY = process.env.SMOKE_MISSION_KEY ?? 'once_first_breakthrough';
+const FIRST_BREAKTHROUGH_KEY = 'once_first_breakthrough';
+const MISSION_KEY = process.env.SMOKE_MISSION_KEY ?? FIRST_BREAKTHROUGH_KEY;
 const ADMIN_EMAIL = process.env.SMOKE_ADMIN_EMAIL ?? 'admin@example.com';
 const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD ?? 'change-me-bootstrap-pass';
 
@@ -305,16 +303,39 @@ function randomNonexistentKey() {
   return `nonexist_${rand}`;
 }
 
-/** @returns {Promise<{linhThach: string; tienNgoc: number}>} */
-async function fetchCharCurrencies() {
+async function fetchCharacter() {
   const r = await http('/api/character/state');
   assertStatus(r, 200, 'GET /character/state snapshot');
   const c = r.body?.data?.character;
   assert(c, 'GET /character/state: missing character');
+  return c;
+}
+
+/** @returns {Promise<{linhThach: string; tienNgoc: number}>} */
+async function fetchCharCurrencies() {
+  const c = await fetchCharacter();
   return {
     linhThach: String(c.linhThach),
     tienNgoc: Number(c.tienNgoc),
   };
+}
+
+async function fetchMissionRows() {
+  const r = await http('/api/missions/me');
+  assertStatus(r, 200, 'GET /missions/me');
+  const missions = r.body?.data?.missions;
+  assert(Array.isArray(missions), 'GET /missions/me: missing missions array');
+  return new Map(missions.map((row) => [row.key, row]));
+}
+
+async function fetchRewardPillQty() {
+  const r = await http('/api/inventory');
+  assertStatus(r, 200, 'GET /inventory reward snapshot');
+  const items = r.body?.data?.items;
+  assert(Array.isArray(items), 'inventory: missing items array');
+  return items
+    .filter((item) => item.itemKey === 'thanh_lam_dan')
+    .reduce((qty, item) => qty + item.qty, 0);
 }
 
 // -----------------------------------------------------------------------------
@@ -493,11 +514,24 @@ async function main() {
   });
 
   // -----------------------------------------------------------------------------
-  // POSITIVE PATH — admin seed mission.track BREAKTHROUGH × 1 → player claim.
+  // POSITIVE PATH — chuẩn bị EXP, đột phá và nhận thưởng.
   // -----------------------------------------------------------------------------
 
   /** @type {Map<string,string>} */
   let playerCookieSnap;
+  let neededExp;
+
+  await step('breakthrough — insufficient EXP leaves mission untouched', async () => {
+    const character = await fetchCharacter();
+    assert(character.realmKey === 'phamnhan', `expected Phàm Nhân, got ${character.realmKey}`);
+    neededExp = BigInt(character.expNext) - BigInt(character.exp);
+    assert(neededExp > 0n, `expected missing breakthrough EXP, got ${neededExp}`);
+    const r = await http('/api/character/breakthrough', { method: 'POST' });
+    assertStatus(r, 409, 'breakthrough with insufficient EXP');
+    assertErrorCode(r, 'NOT_AT_PEAK', 'breakthrough with insufficient EXP');
+    const mission = (await fetchMissionRows()).get(FIRST_BREAKTHROUGH_KEY);
+    assert(mission?.currentAmount === 0 && mission.completable === false, 'failed breakthrough changed mission progress');
+  });
 
   // 14. Snapshot player cookies + admin login → swap jar.
   await step('admin login — swap cookie jar (player → admin)', async () => {
@@ -513,11 +547,9 @@ async function main() {
     assert(u?.role === 'ADMIN', `admin login: role phải ADMIN (cần bootstrap admin@example.com), got ${u?.role}`);
   });
 
-  // 15. Admin POST /admin/users/:id/mission-track {goalKind:'BREAKTHROUGH',amount:1}.
   /** @type {string} */
   let targetUserId;
-  await step("admin POST /admin/users/:id/mission-track {goalKind:'BREAKTHROUGH',amount:1}", async () => {
-    // Resolve userId from admin user search by email.
+  await step('admin grant-exp — prepare exact EXP for first breakthrough', async () => {
     const search = await http(`/api/admin/users?q=${encodeURIComponent(email)}`);
     assertStatus(search, 200, 'admin search user');
     const rows = search.body?.data?.rows ?? [];
@@ -525,9 +557,18 @@ async function main() {
     assert(target, `admin search: user ${email} not found`);
     targetUserId = target.id;
 
+    assert(neededExp > 0n, 'missing EXP snapshot');
+    const r = await http(`/api/admin/users/${targetUserId}/grant-exp`, {
+      method: 'POST',
+      body: { exp: String(neededExp), reason: 'smoke mission first breakthrough prerequisite' },
+    });
+    assertStatus(r, 200, 'admin grant-exp');
+  });
+
+  await step('admin mission-track — valid CLEAR_DUNGEON event', async () => {
     const r = await http(`/api/admin/users/${targetUserId}/mission-track`, {
       method: 'POST',
-      body: { goalKind: 'BREAKTHROUGH', amount: 1, reason: 'smoke mission positive claim seed' },
+      body: { goalKind: 'CLEAR_DUNGEON', amount: 1, reason: 'smoke admin mission-track' },
     });
     assertStatus(r, 200, 'admin mission-track');
     assert(
@@ -544,44 +585,48 @@ async function main() {
     restoreCookies(playerCookieSnap);
   });
 
-  // 17. GET /missions/me → once_first_breakthrough completable=true, currentAmount=1.
-  await step('GET /missions/me — once_first_breakthrough completable=true post-seed', async () => {
-    const r = await http('/api/missions/me');
-    assertStatus(r, 200, 'GET /missions/me post-seed');
-    const missions = r.body?.data?.missions ?? [];
-    const target = missions.find((/** @type {any} */ m) => m.key === MISSION_KEY);
-    assert(target, `mission '${MISSION_KEY}' not found post-seed`);
-    assert(
-      target.currentAmount >= 1,
-      `mission '${MISSION_KEY}': currentAmount expect >= 1, got ${target.currentAmount}`,
-    );
-    assert(
-      target.completable === true,
-      `mission '${MISSION_KEY}': completable expect true post-seed, got ${target.completable}`,
-    );
-    assert(
-      target.claimed === false,
-      `mission '${MISSION_KEY}': claimed expect false pre-claim, got ${target.claimed}`,
-    );
+  await step('GET /missions/me — EXP leaves breakthrough pending, admin event tracked separately', async () => {
+    const character = await fetchCharacter();
+    assert(character.realmKey === 'phamnhan' && character.exp === character.expNext, 'admin EXP must only make Phàm Nhân ready');
+    const missions = await fetchMissionRows();
+    const mission = missions.get(FIRST_BREAKTHROUGH_KEY);
+    assert(mission?.currentAmount === 0 && mission.completable === false, 'EXP granted breakthrough progress');
+    const dungeon = missions.get('once_first_dungeon');
+    assert(dungeon?.currentAmount === 1 && dungeon.completable === true, 'admin dungeon event missing from player mission list');
+  });
+
+  await step('POST /character/breakthrough — Phàm Nhân to Luyện Khí completes first breakthrough mission', async () => {
+    const r = await http('/api/character/breakthrough', { method: 'POST' });
+    assertStatus(r, 200, 'POST /character/breakthrough');
+    const character = r.body?.data?.character;
+    assert(character?.realmKey === 'luyenkhi' && character.realmStage === 1 && character.exp === '0', 'expected Luyện Khí tầng 1 after consuming EXP');
+    const missions = await fetchMissionRows();
+    const target = missions.get(FIRST_BREAKTHROUGH_KEY);
+    assert(target?.currentAmount === 1 && target.completable === true && target.claimed === false, 'first breakthrough mission must be claimable');
+    for (const key of ['once_breakthrough_truc_co', 'once_breakthrough_kim_dan', 'once_breakthrough_nguyen_anh', 'once_breakthrough_hoa_than']) {
+      const milestone = missions.get(key);
+      assert(milestone?.currentAmount === 0 && milestone.completable === false, `unexpected progress for ${key}`);
+    }
   });
 
   // Snapshot currency BEFORE positive claim.
   const beforeClaim = await fetchCharCurrencies();
+  const beforePills = await fetchRewardPillQty();
 
   // 18. POST /missions/claim {missionKey} → 200 + rewards applied.
   await step('POST /missions/claim — positive claim → 200 + rewards', async () => {
     const r = await http('/api/missions/claim', {
       method: 'POST',
-      body: { missionKey: MISSION_KEY },
+      body: { missionKey: FIRST_BREAKTHROUGH_KEY },
     });
     assertStatus(r, 200, 'POST /missions/claim positive');
     if (!r.body?.ok) throw new Error(`claim positive: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     const missions = r.body?.data?.missions ?? [];
-    const target = missions.find((/** @type {any} */ m) => m.key === MISSION_KEY);
-    assert(target, `mission '${MISSION_KEY}' not found in claim response`);
+    const target = missions.find((/** @type {any} */ m) => m.key === FIRST_BREAKTHROUGH_KEY);
+    assert(target, `mission '${FIRST_BREAKTHROUGH_KEY}' not found in claim response`);
     assert(
       target.claimed === true,
-      `mission '${MISSION_KEY}': claimed expect true post-claim, got ${target.claimed}`,
+      `mission '${FIRST_BREAKTHROUGH_KEY}': claimed expect true post-claim, got ${target.claimed}`,
     );
   });
 
@@ -595,30 +640,27 @@ async function main() {
       afterLt === beforeLt + 300n,
       `linhThach expect ${beforeLt + 300n} (was ${beforeLt} + 300), got ${afterLt}`,
     );
+    assert(after.tienNgoc === beforeClaim.tienNgoc, 'first-breakthrough mission must not grant Tiên Ngọc');
   });
 
   // 20. GET /inventory → verify item reward (thanh_lam_dan × 2).
   await step('GET /inventory — verify thanh_lam_dan × 2 (mission item reward)', async () => {
-    const r = await http('/api/inventory');
-    assertStatus(r, 200, 'GET /inventory post-claim');
-    const items = r.body?.data?.items ?? [];
-    const stack = items.find((/** @type {any} */ it) => it.itemKey === 'thanh_lam_dan');
-    assert(stack, 'inventory: missing thanh_lam_dan post-claim');
-    assert(stack.qty >= 2, `thanh_lam_dan qty: expect >= 2, got ${stack.qty}`);
+    const qty = await fetchRewardPillQty();
+    assert(qty === beforePills + 2, `thanh_lam_dan qty: expected ${beforePills + 2}, got ${qty}`);
   });
 
   // 21. POST /missions/claim again → 409 ALREADY_CLAIMED.
   await step('POST /missions/claim — ALREADY_CLAIMED (idempotent retry)', async () => {
     const r = await http('/api/missions/claim', {
       method: 'POST',
-      body: { missionKey: MISSION_KEY },
+      body: { missionKey: FIRST_BREAKTHROUGH_KEY },
     });
     assertStatus(r, 409, 'POST /missions/claim already-claimed');
     assertErrorCode(r, 'ALREADY_CLAIMED', 'POST /missions/claim already-claimed');
   });
 
-  // 22. Anti-FE-self-grant: currency unchanged sau ALREADY_CLAIMED.
-  await step('anti-FE-self-grant — currency unchanged sau ALREADY_CLAIMED', async () => {
+  // 22. Anti-FE-self-grant: currency and items unchanged sau ALREADY_CLAIMED.
+  await step('anti-FE-self-grant — currency and items unchanged sau ALREADY_CLAIMED', async () => {
     const after = await fetchCharCurrencies();
     const claimLt = BigInt(beforeClaim.linhThach) + 300n;
     const afterLt = BigInt(after.linhThach);
@@ -626,6 +668,8 @@ async function main() {
       afterLt === claimLt,
       `linhThach VẪN ${claimLt} sau ALREADY_CLAIMED, got ${afterLt}`,
     );
+    assert(after.tienNgoc === beforeClaim.tienNgoc, 'Tiên Ngọc changed after ALREADY_CLAIMED');
+    assert(await fetchRewardPillQty() === beforePills + 2, 'Thanh Lam Đan quantity changed after ALREADY_CLAIMED');
   });
 
   // 23. logout + GET /me + POST /claim → 401.

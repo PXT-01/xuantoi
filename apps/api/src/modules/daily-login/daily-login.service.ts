@@ -2,6 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { CurrencyKind, Prisma } from '@prisma/client';
 import { clampLiveOpsMultiplier } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { floorDecimalProduct } from '../../common/decimal-multiplier';
 import { CurrencyService } from '../character/currency.service';
 import { LiveOpsEventSchedulerService } from '../liveops-event-scheduler/liveops-event-scheduler.service';
 import { getMissionResetTz } from '../mission/mission.service';
@@ -120,8 +121,47 @@ export class DailyLoginService {
       todayDateLocal,
       canClaimToday,
       currentStreak,
-      nextRewardLinhThach: DAILY_LOGIN_LINH_THACH.toString(),
+      nextRewardLinhThach: (await this.getReward(now)).totalDelta.toString(),
     };
+  }
+
+  private async getReward(now: Date) {
+    // Phase 15.3.A — read LiveOps `DAILY_LOGIN_BONUS` modifier (max-only).
+    let liveOpsBonus: {
+      multiplier: number;
+      bonusLinhThach: string;
+      eventKey: string;
+    } | null = null;
+    let bonusDelta = 0n;
+    try {
+      if (this.liveOpsEvents) {
+        const modifiers = await this.liveOpsEvents.getRuntimeModifiers(now);
+        let bestMul = 1.0;
+        let bestKey: string | null = null;
+        for (const m of modifiers) {
+          if (m.type !== 'DAILY_LOGIN_BONUS') continue;
+          const clamped = clampLiveOpsMultiplier('DAILY_LOGIN_BONUS', m.multiplier);
+          if (clamped > bestMul) {
+            bestMul = clamped;
+            bestKey = m.eventKey;
+          }
+        }
+        if (bestMul > 1.0 && bestKey) {
+          // bonus = floor(BASE * (mul - 1)); ví dụ mul=1.5, base=100 → 50.
+          const boosted = floorDecimalProduct(DAILY_LOGIN_LINH_THACH, bestMul);
+          bonusDelta = boosted - DAILY_LOGIN_LINH_THACH;
+          liveOpsBonus = {
+            multiplier: bestMul,
+            bonusLinhThach: bonusDelta.toString(),
+            eventKey: bestKey,
+          };
+        }
+      }
+    } catch {
+      bonusDelta = 0n;
+      liveOpsBonus = null;
+    }
+    return { totalDelta: DAILY_LOGIN_LINH_THACH + bonusDelta, liveOpsBonus };
   }
 
   /** Claim phần thưởng hôm nay. Idempotent: gọi nhiều lần cùng 1 ngày → trả về
@@ -153,43 +193,7 @@ export class DailyLoginService {
     });
     const newStreak = yesterday ? yesterday.streakAtClaim + 1 : 1;
 
-    // Phase 15.3.A — read LiveOps `DAILY_LOGIN_BONUS` modifier (max-only).
-    let liveOpsBonus: {
-      multiplier: number;
-      bonusLinhThach: string;
-      eventKey: string;
-    } | null = null;
-    let bonusDelta = 0n;
-    try {
-      if (this.liveOpsEvents) {
-        const modifiers = await this.liveOpsEvents.getRuntimeModifiers(now);
-        let bestMul = 1.0;
-        let bestKey: string | null = null;
-        for (const m of modifiers) {
-          if (m.type !== 'DAILY_LOGIN_BONUS') continue;
-          const clamped = clampLiveOpsMultiplier('DAILY_LOGIN_BONUS', m.multiplier);
-          if (clamped > bestMul) {
-            bestMul = clamped;
-            bestKey = m.eventKey;
-          }
-        }
-        if (bestMul > 1.0 && bestKey) {
-          // bonus = floor(BASE * (mul - 1)); ví dụ mul=1.5, base=100 → 50.
-          const baseN = Number(DAILY_LOGIN_LINH_THACH);
-          const bonusN = Math.floor(baseN * (bestMul - 1));
-          bonusDelta = BigInt(bonusN);
-          liveOpsBonus = {
-            multiplier: bestMul,
-            bonusLinhThach: bonusDelta.toString(),
-            eventKey: bestKey,
-          };
-        }
-      }
-    } catch {
-      bonusDelta = 0n;
-      liveOpsBonus = null;
-    }
-    const totalDelta = DAILY_LOGIN_LINH_THACH + bonusDelta;
+    const { totalDelta, liveOpsBonus } = await this.getReward(now);
 
     try {
       await this.prisma.$transaction(async (tx) => {

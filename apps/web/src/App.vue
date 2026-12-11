@@ -23,7 +23,7 @@ import MaintenanceOverlay from '@/components/MaintenanceOverlay.vue';
 import { useMaintenanceStore } from '@/stores/maintenance';
 import { useGameStore } from '@/stores/game';
 import { on as wsOn } from '@/ws/client';
-import { silkTransitionName } from '@/lib/silkTransition';
+import { cancelGameEntrance, enterGameSurface } from '@/lib/gameMotion';
 
 const maintenance = useMaintenanceStore();
 const game = useGameStore();
@@ -63,7 +63,12 @@ onUnmounted(() => {
 
 <template>
   <RouterView v-slot="{ Component, route }">
-    <Transition :name="silkTransitionName(route)" mode="out-in">
+    <Transition
+      :css="false"
+      @enter="enterGameSurface"
+      @enter-cancelled="cancelGameEntrance"
+      @before-leave="cancelGameEntrance"
+    >
       <component :is="Component" :key="route.fullPath" />
     </Transition>
   </RouterView>

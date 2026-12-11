@@ -165,6 +165,7 @@ async function refreshAll(): Promise<void> {
 }
 
 async function onCreateParty(): Promise<void> {
+  if (creating.value || busyInviteId.value || loading.party || party.value) return;
   creating.value = true;
   try {
     const name = createName.value.trim();
@@ -181,7 +182,7 @@ async function onCreateParty(): Promise<void> {
 }
 
 async function onSendInvite(): Promise<void> {
-  if (!isLeader.value) return;
+  if (!isLeader.value || sendingInvite.value) return;
   const target = inviteUserId.value.trim();
   if (target.length === 0) {
     toast.push({ type: 'error', text: t('party.errors.INVALID_INPUT') });
@@ -201,6 +202,7 @@ async function onSendInvite(): Promise<void> {
 }
 
 async function onAcceptInvite(inv: PartyInviteDto): Promise<void> {
+  if (creating.value || busyInviteId.value) return;
   busyInviteId.value = inv.id;
   try {
     const res = await acceptPartyInvite(inv.id);
@@ -216,6 +218,7 @@ async function onAcceptInvite(inv: PartyInviteDto): Promise<void> {
 }
 
 async function onDeclineInvite(inv: PartyInviteDto): Promise<void> {
+  if (busyInviteId.value) return;
   busyInviteId.value = inv.id;
   try {
     await declinePartyInvite(inv.id);
@@ -229,6 +232,7 @@ async function onDeclineInvite(inv: PartyInviteDto): Promise<void> {
 }
 
 async function onCancelInvite(inv: PartyInviteDto): Promise<void> {
+  if (busyInviteId.value) return;
   busyInviteId.value = inv.id;
   try {
     await cancelPartyInvite(inv.id);
@@ -370,6 +374,7 @@ function subscribeWs(): void {
 
 onMounted(async () => {
   subscribeWs();
+  if (!auth.user) await auth.hydrate();
   await refreshAll();
 });
 
@@ -398,7 +403,9 @@ defineExpose({ refreshAll });
       class="text-xs text-red-300"
       data-testid="party-error"
     >
-      {{ errorMsg.party }}
+      <p role="alert">{{ errorMsg.party }}</p>
+      <button class="mt-2 min-h-11 rounded border border-ink-300/40 px-3 text-ink-200" type="button"
+              @click="refreshParty">{{ t('common.retry') }}</button>
     </div>
 
     <!-- Empty state: no active party -->
@@ -416,21 +423,21 @@ defineExpose({ refreshAll });
         </p>
       </div>
       <form
-        class="flex flex-col gap-2 sm:flex-row"
+        class="flex flex-wrap gap-2"
         data-testid="party-create-form"
         @submit.prevent="onCreateParty"
       >
         <input
           v-model="createName"
           type="text"
-          class="flex-1 rounded border border-ink-300/40 bg-ink-900/50 px-2 py-1 text-sm"
+          class="min-w-0 flex-1 basis-32 rounded border border-ink-300/40 bg-ink-900/50 px-2 py-1 text-sm"
           :placeholder="t('party.create.namePlaceholder')"
           data-testid="party-create-name"
         />
         <button
           type="submit"
           class="rounded border border-amber-400/60 bg-amber-900/40 px-3 py-1 text-xs uppercase tracking-widest text-amber-100 disabled:opacity-50"
-          :disabled="creating"
+          :disabled="creating || Boolean(busyInviteId)"
           data-testid="party-create-submit"
         >
           {{ t('party.create.submit') }}
@@ -444,8 +451,8 @@ defineExpose({ refreshAll });
       class="space-y-3 rounded border border-ink-300/30 bg-ink-900/60 p-4"
       data-testid="party-current"
     >
-      <div class="flex items-start justify-between gap-2">
-        <div>
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0 break-words">
           <h3 class="text-sm uppercase tracking-widest text-amber-200">
             {{ t('party.current.title') }}
           </h3>
@@ -462,7 +469,7 @@ defineExpose({ refreshAll });
             {{ t('party.current.createdAt') }}: {{ fmtTime(party.createdAt) }}
           </p>
         </div>
-        <div class="flex gap-2">
+        <div class="flex flex-wrap gap-2">
           <button
             type="button"
             class="rounded border border-ink-300/40 px-2 py-1 text-xs text-ink-200 hover:bg-ink-800 disabled:opacity-50"
@@ -490,7 +497,7 @@ defineExpose({ refreshAll });
         <li
           v-for="m in members"
           :key="m.userId"
-          class="flex items-center justify-between gap-2 rounded border border-ink-300/20 bg-ink-900/40 px-2 py-1"
+          class="flex flex-wrap items-center justify-between gap-2 rounded border border-ink-300/20 bg-ink-900/40 px-2 py-1"
           :data-testid="`party-member-${m.userId}`"
         >
           <div class="flex items-center gap-2 min-w-0">
@@ -517,7 +524,7 @@ defineExpose({ refreshAll });
               {{ t('party.members.roleMember') }}
             </span>
           </div>
-          <div v-if="isLeader && m.role !== 'LEADER'" class="flex gap-1">
+          <div v-if="isLeader && m.role !== 'LEADER'" class="flex flex-wrap gap-1">
             <button
               type="button"
               class="rounded border border-amber-400/40 px-2 py-0.5 text-xs text-amber-100 hover:bg-amber-900/40 disabled:opacity-50"
@@ -543,14 +550,14 @@ defineExpose({ refreshAll });
       <!-- Leader: send invite form -->
       <form
         v-if="isLeader"
-        class="flex flex-col gap-2 sm:flex-row"
+        class="flex flex-wrap gap-2"
         data-testid="party-invite-form"
         @submit.prevent="onSendInvite"
       >
         <input
           v-model="inviteUserId"
           type="text"
-          class="flex-1 rounded border border-ink-300/40 bg-ink-900/50 px-2 py-1 text-sm"
+          class="min-w-0 flex-1 basis-32 rounded border border-ink-300/40 bg-ink-900/50 px-2 py-1 text-sm"
           :placeholder="t('party.invites.sendPlaceholder')"
           data-testid="party-invite-userid"
         />
@@ -564,6 +571,8 @@ defineExpose({ refreshAll });
         </button>
       </form>
     </div>
+
+    <slot v-if="party && !loading.party && !errorMsg.party" name="activity" />
 
     <!-- Invites section -->
     <div class="space-y-2 rounded border border-ink-300/30 bg-ink-900/60 p-4">
@@ -615,21 +624,21 @@ defineExpose({ refreshAll });
           <li
             v-for="inv in incoming"
             :key="inv.id"
-            class="flex flex-col gap-1 rounded border border-ink-300/20 bg-ink-900/40 px-2 py-1 sm:flex-row sm:items-center sm:justify-between"
+            class="flex flex-wrap items-center justify-between gap-1 rounded border border-ink-300/20 bg-ink-900/40 px-2 py-1"
             :data-testid="`party-invite-incoming-${inv.id}`"
           >
-            <div class="text-xs text-ink-200">
+            <div class="min-w-0 break-words text-xs text-ink-200">
               {{ t('party.invites.from') }}: {{ inv.inviterDisplayName }}
               <span class="text-ink-300/70">·</span>
               {{ t('party.invites.party') }}: {{ inv.partyName || '—' }}
               <span class="text-ink-300/70">·</span>
               {{ t('party.invites.expiresIn', { mins: expiresInMinutes(inv.expiresAt) }) }}
             </div>
-            <div class="flex gap-1">
+            <div class="flex flex-wrap gap-1">
               <button
                 type="button"
                 class="rounded border border-emerald-400/60 px-2 py-0.5 text-xs text-emerald-200 disabled:opacity-50"
-                :disabled="busyInviteId === inv.id"
+                :disabled="creating || Boolean(busyInviteId)"
                 :data-testid="`party-invite-accept-${inv.id}`"
                 @click="onAcceptInvite(inv)"
               >
@@ -638,7 +647,7 @@ defineExpose({ refreshAll });
               <button
                 type="button"
                 class="rounded border border-red-400/40 px-2 py-0.5 text-xs text-red-200 disabled:opacity-50"
-                :disabled="busyInviteId === inv.id"
+                :disabled="Boolean(busyInviteId)"
                 :data-testid="`party-invite-decline-${inv.id}`"
                 @click="onDeclineInvite(inv)"
               >
@@ -662,10 +671,10 @@ defineExpose({ refreshAll });
           <li
             v-for="inv in outgoing"
             :key="inv.id"
-            class="flex flex-col gap-1 rounded border border-ink-300/20 bg-ink-900/40 px-2 py-1 sm:flex-row sm:items-center sm:justify-between"
+            class="flex flex-wrap items-center justify-between gap-1 rounded border border-ink-300/20 bg-ink-900/40 px-2 py-1"
             :data-testid="`party-invite-outgoing-${inv.id}`"
           >
-            <div class="text-xs text-ink-200">
+            <div class="min-w-0 break-words text-xs text-ink-200">
               {{ t('party.invites.to') }}: {{ inv.inviteeDisplayName }}
               <span class="text-ink-300/70">·</span>
               {{ inv.status }}
@@ -677,7 +686,7 @@ defineExpose({ refreshAll });
                 v-if="inv.status === 'PENDING'"
                 type="button"
                 class="rounded border border-red-400/40 px-2 py-0.5 text-xs text-red-200 disabled:opacity-50"
-                :disabled="busyInviteId === inv.id"
+                :disabled="Boolean(busyInviteId)"
                 :data-testid="`party-invite-cancel-${inv.id}`"
                 @click="onCancelInvite(inv)"
               >

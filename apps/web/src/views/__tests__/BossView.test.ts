@@ -52,8 +52,10 @@ vi.mock('@/ws/client', () => ({
 }));
 
 const routerReplaceMock = vi.fn();
+let bossQuery: string | undefined;
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplaceMock }),
+  useRoute: () => ({ query: { boss: bossQuery } }),
   RouterLink: {
     name: 'RouterLinkStub',
     props: ['to'],
@@ -102,6 +104,7 @@ const i18n = createI18n({
   messages: {
     vi: {
       common: { reload: 'Tải lại' },
+      exploration: { expedition: { bossUnavailable: 'Chưa tải được danh sách boss.' } },
       boss: {
         title: 'Thế giới Boss',
         noneTitle: 'Chưa có boss',
@@ -181,6 +184,7 @@ beforeEach(() => {
   getActiveBossesMock.mockReset();
   attackBossMock.mockReset();
   routerReplaceMock.mockReset();
+  bossQuery = undefined;
   toastPushMock.mockReset();
   onMock.mockClear();
   for (const k of Object.keys(wsHandlers)) delete wsHandlers[k];
@@ -224,11 +228,28 @@ describe('BossView — onMounted routing & load', () => {
     expect(w.text()).toContain('10000');
   });
 
-  it('getActiveBosses throw → boss = null (silent fail)', async () => {
+  it('shows a retryable error when getActiveBosses fails', async () => {
     getActiveBossesMock.mockRejectedValue(new Error('network'));
     const w = mountView();
     await flushPromises();
-    expect(w.text()).toContain('Chưa có boss');
+    expect(w.get('[role="alert"]').text()).toBe('Chưa tải được danh sách boss.');
+  });
+
+  it('selects a specific spawn without falling through to another boss', async () => {
+    bossQuery = 'boss-2';
+    getActiveBossesMock.mockResolvedValueOnce([
+      makeBoss({ id: 'boss-1', regionKey: 'world' }),
+      makeBoss({ id: 'boss-2', regionKey: 'hac_lam' }),
+    ]);
+    const w = mountView();
+    await flushPromises();
+    expect(w.get('[data-testid="world-boss-detail"]').attributes('data-boss-id')).toBe('boss-2');
+    bossQuery = 'finished-spawn';
+    getActiveBossesMock.mockResolvedValueOnce([makeBoss({ id: 'replacement', regionKey: 'hac_lam' })]);
+    const finished = mountView();
+    await flushPromises();
+    expect(finished.get('[data-testid="boss-request-ended"]').attributes('role')).toBe('status');
+    expect(finished.find('[data-testid="world-boss-attack"]').exists()).toBe(false);
   });
 });
 

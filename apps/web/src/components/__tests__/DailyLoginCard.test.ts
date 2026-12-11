@@ -74,18 +74,12 @@ describe('DailyLoginCard (M9)', () => {
     expect(wrapper.find('[data-testid="daily-login-claim-btn"]').exists()).toBe(false);
   });
 
-  it('click claim → call API + toast success + reload status', async () => {
+  it('updates status and shows success from the claim response', async () => {
     getStatusMock
       .mockResolvedValueOnce({
         todayDateLocal: '2026-04-29',
         canClaimToday: true,
         currentStreak: 0,
-        nextRewardLinhThach: '100',
-      })
-      .mockResolvedValueOnce({
-        todayDateLocal: '2026-04-29',
-        canClaimToday: false,
-        currentStreak: 1,
         nextRewardLinhThach: '100',
       });
     claimMock.mockResolvedValue({
@@ -103,7 +97,7 @@ describe('DailyLoginCard (M9)', () => {
     await flushPromises();
 
     expect(claimMock).toHaveBeenCalledTimes(1);
-    expect(getStatusMock).toHaveBeenCalledTimes(2); // initial + reload after claim
+    expect(getStatusMock).toHaveBeenCalledTimes(1);
     expect(toast.toasts.some((t) => t.text.includes('+100'))).toBe(true);
     expect(wrapper.find('[data-testid="daily-login-claim-btn"]').exists()).toBe(false);
   });

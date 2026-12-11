@@ -28,6 +28,23 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
+it('charges successive refinement levels when two attempts arrive together and protects locked gear', async () => {
+  const { characterId, equipmentId } = await setupCharWithEquipmentAndMaterial({
+    equipmentKey: 'so_kiem', materialKey: 'tinh_thiet', materialQty: 20,
+  });
+  const attempts = await Promise.all([
+    svc.refineEquipment(characterId, equipmentId, false, () => 0),
+    svc.refineEquipment(characterId, equipmentId, false, () => 0),
+  ]);
+  expect(attempts.map((attempt) => attempt.attemptLevel).sort()).toEqual([1, 2]);
+  expect(await prisma.inventoryItem.findUnique({ where: { id: equipmentId } }))
+    .toMatchObject({ refineLevel: 2 });
+  await prisma.inventoryItem.update({ where: { id: equipmentId }, data: { locked: true } });
+  await expect(svc.refineEquipment(characterId, equipmentId, false, () => 0))
+    .rejects.toMatchObject({ code: 'INVENTORY_ITEM_LOCKED' });
+  expect(await prisma.currencyLedger.count({ where: { characterId, reason: 'REFINE' } })).toBe(2);
+});
+
 /**
  * Tạo 1 character + 1 equipment item + grant N material qty + optional
  * protection charm qty.

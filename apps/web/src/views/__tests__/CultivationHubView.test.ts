@@ -65,12 +65,14 @@ const gameState: {
   expProgress: number;
   fetchState: ReturnType<typeof vi.fn>;
   bindSocket: ReturnType<typeof vi.fn>;
+  setCultivating: ReturnType<typeof vi.fn>;
 } = {
   character: null,
   realmFullName: '',
   expProgress: 0,
   fetchState: vi.fn().mockResolvedValue(undefined),
   bindSocket: vi.fn(),
+  setCultivating: vi.fn().mockResolvedValue(undefined),
 };
 vi.mock('@/stores/game', () => ({
   useGameStore: () => gameState,
@@ -155,10 +157,6 @@ vi.mock('@/stores/bodyCultivation', () => ({
   useBodyCultivationStore: () => bodyCultivationState,
 }));
 
-vi.mock('@xuantoi/shared', () => ({
-  ELEMENT_NAME_VI: { kim: 'Kim', moc: 'Mộc', thuy: 'Thuỷ', hoa: 'Hoả', tho: 'Thổ' },
-}));
-
 // Stub heavy primitives so the test only verifies wiring, not visuals.
 vi.mock('@/components/shell/AppShell.vue', () => ({
   default: {
@@ -238,7 +236,7 @@ function buildCharacter(overrides: Partial<FakeChar> = {}): FakeChar {
   return {
     id: 'char-1',
     name: 'Lý Mạc Sầu',
-    realmKey: 'luyen_khi',
+    realmKey: 'luyenkhi',
     realmStage: 3,
     level: 12,
     exp: '500',
@@ -352,6 +350,14 @@ describe('CultivationHubView — onMounted gating', () => {
 });
 
 describe('CultivationHubView — populated render', () => {
+  it.each([false, true])('can start or stop cultivation from the hub (cultivating=%s)', async (cultivating) => {
+    gameState.character = buildCharacter({ cultivating });
+    const view = mountView();
+    await flushPromises();
+    await view.get('[data-testid="cultivation-hub-toggle"]').trigger('click');
+    expect(gameState.setCultivating).toHaveBeenLastCalledWith(!cultivating);
+  });
+
   it('render hero, sections chính, recommend panel, KHÔNG có mock VIP', async () => {
     gameState.character = buildCharacter({
       name: 'Mộ Dung Thanh',

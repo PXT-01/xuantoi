@@ -1,6 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   CurrencyKind,
+  type PartyDungeonParticipant,
+  type PartyDungeonRoom,
   PartyDungeonRewardClaimStatus as PrismaPartyDungeonRewardClaimStatus,
   PartyDungeonRoomStatus as PrismaPartyDungeonRoomStatus,
   PartyDungeonRunResult as PrismaPartyDungeonRunResult,
@@ -9,10 +11,13 @@ import {
 } from '@prisma/client';
 import {
   COOP_DUNGEON_LIMITS,
+  PARTY_DUNGEON_FIELD_KEY,
   canStartPartyDungeon,
   computePartyDungeonRewardSplit,
   dungeonByKey,
   type MyPartyDungeonRoomResponse,
+  type PartyDungeonFieldProgress,
+  type PartyDungeonStation,
   type PartyDungeonParticipantDto,
   type PartyDungeonRewardAvailableBroadcastPayload,
   type PartyDungeonRewardClaimDto,
@@ -92,6 +97,9 @@ export type PartyDungeonErrorCode =
   | 'REWARD_NOT_FOUND'
   | 'REWARD_ALREADY_CLAIMED'
   | 'NO_CHARACTER'
+  | 'FIELD_NOT_ACTIVE'
+  | 'FIELD_STATION_TAKEN'
+  | 'FIELD_ALREADY_ASSIGNED'
   // Phase 20.3 — Co-op reward cap gate. Member chạm daily/weekly cap
   // → `claimReward` reject. Controller map về 409 Conflict.
   | 'DAILY_CAP_REACHED'
@@ -128,17 +136,17 @@ export class PartyDungeonService {
    * Trả về active membership của user trong party hiện tại + flag
    * leader. Null = user không ở party active nào.
    */
-  private async getActiveMembership(userId: string): Promise<{
+  private async getActiveMembership(userId: string, db: Pick<Prisma.TransactionClient, 'party' | 'partyMember'> = this.prisma): Promise<{
     partyId: string;
     leaderUserId: string;
     isLeader: boolean;
   } | null> {
-    const m = await this.prisma.partyMember.findFirst({
+    const m = await db.partyMember.findFirst({
       where: { userId, leftAt: null },
       orderBy: { joinedAt: 'desc' },
     });
     if (!m) return null;
-    const party = await this.prisma.party.findUnique({
+    const party = await db.party.findUnique({
       where: { id: m.partyId },
       select: { id: true, leaderUserId: true, status: true },
     });
@@ -150,14 +158,19 @@ export class PartyDungeonService {
     };
   }
 
-  private async assertCallerIsPartyMember(
-    userId: string,
-    partyId: string,
-  ): Promise<void> {
-    const m = await this.prisma.partyMember.findFirst({
-      where: { userId, partyId, leftAt: null },
+  private async lockRoom(tx: Prisma.TransactionClient, id: string): Promise<PartyDungeonRoom> {
+    await tx.$queryRaw`SELECT id FROM "PartyDungeonRoom" WHERE id = ${id} FOR UPDATE`;
+    const room = await tx.partyDungeonRoom.findUnique({ where: { id } });
+    if (!room) throw new PartyDungeonError('ROOM_NOT_FOUND');
+    return room;
+  }
+
+  private async activeParticipants(room: PartyDungeonRoom, db: Pick<Prisma.TransactionClient, 'partyDungeonParticipant' | 'partyMember'>) {
+    const members = await db.partyMember.findMany({ where: { partyId: room.partyId, leftAt: null }, select: { userId: true } });
+    return db.partyDungeonParticipant.findMany({
+      where: { roomId: room.id, leftAt: null, userId: { in: members.map(({ userId }) => userId) } },
+      orderBy: { joinedAt: 'asc' },
     });
-    if (!m) throw new PartyDungeonError('NOT_PARTY_MEMBER');
   }
 
   /**
@@ -187,6 +200,7 @@ export class PartyDungeonService {
     startedAt: Date | null;
     finishedAt: Date | null;
     canceledAt: Date | null;
+    fieldJson?: Prisma.JsonValue | null;
   }): PartyDungeonRoomDto {
     return {
       id: r.id,
@@ -201,6 +215,7 @@ export class PartyDungeonService {
       finishedAt: r.finishedAt?.toISOString() ?? null,
       canceledAt: r.canceledAt?.toISOString() ?? null,
       currentRunId: r.currentRunId,
+      ...(r.fieldJson ? { field: r.fieldJson as unknown as PartyDungeonFieldProgress } : {}),
     };
   }
 
@@ -290,9 +305,17 @@ export class PartyDungeonService {
    *   - `currentRun`: run gần nhất gắn với room (nếu đã start).
    *   - `myReward`: reward claim row của caller (nếu đã có).
    */
-  async getMyRoom(userId: string): Promise<MyPartyDungeonRoomResponse> {
+  async getMyRoom(userId: string, includeFieldContext = false): Promise<MyPartyDungeonRoomResponse> {
     const m = await this.getActiveMembership(userId);
-    if (!m) return { room: null, participants: [], currentRun: null, myReward: null };
+    const context = includeFieldContext ? {
+      fieldContext: {
+        inParty: Boolean(m), leader: m?.isLeader ?? false,
+        pendingRewards: (await this.prisma.partyDungeonRewardClaim.findMany({
+          where: { userId, status: 'PENDING' }, orderBy: { createdAt: 'desc' }, take: 25,
+        })).map((row) => this.toRewardClaimDto(row)),
+      },
+    } : {};
+    if (!m) return { room: null, participants: [], currentRun: null, myReward: null, ...context };
 
     const room = await this.prisma.partyDungeonRoom.findFirst({
       where: {
@@ -305,9 +328,18 @@ export class PartyDungeonService {
       },
       orderBy: { createdAt: 'desc' },
     });
-    if (!room) return { room: null, participants: [], currentRun: null, myReward: null };
+    if (!room) return { room: null, participants: [], currentRun: null, myReward: null, ...context };
 
-    const participants = await this.listParticipantsForRoom(room.id);
+    const participants = await this.listParticipantsForRoom(room.id,
+      room.status === 'LOBBY' || room.status === 'READY_CHECK' || room.status === 'IN_PROGRESS' ? room : undefined);
+    const activeUsers = new Set(participants.map(({ userId }) => userId));
+    const view = this.toRoomDto({ ...room, leaderUserId: m.leaderUserId });
+    if (view.field && room.status === 'IN_PROGRESS') {
+      for (const side of ['west', 'east'] as const) {
+        const holder = view.field[side];
+        if (holder && !activeUsers.has(holder)) view.field[side] = null;
+      }
+    }
 
     let currentRun: PartyDungeonRunDto | null = null;
     let myReward: PartyDungeonRewardClaimDto | null = null;
@@ -323,15 +355,16 @@ export class PartyDungeonService {
     }
 
     return {
-      room: this.toRoomDto(room),
+      room: view,
       participants,
       currentRun,
       myReward,
+      ...context,
     };
   }
 
-  async listParticipantsForRoom(roomId: string): Promise<PartyDungeonParticipantDto[]> {
-    const rows = await this.prisma.partyDungeonParticipant.findMany({
+  async listParticipantsForRoom(roomId: string, activeRoom?: PartyDungeonRoom): Promise<PartyDungeonParticipantDto[]> {
+    const rows = activeRoom ? await this.activeParticipants(activeRoom, this.prisma) : await this.prisma.partyDungeonParticipant.findMany({
       where: { roomId, leftAt: null },
       orderBy: { joinedAt: 'asc' },
     });
@@ -367,8 +400,9 @@ export class PartyDungeonService {
   async createRoom(input: {
     leaderUserId: string;
     dungeonKey: string;
+    fieldMode?: true;
   }): Promise<MyPartyDungeonRoomResponse> {
-    if (!dungeonByKey(input.dungeonKey)) {
+    if (!dungeonByKey(input.dungeonKey) || (input.fieldMode && input.dungeonKey !== PARTY_DUNGEON_FIELD_KEY)) {
       throw new PartyDungeonError('INVALID_DUNGEON');
     }
 
@@ -380,6 +414,10 @@ export class PartyDungeonService {
     if (!leaderCharId) throw new PartyDungeonError('NO_CHARACTER');
 
     const created = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Party" WHERE id = ${m.partyId} FOR UPDATE`;
+      const membership = await this.getActiveMembership(input.leaderUserId, tx);
+      if (membership?.partyId !== m.partyId) throw new PartyDungeonError('NOT_IN_PARTY');
+      if (!membership.isLeader) throw new PartyDungeonError('NOT_PARTY_LEADER');
       const existing = await tx.partyDungeonRoom.findFirst({
         where: {
           partyId: m.partyId,
@@ -403,6 +441,7 @@ export class PartyDungeonService {
           status: PrismaPartyDungeonRoomStatus.LOBBY,
           minMembers: COOP_DUNGEON_LIMITS.minMembers,
           maxMembers: COOP_DUNGEON_LIMITS.maxMembers,
+          ...(input.fieldMode ? { fieldJson: { west: null, east: null } } : {}),
         },
       });
       await tx.partyDungeonParticipant.create({
@@ -455,6 +494,10 @@ export class PartyDungeonService {
     if (!charId) throw new PartyDungeonError('NO_CHARACTER');
 
     await this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockRoom(tx, input.roomId);
+      if (locked.status !== 'LOBBY' && locked.status !== 'READY_CHECK') throw new PartyDungeonError('ROOM_NOT_LOBBY');
+      const membership = await this.getActiveMembership(input.userId, tx);
+      if (membership?.partyId !== locked.partyId) throw new PartyDungeonError('NOT_PARTY_MEMBER');
       const existing = await tx.partyDungeonParticipant.findUnique({
         where: { roomId_userId: { roomId: input.roomId, userId: input.userId } },
       });
@@ -468,10 +511,8 @@ export class PartyDungeonService {
         }
         return;
       }
-      const active = await tx.partyDungeonParticipant.count({
-        where: { roomId: input.roomId, leftAt: null },
-      });
-      if (active >= room.maxMembers) {
+      const active = await this.activeParticipants(locked, tx);
+      if (active.length >= locked.maxMembers) {
         throw new PartyDungeonError('ROOM_NOT_LOBBY');
       }
       await tx.partyDungeonParticipant.create({
@@ -510,27 +551,21 @@ export class PartyDungeonService {
     roomId: string;
     ready: boolean;
   }): Promise<MyPartyDungeonRoomResponse> {
-    const room = await this.prisma.partyDungeonRoom.findUnique({
-      where: { id: input.roomId },
-    });
-    if (!room) throw new PartyDungeonError('ROOM_NOT_FOUND');
-    if (
-      room.status !== PrismaPartyDungeonRoomStatus.LOBBY &&
-      room.status !== PrismaPartyDungeonRoomStatus.READY_CHECK
-    ) {
-      throw new PartyDungeonError('ROOM_NOT_LOBBY');
-    }
-    await this.assertCallerIsPartyMember(input.userId, room.partyId);
-
-    const part = await this.prisma.partyDungeonParticipant.findUnique({
-      where: { roomId_userId: { roomId: input.roomId, userId: input.userId } },
-    });
-    if (!part || part.leftAt !== null) {
-      throw new PartyDungeonError('PARTICIPANT_NOT_FOUND');
-    }
-    await this.prisma.partyDungeonParticipant.update({
-      where: { id: part.id },
-      data: { readyAt: input.ready ? new Date() : null },
+    const room = await this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockRoom(tx, input.roomId);
+      if (locked.status !== 'LOBBY' && locked.status !== 'READY_CHECK') throw new PartyDungeonError('ROOM_NOT_LOBBY');
+      const membership = await this.getActiveMembership(input.userId, tx);
+      if (membership?.partyId !== locked.partyId) throw new PartyDungeonError('NOT_PARTY_MEMBER');
+      const part = await tx.partyDungeonParticipant.findUnique({
+        where: { roomId_userId: { roomId: input.roomId, userId: input.userId } },
+      });
+      if (!part || part.leftAt) throw new PartyDungeonError('PARTICIPANT_NOT_FOUND');
+      if (Boolean(part.readyAt) !== input.ready) {
+        await tx.partyDungeonParticipant.update({
+          where: { id: part.id }, data: { readyAt: input.ready ? new Date() : null },
+        });
+      }
+      return locked;
     });
 
     this.emitReadyUpdated({
@@ -557,116 +592,132 @@ export class PartyDungeonService {
     leaderUserId: string;
     roomId: string;
   }): Promise<MyPartyDungeonRoomResponse> {
-    const room = await this.prisma.partyDungeonRoom.findUnique({
-      where: { id: input.roomId },
-    });
-    if (!room) throw new PartyDungeonError('ROOM_NOT_FOUND');
-
-    const m = await this.getActiveMembership(input.leaderUserId);
-    if (!m || m.partyId !== room.partyId) {
-      throw new PartyDungeonError('NOT_PARTY_MEMBER');
-    }
-    if (!m.isLeader) throw new PartyDungeonError('NOT_PARTY_LEADER');
-
-    const participants = await this.prisma.partyDungeonParticipant.findMany({
-      where: { roomId: input.roomId, leftAt: null },
-      orderBy: { joinedAt: 'asc' },
-    });
-
-    const gate = canStartPartyDungeon({
-      callerUserId: input.leaderUserId,
-      leaderUserId: room.leaderUserId,
-      dungeonKey: room.dungeonKey,
-      roomStatus: room.status,
-      participants: participants.map((p) => ({
-        userId: p.userId,
-        readyAt: p.readyAt?.toISOString() ?? null,
-        leftAt: p.leftAt?.toISOString() ?? null,
-      })),
-      minMembers: room.minMembers,
-    });
-    if (!gate.ok) {
-      switch (gate.code) {
-        case 'INVALID_DUNGEON':
-          throw new PartyDungeonError('INVALID_DUNGEON');
-        case 'NOT_LEADER':
-          throw new PartyDungeonError('NOT_PARTY_LEADER');
-        case 'NOT_ENOUGH_MEMBERS':
-          throw new PartyDungeonError('NOT_ENOUGH_MEMBERS');
-        case 'NOT_ALL_READY':
-          throw new PartyDungeonError('NOT_ALL_READY');
-        case 'ROOM_NOT_LOBBY':
-          throw new PartyDungeonError('ROOM_NOT_LOBBY');
-      }
-    }
-
-    const split = computePartyDungeonRewardSplit({
-      dungeonKey: room.dungeonKey,
-      participantUserIds: participants.map((p) => p.userId),
-    });
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      const now = new Date();
-      const run = await tx.partyDungeonRun.create({
-        data: {
-          roomId: room.id,
-          partyId: room.partyId,
-          dungeonKey: room.dungeonKey,
-          result: PrismaPartyDungeonRunResult.CLEAR,
-          startedAt: now,
-          finishedAt: now,
-          combatSummaryJson: {
-            mode: 'foundation-auto-resolve',
-            participantCount: participants.length,
-          } as Prisma.InputJsonValue,
-          rewardSummaryJson: {
-            participantUserIds: participants.map((p) => p.userId),
-          } as Prisma.InputJsonValue,
-        },
+    const { room, completion } = await this.prisma.$transaction(async (tx) => {
+      const room = await this.lockRoom(tx, input.roomId);
+      const membership = await this.getActiveMembership(input.leaderUserId, tx);
+      if (membership?.partyId !== room.partyId) throw new PartyDungeonError('NOT_PARTY_MEMBER');
+      if (!membership.isLeader) throw new PartyDungeonError('NOT_PARTY_LEADER');
+      const participants = await this.activeParticipants(room, tx);
+      const gate = canStartPartyDungeon({
+        callerUserId: input.leaderUserId, leaderUserId: membership.leaderUserId,
+        dungeonKey: room.dungeonKey, roomStatus: room.status,
+        participants: participants.map((p) => ({
+          userId: p.userId, readyAt: p.readyAt?.toISOString() ?? null, leftAt: null,
+        })),
+        minMembers: room.minMembers,
       });
-
-      // Create reward claim rows for participants with valid character.
-      const claimRows: Array<{
-        userId: string;
-        characterId: string;
-        id: string;
-      }> = [];
-      for (const p of participants) {
-        if (!p.characterId) continue;
-        const reward = split.get(p.userId);
-        if (!reward) continue;
-        const claim = await tx.partyDungeonRewardClaim.create({
-          data: {
-            runId: run.id,
-            userId: p.userId,
-            characterId: p.characterId,
-            status: PrismaPartyDungeonRewardClaimStatus.PENDING,
-            rewardJson: reward as unknown as Prisma.InputJsonValue,
-          },
+      if (!gate.ok) throw new PartyDungeonError(gate.code === 'NOT_LEADER' ? 'NOT_PARTY_LEADER' : gate.code);
+      if (room.fieldJson) {
+        await tx.partyDungeonRoom.update({
+          where: { id: room.id }, data: { status: 'IN_PROGRESS', startedAt: new Date() },
         });
-        claimRows.push({ userId: p.userId, characterId: p.characterId, id: claim.id });
+        return { room, completion: null };
       }
+      return { room, completion: await this.completeRoom(tx, room, participants) };
+    });
+    if (completion) this.publishCompletion(room, completion, true);
+    else void this.emitRoomUpdated(room.id);
+    return this.getMyRoom(input.leaderUserId);
+  }
 
-      await tx.partyDungeonParticipant.updateMany({
-        where: { roomId: room.id, leftAt: null },
-        data: { resultStatus: PrismaPartyDungeonRunResult.CLEAR },
-      });
+  async secureStation(input: { userId: string; roomId: string; station: PartyDungeonStation }): Promise<MyPartyDungeonRoomResponse> {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const room = await this.lockRoom(tx, input.roomId);
+      const membership = await this.getActiveMembership(input.userId, tx);
+      if (membership?.partyId !== room.partyId) throw new PartyDungeonError('NOT_PARTY_MEMBER');
+      const participants = await this.activeParticipants(room, tx);
+      if (!participants.some((p) => p.userId === input.userId)) throw new PartyDungeonError('PARTICIPANT_NOT_FOUND');
+      if (!room.fieldJson) throw new PartyDungeonError('FIELD_NOT_ACTIVE');
+      const progress = room.fieldJson as unknown as PartyDungeonFieldProgress;
+      if (room.status === 'COMPLETED' && progress[input.station] === input.userId) return null;
+      if (room.status !== 'IN_PROGRESS') throw new PartyDungeonError('FIELD_NOT_ACTIVE');
+      if (participants.length < room.minMembers) throw new PartyDungeonError('NOT_ENOUGH_MEMBERS');
 
-      await tx.partyDungeonRoom.update({
-        where: { id: room.id },
-        data: {
-          status: PrismaPartyDungeonRoomStatus.COMPLETED,
-          startedAt: now,
-          finishedAt: now,
-          currentRunId: run.id,
-        },
-      });
+      const activeMembers = new Set(participants.map(({ userId }) => userId));
+      const other = input.station === 'west' ? 'east' : 'west';
+      const owner = progress[input.station];
+      if (owner === input.userId) return null;
+      if (owner && activeMembers.has(owner)) throw new PartyDungeonError('FIELD_STATION_TAKEN');
+      if (progress[other] === input.userId) throw new PartyDungeonError('FIELD_ALREADY_ASSIGNED');
+      const partner = progress[other];
+      if (partner && !activeMembers.has(partner)) progress[other] = null;
+      progress[input.station] = input.userId;
+      await tx.partyDungeonRoom.update({ where: { id: room.id }, data: { fieldJson: progress } });
+      const completion = progress.west && progress.east ? await this.completeRoom(tx, room, participants, progress) : null;
+      return { room, completion };
+    });
+    if (result?.completion) this.publishCompletion(result.room, result.completion, false);
+    else if (result) void this.emitRoomUpdated(result.room.id);
+    return this.getMyRoom(input.userId, true);
+  }
 
-      return { run, claimRows };
+  private async completeRoom(tx: Prisma.TransactionClient, room: PartyDungeonRoom, participants: PartyDungeonParticipant[], field?: PartyDungeonFieldProgress) {
+    const split = computePartyDungeonRewardSplit({
+      dungeonKey: room.dungeonKey, participantUserIds: participants.map((p) => p.userId),
+    });
+    const now = new Date();
+    const startedAt = room.startedAt ?? now;
+    const run = await tx.partyDungeonRun.create({
+      data: {
+        roomId: room.id,
+        partyId: room.partyId,
+        dungeonKey: room.dungeonKey,
+        result: PrismaPartyDungeonRunResult.CLEAR,
+        startedAt,
+        finishedAt: now,
+        combatSummaryJson: {
+          mode: field ? 'field-expedition' : 'foundation-auto-resolve',
+          participantCount: participants.length,
+          ...(field ? { stations: field } : {}),
+        } as Prisma.InputJsonValue,
+        rewardSummaryJson: {
+          participantUserIds: participants.map((p) => p.userId),
+        } as Prisma.InputJsonValue,
+      },
     });
 
-    // Emit WS events (best-effort, post-commit).
-    this.emitStarted({
+    // Create reward claim rows for participants with valid character.
+    const claimRows: Array<{
+      userId: string;
+      characterId: string;
+      id: string;
+    }> = [];
+    for (const p of participants) {
+      if (!p.characterId) continue;
+      const reward = split.get(p.userId);
+      if (!reward) continue;
+      const claim = await tx.partyDungeonRewardClaim.create({
+        data: {
+          runId: run.id,
+          userId: p.userId,
+          characterId: p.characterId,
+          status: PrismaPartyDungeonRewardClaimStatus.PENDING,
+          rewardJson: reward as unknown as Prisma.InputJsonValue,
+        },
+      });
+      claimRows.push({ userId: p.userId, characterId: p.characterId, id: claim.id });
+    }
+
+    await tx.partyDungeonParticipant.updateMany({
+      where: { id: { in: participants.map(({ id }) => id) } },
+      data: { resultStatus: PrismaPartyDungeonRunResult.CLEAR },
+    });
+
+    await tx.partyDungeonRoom.update({
+      where: { id: room.id },
+      data: {
+        status: PrismaPartyDungeonRoomStatus.COMPLETED,
+        startedAt,
+        finishedAt: now,
+        currentRunId: run.id,
+      },
+    });
+
+    return { run, claimRows };
+  }
+
+  private publishCompletion(room: PartyDungeonRoom, result: Awaited<ReturnType<PartyDungeonService['completeRoom']>>, emitStart: boolean) {
+    if (emitStart) this.emitStarted({
       roomId: room.id,
       partyId: room.partyId,
       runId: result.run.id,
@@ -688,40 +739,28 @@ export class PartyDungeonService {
       });
     }
     this.emitRoomUpdated(room.id);
-
-    return this.getMyRoom(input.leaderUserId);
   }
 
   /**
-   * Leader cancel room khi đang LOBBY/READY_CHECK. Reject nếu room
-   * đã start (foundation policy — không hỗ trợ cancel mid-run).
+   * A leader can cancel the lobby or abandon an active field expedition.
    */
   async cancelRoom(input: {
     leaderUserId: string;
     roomId: string;
   }): Promise<MyPartyDungeonRoomResponse> {
-    const room = await this.prisma.partyDungeonRoom.findUnique({
-      where: { id: input.roomId },
-    });
-    if (!room) throw new PartyDungeonError('ROOM_NOT_FOUND');
-
-    const m = await this.getActiveMembership(input.leaderUserId);
-    if (!m || m.partyId !== room.partyId) {
-      throw new PartyDungeonError('NOT_PARTY_MEMBER');
-    }
-    if (!m.isLeader) throw new PartyDungeonError('NOT_PARTY_LEADER');
-    if (
-      room.status !== PrismaPartyDungeonRoomStatus.LOBBY &&
-      room.status !== PrismaPartyDungeonRoomStatus.READY_CHECK
-    ) {
-      throw new PartyDungeonError('ROOM_NOT_LOBBY');
-    }
-    await this.prisma.partyDungeonRoom.update({
-      where: { id: room.id },
-      data: {
-        status: PrismaPartyDungeonRoomStatus.CANCELED,
-        canceledAt: new Date(),
-      },
+    const room = await this.prisma.$transaction(async (tx) => {
+      const room = await this.lockRoom(tx, input.roomId);
+      const membership = await this.getActiveMembership(input.leaderUserId, tx);
+      if (membership?.partyId !== room.partyId) throw new PartyDungeonError('NOT_PARTY_MEMBER');
+      if (!membership.isLeader) throw new PartyDungeonError('NOT_PARTY_LEADER');
+      const retreat = room.fieldJson && room.status === 'IN_PROGRESS';
+      if (!retreat && room.status !== 'LOBBY' && room.status !== 'READY_CHECK') throw new PartyDungeonError('ROOM_NOT_LOBBY');
+      const now = new Date();
+      await tx.partyDungeonRoom.update({
+        where: { id: room.id },
+        data: retreat ? { status: 'FAILED', finishedAt: now } : { status: 'CANCELED', canceledAt: now },
+      });
+      return room;
     });
     this.emitRoomUpdated(room.id);
     return this.getMyRoom(input.leaderUserId);
@@ -943,9 +982,9 @@ export class PartyDungeonService {
         participantsCount: active.length,
         readyCount: active.filter((p) => p.readyAt !== null).length,
       };
-      for (const p of active) {
-        this.realtime.emitToUser(p.userId, 'party-dungeon:room-updated', payload);
-      }
+      const party = await this.prisma.partyMember.findMany({ where: { partyId: room.partyId, leftAt: null }, select: { userId: true } });
+      const recipients = new Set([...active, ...party].map((p) => p.userId));
+      for (const userId of recipients) this.realtime.emitToUser(userId, 'party-dungeon:room-updated', payload);
     } catch {
       /* best-effort */
     }

@@ -116,6 +116,20 @@ describe('CultivationProcessor.process (tick)', () => {
     expect(c.exp).toBeGreaterThan(cap9 - 1n);
   });
 
+  it.each([
+    ['phamnhan', 1],
+    ['hu_khong_chi_ton', 1],
+    ['hu_khong_chi_ton', 9],
+  ] as const)('stops at stage one in %s with stored stage %i and retains EXP', async (realmKey, realmStage) => {
+    const exp = expCostForStage(realmKey, 1)!;
+    const fixture = await makeUserChar(prisma, { cultivating: true, realmKey, realmStage, exp });
+    await processor.process(tickJob());
+    const current = await prisma.character.findUniqueOrThrow({ where: { id: fixture.characterId } });
+    expect(current.realmKey).toBe(realmKey);
+    expect(current.realmStage).toBe(1);
+    expect(current.exp).toBeGreaterThan(exp);
+  });
+
   it('character không tồn tại trong tick (deleted) — process không throw, các others vẫn tick', async () => {
     const a = await makeUserChar(prisma, { cultivating: true, spirit: 8 });
     const b = await makeUserChar(prisma, { cultivating: true, spirit: 8 });

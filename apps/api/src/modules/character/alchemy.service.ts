@@ -22,6 +22,8 @@ import {
   type SourceHint,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
+import { InventoryError, InventoryService } from '../inventory/inventory.service';
 import { CurrencyService } from './currency.service';
 import { AchievementService } from './achievement.service';
 
@@ -56,6 +58,7 @@ export class AlchemyService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly currency: CurrencyService,
+    private readonly inventory: InventoryService,
     @Optional() private readonly achievements?: AchievementService,
   ) {}
 
@@ -75,6 +78,7 @@ export class AlchemyService {
     if (!recipe) throw new AlchemyError('RECIPE_NOT_FOUND');
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const character = await tx.character.findUnique({
         where: { id: characterId },
         select: {
@@ -117,30 +121,18 @@ export class AlchemyService {
       const alchemyLevelBefore = character.alchemyLevel;
 
       for (const ing of recipe.inputs) {
-        const row = await tx.inventoryItem.findFirst({
-          where: { characterId, itemKey: ing.itemKey, equippedSlot: null },
-        });
-        if (!row || row.qty < ing.qty) {
-          throw new AlchemyError('INSUFFICIENT_INGREDIENTS');
-        }
-        if (row.qty === ing.qty) {
-          await tx.inventoryItem.delete({ where: { id: row.id } });
-        } else {
-          await tx.inventoryItem.update({
-            where: { id: row.id },
-            data: { qty: row.qty - ing.qty },
-          });
-        }
-        await tx.itemLedger.create({
-          data: {
-            characterId,
-            itemKey: ing.itemKey,
-            qtyDelta: -ing.qty,
+        try {
+          await this.inventory.consumeManyByItemKeyTx(tx, characterId, ing.itemKey, ing.qty, {
             reason: 'ALCHEMY_INPUT',
             refType: 'AlchemyRecipe',
             refId: recipeKey,
-          },
-        });
+          });
+        } catch (err) {
+          if (err instanceof InventoryError && err.code === 'INSUFFICIENT_QTY') {
+            throw new AlchemyError('INSUFFICIENT_INGREDIENTS');
+          }
+          throw err;
+        }
       }
 
       await this.currency.applyTx(tx, {
@@ -303,14 +295,18 @@ export class AlchemyService {
         alchemyLevel: true,
         alchemyMastery: true,
         realmKey: true,
+        linhThach: true,
       },
     });
     if (!char) throw new AlchemyError('CHARACTER_NOT_FOUND');
     const inventory = await this.prisma.inventoryItem.findMany({
-      where: { characterId, equippedSlot: null },
+      where: { characterId, equippedSlot: null, locked: false },
       select: { itemKey: true, qty: true },
     });
-    const qtyByKey = new Map(inventory.map((item) => [item.itemKey, item.qty]));
+    const qtyByKey = new Map<string, number>();
+    for (const item of inventory) {
+      qtyByKey.set(item.itemKey, (qtyByKey.get(item.itemKey) ?? 0) + item.qty);
+    }
     return [...ALCHEMY_RECIPES].filter((recipe) => recipe.furnaceLevel <= char.alchemyFurnaceLevel).map((recipe) => {
       const missingInputs = recipe.inputs
         .filter((input) => (qtyByKey.get(input.itemKey) ?? 0) < input.qty)
@@ -330,6 +326,9 @@ export class AlchemyService {
           };
         });
       const gate = canCraftAlchemyRecipe(char, recipe);
+      const failureReason = gate.failureReason
+        ?? (missingInputs.length > 0 ? 'INSUFFICIENT_INGREDIENTS' : null)
+        ?? (char.linhThach < BigInt(recipe.linhThachCost) ? 'INSUFFICIENT_FUNDS' : null);
       return {
         ...recipe,
         successRateBase: recipe.successRate,
@@ -340,8 +339,8 @@ export class AlchemyService {
         }),
         possibleGrades: possiblePillGrades(recipe),
         missingInputs,
-        canCraft: gate.canCraft && missingInputs.length === 0,
-        failureReason: gate.failureReason ?? (missingInputs.length > 0 ? 'INSUFFICIENT_INGREDIENTS' : null),
+        canCraft: gate.canCraft && failureReason === null,
+        failureReason,
       };
     });
   }

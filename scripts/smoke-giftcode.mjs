@@ -9,7 +9,7 @@
  * Cover positive path: admin create giftcode → user redeem → verify rewards
  * → ALREADY_REDEEMED 409 → anti-FE-self-grant.
  *
- * 19-step: 13 negative + 6 positive (steps 14-19).
+ * 19 steps: 12 initial checks, 6 positive-path checks, then the logout check.
  *
  * Chạy: pnpm smoke:giftcode
  *
@@ -28,6 +28,8 @@ const VERBOSE = process.env.SMOKE_VERBOSE === '1';
 const SECT_KEY = process.env.SMOKE_SECT_KEY ?? 'thanh_van';
 const ADMIN_EMAIL = process.env.SMOKE_ADMIN_EMAIL ?? 'admin@example.com';
 const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD ?? 'change-me-bootstrap-pass';
+const REWARD_LINH_THACH = '500';
+const REWARD_TIEN_NGOC = 10;
 
 // -----------------------------------------------------------------------------
 // Cookie jar — Node fetch không có cookie jar built-in, tự track set-cookie.
@@ -375,15 +377,6 @@ async function main() {
     );
   });
 
-  // 13. logout + POST /giftcodes/redeem → 401.
-  await step('logout + POST /giftcodes/redeem — 401 UNAUTHENTICATED', async () => {
-    const logout = await http('/api/_auth/logout', { method: 'POST' });
-    assertStatus(logout, [200, 204], 'logout');
-    const r = await http('/api/giftcodes/redeem', { method: 'POST', body: { code: 'ANY' } });
-    assertStatus(r, 401, 'POST /giftcodes/redeem post-logout');
-    assertErrorCode(r, 'UNAUTHENTICATED', 'POST /giftcodes/redeem post-logout');
-  });
-
   // =============================================================================
   // Positive path — admin create giftcode → redeem → verify rewards.
   // =============================================================================
@@ -391,9 +384,10 @@ async function main() {
   /** Unique giftcode for this smoke run. */
   const giftcode = `SMOKE_${Date.now().toString(36).toUpperCase()}_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
-  // 14. Snapshot player cookies + admin login → create giftcode.
+  // 13. Snapshot the active player session before using the admin account.
   const playerSnapshot = snapshotCookies();
   await step('admin login + create giftcode', async () => {
+    cookieJar.clear();
     const login = await http('/api/_auth/login', {
       method: 'POST',
       body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
@@ -405,8 +399,8 @@ async function main() {
       method: 'POST',
       body: {
         code: giftcode,
-        rewardLinhThach: '500',
-        rewardTienNgoc: 10,
+        rewardLinhThach: REWARD_LINH_THACH,
+        rewardTienNgoc: REWARD_TIEN_NGOC,
         maxRedeems: 10,
       },
     });
@@ -414,7 +408,7 @@ async function main() {
     assert(create.body?.ok, `admin create giftcode: ok=false body=${JSON.stringify(create.body).slice(0, 200)}`);
   });
 
-  // 15. Admin logout + restore player cookies.
+  // 14. Admin logout + restore player cookies.
   await step('admin logout + restore player', async () => {
     const r = await http('/api/_auth/logout', { method: 'POST' });
     assertStatus(r, [200, 204], 'admin logout');
@@ -424,7 +418,7 @@ async function main() {
   // Snapshot currency BEFORE redeem.
   const beforeRedeem = await fetchCharCurrencies();
 
-  // 16. POST /giftcodes/redeem → verify rewards.
+  // 15. POST /giftcodes/redeem → verify rewards.
   await step('POST /giftcodes/redeem — verify rewards', async () => {
     const r = await http('/api/giftcodes/redeem', {
       method: 'POST',
@@ -432,21 +426,24 @@ async function main() {
     });
     assertStatus(r, 200, 'POST /giftcodes/redeem positive');
     assert(r.body?.ok, `redeem: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
-    const rewards = r.body?.data?.rewards;
-    assert(rewards, 'redeem: missing rewards');
-    assert(typeof rewards.linhThach === 'number' && rewards.linhThach > 0, `redeem: rewards.linhThach > 0, got ${rewards.linhThach}`);
+    const reward = r.body?.data?.reward;
+    assert(reward?.code === giftcode, 'redeem: reward code does not match');
+    assert(reward.grantedLinhThach === REWARD_LINH_THACH, 'redeem: incorrect Linh Thạch grant');
+    assert(reward.grantedTienNgoc === REWARD_TIEN_NGOC, 'redeem: incorrect Tiên Ngọc grant');
   });
 
-  // 17. GET /character/state — verify linhThach + tienNgoc increased.
+  // 16. Verify both grants were credited and keep balances for the retry check.
+  let postRedeem;
   await step('GET /character/state — linhThach + tienNgoc increased', async () => {
     const after = await fetchCharCurrencies();
     const beforeLT = BigInt(beforeRedeem.linhThach);
     const afterLT = BigInt(after.linhThach);
-    assert(afterLT > beforeLT, `linhThach should increase: before=${beforeRedeem.linhThach}, after=${after.linhThach}`);
-    assert(after.tienNgoc > beforeRedeem.tienNgoc, `tienNgoc should increase: before=${beforeRedeem.tienNgoc}, after=${after.tienNgoc}`);
+    assert(afterLT === beforeLT + BigInt(REWARD_LINH_THACH), 'Linh Thạch balance does not match the gift code');
+    assert(after.tienNgoc === beforeRedeem.tienNgoc + REWARD_TIEN_NGOC, 'Tiên Ngọc balance does not match the gift code');
+    postRedeem = after;
   });
 
-  // 18. POST /giftcodes/redeem again → ALREADY_REDEEMED 409.
+  // 17. POST /giftcodes/redeem again → ALREADY_REDEEMED 409.
   await step('POST /giftcodes/redeem — ALREADY_REDEEMED 409', async () => {
     const r = await http('/api/giftcodes/redeem', {
       method: 'POST',
@@ -456,16 +453,23 @@ async function main() {
     assertErrorCode(r, 'ALREADY_REDEEMED', 'POST /giftcodes/redeem duplicate');
   });
 
-  // 19. Anti-FE-self-grant: currency unchanged sau ALREADY_REDEEMED.
+  // 18. Anti-FE-self-grant: currency unchanged sau ALREADY_REDEEMED.
   await step('anti-FE-self-grant — currency unchanged sau ALREADY_REDEEMED', async () => {
+    assert(postRedeem, 'post-redeem balances are required for the retry check');
     const after = await fetchCharCurrencies();
-    const afterRedeem = await fetchCharCurrencies();
-    const postRedeemLT = BigInt(after.linhThach);
-    const retryLT = BigInt(afterRedeem.linhThach);
     assert(
-      postRedeemLT === retryLT,
-      `linhThach should be unchanged after ALREADY_REDEEMED retry: post-redeem=${after.linhThach}, retry=${afterRedeem.linhThach}`,
+      after.linhThach === postRedeem.linhThach && after.tienNgoc === postRedeem.tienNgoc,
+      'currency balances changed after ALREADY_REDEEMED',
     );
+  });
+
+  // 19. Logout + POST /giftcodes/redeem → 401.
+  await step('logout + POST /giftcodes/redeem — 401 UNAUTHENTICATED', async () => {
+    const logout = await http('/api/_auth/logout', { method: 'POST' });
+    assertStatus(logout, [200, 204], 'logout');
+    const r = await http('/api/giftcodes/redeem', { method: 'POST', body: { code: 'ANY' } });
+    assertStatus(r, 401, 'POST /giftcodes/redeem post-logout');
+    assertErrorCode(r, 'UNAUTHENTICATED', 'POST /giftcodes/redeem post-logout');
   });
 
   // -----------------------------------------------------------------------------

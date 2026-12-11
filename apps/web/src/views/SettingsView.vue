@@ -6,7 +6,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useToastStore } from '@/stores/toast';
 import { changePassword, logoutAll } from '@/api/auth';
-import { setLocale, type LocaleKey } from '@/i18n';
+import { setLocale } from '@/i18n';
 import AppShell from '@/components/shell/AppShell.vue';
 import MButton from '@/components/ui/MButton.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
@@ -265,10 +265,24 @@ async function submitLogoutAll(): Promise<void> {
   }
 }
 
-function changeLocale(value: string): void {
-  if (value !== 'vi' && value !== 'en') return;
-  setLocale(value as LocaleKey);
-  toast.push({ type: 'success', text: t('settings.locale.changed') });
+const changingLocale = ref(false);
+
+async function changeLocale(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  const value = select.value;
+  if (changingLocale.value || (value !== 'vi' && value !== 'en')) return;
+  changingLocale.value = true;
+  try {
+    await setLocale(value);
+    if (locale.value === value) {
+      toast.push({ type: 'success', text: t('settings.locale.changed') });
+    }
+  } catch {
+    select.value = locale.value;
+    toast.push({ type: 'error', text: t('settings.locale.loadFailed') });
+  } finally {
+    changingLocale.value = false;
+  }
 }
 </script>
 
@@ -310,7 +324,7 @@ function changeLocale(value: string): void {
         <button
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-800/60 hover:bg-gray-700/60 transition"
           data-testid="cross-nav-feedback"
-          @click="$router.push('/feedback')"
+          @click="$router.push('/support/feedback')"
         >
           <span>{{ t('settings.crossNav.feedback') }}</span>
           <span class="text-gray-500 hidden sm:inline">{{ t('settings.crossNav.feedbackDesc') }}</span>
@@ -425,8 +439,11 @@ function changeLocale(value: string): void {
         <h2 class="text-amber-200 text-base">{{ t('settings.locale.title') }}</h2>
         <select
           :value="locale"
-          class="bg-ink-700/40 border border-ink-300/30 rounded px-2 py-1"
-          @change="changeLocale(($event.target as HTMLSelectElement).value)"
+          :disabled="changingLocale"
+          :aria-busy="changingLocale"
+          :aria-label="t('settings.locale.title')"
+          class="bg-ink-700/40 border border-ink-300/30 rounded px-2 py-1 disabled:cursor-wait disabled:opacity-50"
+          @change="changeLocale"
         >
           <option value="vi">Tiếng Việt</option>
           <option value="en">English</option>

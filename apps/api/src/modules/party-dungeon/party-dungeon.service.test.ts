@@ -101,6 +101,94 @@ async function makePartyWith(
 
 const VALID_DUNGEON = 'son_coc';
 
+describe('Twin Ward Pass', () => {
+  async function startField(leaderUserId: string, partnerUserId: string): Promise<string> {
+    const lobby = await service.createRoom({ leaderUserId, dungeonKey: VALID_DUNGEON, fieldMode: true });
+    const roomId = lobby.room!.id;
+    await service.joinFromParty({ userId: partnerUserId, roomId });
+    await expect(service.startRun({ leaderUserId, roomId })).rejects.toMatchObject({ code: 'NOT_ALL_READY' });
+    await service.setReady({ userId: leaderUserId, roomId });
+    await service.setReady({ userId: partnerUserId, roomId });
+    const active = await service.startRun({ leaderUserId, roomId });
+    expect(active.room?.status).toBe('IN_PROGRESS');
+    expect(active.currentRun).toBeNull();
+    expect(active.myReward).toBeNull();
+    return roomId;
+  }
+
+  it('persists two distinct ward holders and retains the reward across a new room and party removal', async () => {
+    const leader = await makePlayer();
+    const partner = await makePlayer();
+    const outsider = await makePlayer();
+    const partyId = await makePartyWith(leader.userId, [partner.userId]);
+    const roomId = await startField(leader.userId, partner.userId);
+    const west = { userId: leader.userId, roomId, station: 'west' as const };
+    await Promise.all([service.secureStation(west), service.secureStation(west)]);
+    expect((await service.getMyRoom(partner.userId, true)).room?.field).toEqual({ west: leader.userId, east: null });
+    await expect(service.secureStation({ ...west, station: 'east' })).rejects.toMatchObject({ code: 'FIELD_ALREADY_ASSIGNED' });
+    await expect(service.secureStation({ ...west, userId: outsider.userId })).rejects.toMatchObject({ code: 'NOT_PARTY_MEMBER' });
+    await expect(service.secureStation({ ...west, userId: partner.userId })).rejects.toMatchObject({ code: 'FIELD_STATION_TAKEN' });
+    const east = { userId: partner.userId, roomId, station: 'east' as const };
+    const [cleared] = await Promise.all([service.secureStation(east), service.secureStation(east)]);
+    expect(cleared.room?.status).toBe('COMPLETED');
+    const runId = cleared.currentRun!.id;
+    expect(await prisma.partyDungeonRun.count({ where: { roomId } })).toBe(1);
+    expect(await prisma.partyDungeonRewardClaim.count({ where: { runId } })).toBe(2);
+
+    await service.createRoom({ leaderUserId: leader.userId, dungeonKey: VALID_DUNGEON, fieldMode: true });
+    await prisma.partyMember.updateMany({ where: { partyId, userId: partner.userId }, data: { leftAt: new Date() } });
+    const recovered = await service.getMyRoom(partner.userId, true);
+    expect(recovered.room).toBeNull();
+    expect(recovered.fieldContext?.pendingRewards.map((reward) => reward.runId)).toContain(runId);
+    const claims = await Promise.allSettled([
+      service.claimReward({ userId: partner.userId, runId }),
+      service.claimReward({ userId: partner.userId, runId }),
+    ]);
+    expect(claims.filter((claim) => claim.status === 'fulfilled')).toHaveLength(1);
+    expect(await prisma.currencyLedger.count({ where: { characterId: partner.characterId, reason: 'PARTY_DUNGEON_REWARD' } })).toBe(1);
+  });
+
+  it('releases a ward after its holder leaves and supports retreat without creating rewards', async () => {
+    const leader = await makePlayer();
+    const former = await makePlayer();
+    const partner = await makePlayer();
+    const partyId = await makePartyWith(leader.userId, [former.userId, partner.userId]);
+    const lobby = await service.createRoom({ leaderUserId: leader.userId, dungeonKey: VALID_DUNGEON, fieldMode: true });
+    const roomId = lobby.room!.id;
+    for (const player of [former, partner]) await service.joinFromParty({ userId: player.userId, roomId });
+    for (const player of [leader, former, partner]) await service.setReady({ userId: player.userId, roomId });
+    await service.startRun({ leaderUserId: leader.userId, roomId });
+    await service.secureStation({ userId: former.userId, roomId, station: 'west' });
+    await prisma.partyMember.updateMany({ where: { partyId, userId: former.userId }, data: { leftAt: new Date() } });
+    expect((await service.getMyRoom(leader.userId, true)).room?.field?.west).toBeNull();
+    await service.secureStation({ userId: partner.userId, roomId, station: 'west' });
+    const returned = await service.cancelRoom({ leaderUserId: leader.userId, roomId });
+    expect(returned.room?.status).toBe('FAILED');
+    expect(returned.currentRun).toBeNull();
+    expect(returned.myReward).toBeNull();
+    await expect(service.secureStation({ userId: leader.userId, roomId, station: 'east' })).rejects.toMatchObject({ code: 'FIELD_NOT_ACTIVE' });
+    const retry = await service.createRoom({ leaderUserId: leader.userId, dungeonKey: VALID_DUNGEON, fieldMode: true });
+    expect(retry.room!.id).not.toBe(roomId);
+    expect(retry.room!.field).toEqual({ west: null, east: null });
+  });
+
+  it('settles two simultaneous starts of a legacy lobby only once', async () => {
+    const leader = await makePlayer();
+    const partner = await makePlayer();
+    await makePartyWith(leader.userId, [partner.userId]);
+    const view = await service.createRoom({ leaderUserId: leader.userId, dungeonKey: VALID_DUNGEON });
+    const roomId = view.room!.id;
+    await service.joinFromParty({ userId: partner.userId, roomId });
+    await service.setReady({ userId: leader.userId, roomId });
+    await service.setReady({ userId: partner.userId, roomId });
+    const start = { leaderUserId: leader.userId, roomId };
+    const settled = await Promise.allSettled([service.startRun(start), service.startRun(start)]);
+    expect(settled.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(settled.find((result) => result.status === 'rejected')).toMatchObject({ reason: { code: 'ROOM_NOT_LOBBY' } });
+    expect(await prisma.partyDungeonRun.count({ where: { roomId } })).toBe(1);
+  });
+});
+
 describe('Phase 20.1 — createRoom', () => {
   it('leader tạo room thành công, auto-join làm participant đầu tiên', async () => {
     const leader = await makePlayer();

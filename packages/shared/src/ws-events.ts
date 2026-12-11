@@ -308,7 +308,7 @@ export const CULTIVATION_TICK_MS = 30_000;
 export const CULTIVATION_TICK_BASE_EXP = 5;
 
 /**
- * Push throttle khi emit `mission:progress`. Mỗi user nhận tối đa 1 frame
+ * Push throttle khi emit tiến độ thường qua `mission:progress`. Mỗi user nhận tối đa 1 frame
  * trong cửa sổ này — frame thừa bị drop để tránh spam khi nhiều mission
  * được increment liên tiếp (vd cultivation tick + boss attack hit cùng giây).
  */
@@ -316,7 +316,7 @@ export const MISSION_PROGRESS_PUSH_THROTTLE_MS = 500;
 
 /**
  * Payload của event `mission:progress`. Mỗi frame là một snapshot delta
- * những mission vừa được track (currentAmount tăng) cho 1 character.
+ * những mission vừa tăng tiến độ hoặc đã được nhận thưởng cho 1 character.
  * FE merge vào store để cập nhật UI mà không cần refetch full list.
  */
 export interface MissionProgressFramePayload {
@@ -332,4 +332,6 @@ export interface MissionProgressChange {
   goalAmount: number;
   /** `currentAmount >= goalAmount && !claimed`. */
   completable: boolean;
+  /** A committed claim. The original window distinguishes daily/weekly resets. */
+  claim?: { windowEnd: string | null };
 }

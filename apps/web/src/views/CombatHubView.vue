@@ -39,6 +39,7 @@ const ready = ref(false);
 const noCharacter = ref(false);
 
 const hasActiveEncounter = ref(false);
+const hasActiveStoryEncounter = ref(false);
 const activeBossCount = ref(0);
 const hasParty = ref(true); // Assume has party; panels handle no-party error internally
 
@@ -61,7 +62,7 @@ const recommended = computed<RecommendedAction | null>(() => {
       key: 'continue-encounter',
       title: t('combatHub.recommend.continueEncounter.title', 'Đang chiến đấu!'),
       description: t('combatHub.recommend.continueEncounter.description', 'Bạn có trận chiến đang dở. Tiếp tục để hoàn thành bí cảnh.'),
-      route: '/dungeon',
+      route: hasActiveStoryEncounter.value ? '/story-dungeons' : '/dungeon',
       tone: 'amber',
       icon: '⚔',
     };
@@ -244,7 +245,8 @@ onMounted(async () => {
   try {
     const { getActiveEncounter } = await import('@/api/combat');
     const enc = await getActiveEncounter();
-    hasActiveEncounter.value = enc !== null && enc.status === 'ACTIVE';
+    hasActiveEncounter.value = enc?.status === 'ACTIVE';
+    hasActiveStoryEncounter.value = hasActiveEncounter.value && Boolean(enc?.trial);
   } catch {
     hasActiveEncounter.value = false;
   }

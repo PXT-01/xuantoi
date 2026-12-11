@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import type { QuestChoiceOption } from '@xuantoi/shared';
 import { apiClient } from './client';
 
 /**
@@ -47,6 +48,9 @@ export interface QuestStepView {
   id: string;
   kind: QuestStepKind;
   description: string;
+  descriptionEn?: string;
+  choiceOptions?: readonly QuestChoiceOption[];
+  selectedChoiceKey?: string;
   targetType: QuestStepTargetType;
   targetId: string;
   count: number;
@@ -70,7 +74,9 @@ export interface QuestRewards {
 export interface QuestProgressView {
   key: string;
   name: string;
+  nameEn?: string;
   description: string;
+  descriptionEn?: string;
   kind: QuestKind;
   realmKey: string;
   requiredRealmOrder: number;
@@ -87,7 +93,9 @@ export interface QuestProgressView {
   rewards: QuestRewards;
   chapterKey?: string;
   objective?: string;
+  objectiveEn?: string;
   requirement?: string;
+  requirementEn?: string;
   startNpcKey?: string;
   endNpcKey?: string;
 }
@@ -152,4 +160,16 @@ export async function claimQuest(questKey: string): Promise<QuestClaimResult> {
   );
   if (!data.ok || !data.data) throw data.error ?? fallbackError();
   return data.data;
+}
+
+export async function progressQuest(
+  questKey: string,
+  stepId: string,
+  choiceKey?: string,
+): Promise<void> {
+  const { data } = await apiClient.post<Envelope<{ quest: QuestProgressView }>>(
+    '/quests/progress',
+    { questKey, stepId, choiceKey },
+  );
+  if (!data.ok || !data.data) throw data.error ?? fallbackError();
 }

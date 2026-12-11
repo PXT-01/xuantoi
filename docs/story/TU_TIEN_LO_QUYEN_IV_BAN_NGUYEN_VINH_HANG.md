@@ -73,5 +73,4 @@ Chỉ Ch26 và Ch27 mới được set ending flag. Ch26 emit `flag_volume_iv_cl
 ## 5. Tham chiếu
 
 - Source: `~/attachments/3219f456-8a0e-4ad1-9a45-8284cbc3a0ae/TuTienLo_QuyenIV_BanNguyenVinhHang_CotTruyen.docx`, file 4 Master.
-- Implementation plan: [`./TU_TIEN_LO_QUYEN_II_IV_IMPLEMENTATION_PLAN.md`](./TU_TIEN_LO_QUYEN_II_IV_IMPLEMENTATION_PLAN.md).
 - Catalog code: `packages/shared/src/story-chapters-quyen-ii-iv.ts`, `packages/shared/src/story-quest-expansion.ts`.

@@ -156,8 +156,10 @@ vi.mock('@/stores/toast', () => ({
     push: toastPushMock,
   }),
 }));
+const routeQuery: { recipe?: string } = {};
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: replaceMock }),
+  useRoute: () => ({ query: routeQuery }),
 }));
 
 vi.mock('@/components/shell/AppShell.vue', () => ({
@@ -272,10 +274,16 @@ const i18n = createI18n({
 });
 
 function mountView() {
-  return mount(AlchemyView, { global: { plugins: [i18n] } });
+  return mount(AlchemyView, {
+    global: {
+      plugins: [i18n],
+      stubs: { RouterLink: { props: ['to'], template: '<a :data-route="typeof to === \'string\' ? to : to.path" :data-focus="to.query?.focus"><slot /></a>' } },
+    },
+  });
 }
 
 function resetState() {
+  routeQuery.recipe = undefined;
   alchemyState.furnaceLevel = 1;
   alchemyState.recipes = STUB_RECIPES;
   alchemyState.loaded = true;
@@ -386,7 +394,7 @@ describe('AlchemyView — recipe card content', () => {
     await flushPromises();
     const out = w.find('[data-testid="alchemy-output-recipe_tieu_phuc_dan"]')
       .text();
-    expect(out).toContain('tieu_phuc_dan');
+    expect(out).toContain('Tiểu Phục Đan');
     expect(out).toContain('1');
   });
 
@@ -397,6 +405,28 @@ describe('AlchemyView — recipe card content', () => {
       .text();
     expect(ins).toContain('linh_thao_pham');
     expect(ins).toContain('3');
+  });
+
+  it('opens the named preparation recipe and links a missing material to its growing source', async () => {
+    routeQuery.recipe = 'recipe_huyet_chi_dan';
+    const recipe: AlchemyRecipeStub = {
+      ...STUB_RECIPES[0]!,
+      key: routeQuery.recipe,
+      name: 'Công thức Huyết Chỉ Đan',
+      outputItem: 'huyet_chi_dan',
+      inputs: [{ itemKey: 'linh_thao', qty: 1 }],
+      missingInputs: [{ itemKey: 'linh_thao', ownedQty: 0, requiredQty: 1 }],
+    };
+    alchemyState.recipes = [...STUB_RECIPES, recipe];
+    const view = mountView();
+    await flushPromises();
+    const card = view.get('article[data-testid="alchemy-card-recipe_huyet_chi_dan"]');
+    expect(view.get('[data-testid="alchemy-list"] article').attributes('data-testid')).toBe('alchemy-card-recipe_huyet_chi_dan');
+    expect(card.get('[data-testid="alchemy-inputs-recipe_huyet_chi_dan"]').text()).toContain('Linh Thảo');
+    const source = card.get('[data-testid="story-item-links-linh_thao"] a');
+    expect(source.attributes('data-route')).toBe('/explore/dong-phu');
+    expect(source.attributes('data-focus')).toBe('homestead-fields');
+    view.unmount();
   });
 
   it('hiển thị cost (linh thạch) + success rate %', async () => {

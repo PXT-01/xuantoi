@@ -28,6 +28,15 @@ describe('STORY_DIALOGUES catalog invariant', () => {
     expect(errs, errs.join('\n')).toEqual([]);
   });
 
+  it('keeps both Hậu Sơn report variants on the same report action', () => {
+    const node = storyDialogueNodeById('story_dlg_lang_van_sinh_seed_return');
+    expect(node?.choices.map(({ key }) => key)).toEqual(['report']);
+    expect(node?.textByChoice?.map(({ condition }) => condition)).toEqual([
+      { kind: 'choice_made', nodeId: 'story_dlg_lang_van_sinh_seed_truth', choiceKey: 'accept' },
+      { kind: 'choice_made', nodeId: 'story_dlg_lang_van_sinh_seed_truth', choiceKey: 'decline' },
+    ]);
+  });
+
   it('every node id is unique and starts with story_dlg_', () => {
     const ids = STORY_DIALOGUES.map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);

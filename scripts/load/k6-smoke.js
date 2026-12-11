@@ -27,6 +27,7 @@ export const options = {
   vus: 1,
   duration: '10s',
   thresholds: {
+    checks: ['rate==1'],
     // Closed-beta gợi ý: smoke phải GẦN-ZERO error.
     http_req_failed: ['rate<0.01'],
     // p95 < 800ms cho health endpoint không quá khắt khe.
@@ -53,7 +54,15 @@ export default function () {
     tags: { endpoint: 'readyz' },
   });
   check(readyz, {
-    'readyz: 200 or 503': (r) => r.status === 200 || r.status === 503,
+    'readyz: 200': (r) => r.status === 200,
+    'readyz: DB and Redis ready': (r) => {
+      try {
+        const body = r.json();
+        return body.ok === true && body.checks?.db?.ok === true && body.checks?.redis?.ok === true;
+      } catch {
+        return false;
+      }
+    },
   });
 
   const version = http.get(`${BASE_URL}/api/version`, {

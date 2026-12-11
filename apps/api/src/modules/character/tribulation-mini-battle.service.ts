@@ -34,10 +34,10 @@ import {
   applyTribulationEffectType,
   computeTribulationPhaseResult,
   ELEMENTS,
-  expCostForStage,
   getTribulationForBreakthrough,
   makeInitialMiniBattleSnapshot,
   nextRealm,
+  readyRealmTransition,
   resolveTribulationEncounterDef,
   summarizeTribulationBattleResult,
   TRIBULATION_BATTLE_ACTIONS,
@@ -51,6 +51,7 @@ import {
   type TribulationMiniBattleSummary,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import {
   TribulationAttemptOutcome,
   TribulationError,
@@ -238,18 +239,12 @@ export class TribulationMiniBattleService {
         throw new TribulationMiniBattleError('CHARACTER_NOT_FOUND');
       }
 
-      // Realm gate (mirror tribulation.service guard).
-      if (character.realmStage < 9) {
+      if (!nextRealm(character.realmKey)) throw new TribulationMiniBattleError('NO_NEXT_REALM');
+      const transition = readyRealmTransition(character.realmKey, character.realmStage, character.exp);
+      if (!transition) {
         throw new TribulationMiniBattleError('NOT_AT_PEAK');
       }
-      const cost = expCostForStage(character.realmKey, 9);
-      if (cost === null || character.exp < cost) {
-        throw new TribulationMiniBattleError('NOT_AT_PEAK');
-      }
-
-      const next = nextRealm(character.realmKey);
-      if (!next) throw new TribulationMiniBattleError('NO_NEXT_REALM');
-      const def = getTribulationForBreakthrough(character.realmKey, next.key);
+      const def = getTribulationForBreakthrough(character.realmKey, transition.to.key);
       if (!def) {
         throw new TribulationMiniBattleError('NO_TRIBULATION_FOR_TRANSITION');
       }
@@ -486,7 +481,8 @@ export class TribulationMiniBattleService {
       throw new TribulationMiniBattleError('MINI_BATTLE_DISABLED');
     }
 
-    const outcome = await this.prisma.$transaction(async (tx) => {
+    const settlement = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const row = await tx.tribulationMiniBattle.findUnique({
         where: { id: battleId },
       });
@@ -506,7 +502,7 @@ export class TribulationMiniBattleService {
           where: { id: existingResult.attemptLogId },
         });
         if (log) {
-          return reconstructOutcomeFromAttemptLog(log, row.tribulationKey);
+          return { outcome: reconstructOutcomeFromAttemptLog(log, row.tribulationKey) };
         }
       }
 
@@ -537,7 +533,7 @@ export class TribulationMiniBattleService {
                   resultJson: summary as unknown as Prisma.InputJsonValue,
                 },
               });
-              return reconstructOutcomeFromAttemptLog(log, row.tribulationKey);
+              return { outcome: reconstructOutcomeFromAttemptLog(log, row.tribulationKey) };
             }
           }
           selectedKeys = encounter.selectedSupportItemKeys;
@@ -555,6 +551,7 @@ export class TribulationMiniBattleService {
           rng,
           now,
         );
+      const { logId } = result.outcome;
 
       // Mark encounter resolved with pointer, mirroring Phase 14.3.D.
       if (row.encounterId) {
@@ -563,7 +560,7 @@ export class TribulationMiniBattleService {
           data: {
             state: 'resolved',
             resolvedAt: now,
-            resolvedAttemptLogId: result.logId,
+            resolvedAttemptLogId: logId,
           },
         });
       }
@@ -571,7 +568,7 @@ export class TribulationMiniBattleService {
       // Persist attemptLogId pointer on battle row for idempotent re-call.
       const summary: TribulationMiniBattleSummary & { attemptLogId: string } = {
         ...summaryFromRow(row as TribulationMiniBattleRow),
-        attemptLogId: result.logId,
+        attemptLogId: logId,
       };
       await tx.tribulationMiniBattle.update({
         where: { id: row.id },
@@ -584,13 +581,13 @@ export class TribulationMiniBattleService {
       if (success) MINI_BATTLE_METRICS.resolved += 1;
       else MINI_BATTLE_METRICS.failed += 1;
       this.logger.log(
-        `tribulation_battle_resolved battleId=${row.id} characterId=${characterId} realmKey=${row.realmKey} result=${success ? 'win' : 'lose'} attemptLogId=${result.logId}`,
+        `tribulation_battle_resolved battleId=${row.id} characterId=${characterId} realmKey=${row.realmKey} result=${success ? 'win' : 'lose'} attemptLogId=${logId}`,
       );
 
       return result;
     });
 
-    return outcome;
+    return this.tribulation.finishSettlement(characterId, settlement);
   }
 
   /* -------------------------------------------------------------------------

@@ -233,6 +233,39 @@ export interface CoopBossRunDto {
   resultSummaryJson: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
+  arenaMode?: true;
+}
+
+export const COOP_ARENA_BOSS_KEY = 'yeu_vuong_tho_huyet';
+export const COOP_ARENA_SECONDS_PER_TURN = 6;
+
+export interface CoopArenaFighter {
+  userId: string;
+  hp: number;
+  maxHp: number;
+  attack: number;
+  defense: number;
+}
+
+export const COOP_ARENA_ACTIONS = ['START', 'STRIKE', 'GUARD', 'RETREAT'] as const;
+export type CoopArenaAction = (typeof COOP_ARENA_ACTIONS)[number];
+
+export interface CoopArenaState {
+  revision: number;
+  turns: number;
+  bossHp: number;
+  bossMaxHp: number;
+  fighters: CoopArenaFighter[];
+  actorUserId: string | null;
+  heavy: boolean;
+  last: { userId: string; action: 'STRIKE' | 'GUARD'; damage: number; retaliation: number } | null;
+}
+
+export interface CoopArenaView extends MyCoopBossRunResponse {
+  inParty: boolean;
+  leader: boolean;
+  arena: CoopArenaState | null;
+  pendingRunIds: string[];
 }
 
 export interface CoopBossParticipantDto {

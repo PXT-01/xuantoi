@@ -16,6 +16,7 @@
  *     evolve qua material, skill upgrade.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Request } from 'express';
 import { PrismaService } from '../../common/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { CurrencyService } from '../character/currency.service';
@@ -26,8 +27,11 @@ import { PetCollectionService, PetCollectionError } from './pet-collection.servi
 import { PetSnapshotService } from './pet-snapshot.service';
 import { PetShardService, PetShardError } from './pet-shard.service';
 import { PetBoxService } from './pet-box.service';
+import { PetPlayerController } from './pet.player.controller';
 import { PetUpgradeService, PetUpgradeError } from './pet-upgrade.service';
 import { PetSourceService } from './pet-source.service';
+import type { AuthService } from '../auth/auth.service';
+import type { FeatureFlagService } from '../feature-flag/feature-flag.service';
 import { makeUserChar, wipeAll } from '../../test-helpers';
 import {
   PETS,
@@ -305,6 +309,27 @@ describe('PetSourceService', () => {
 });
 
 describe('PetBoxService', () => {
+  it.each([
+    { boxKey: 'pet_box_standard', code: 'INSUFFICIENT_QTY' },
+    { boxKey: 'pet_box_egg_mythic', code: 'INSUFFICIENT_FUNDS' },
+  ])('maps $boxKey cost rejection to 409 without changing pity or rewards', async ({ boxKey, code }) => {
+    const { userId, characterId } = await makeUserChar(prisma);
+    const controller = new PetPlayerController(
+      { userIdFromAccess: async () => userId } as unknown as AuthService,
+      prisma, catalog, collection, snapshot, shards, boxes, upgrade, sources,
+      { requireEnabled: async () => undefined } as unknown as FeatureFlagService,
+    );
+    await expect(controller.boxOpen({ cookies: { xt_access: 'test' } } as unknown as Request, boxKey, {}))
+      .rejects.toMatchObject({
+        status: 409,
+        response: { ok: false, error: { code } },
+      });
+    expect(await prisma.characterPetBoxPityCounter.count({ where: { characterId } })).toBe(0);
+    expect(await prisma.petBoxOpenLog.count({ where: { characterId } })).toBe(0);
+    expect(await prisma.itemLedger.count({ where: { characterId, reason: 'PET_BOX_OPEN_COST' } })).toBe(0);
+    expect(await prisma.currencyLedger.count({ where: { characterId, reason: 'PET_BOX_OPEN_COST' } })).toBe(0);
+  });
+
   it('open consumes ticket cost, grants result, increments pity', async () => {
     const { characterId } = await makeUserChar(prisma);
     // Find a box with TICKET cost; if none, use first box & grant the

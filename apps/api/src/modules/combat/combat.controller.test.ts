@@ -1,9 +1,10 @@
 /**
  * Controller-level pure-unit tests cho `apps/api/src/modules/combat/combat.controller.ts`.
  *
- * 5 endpoint:
+ * 6 endpoint:
  *  - `GET /combat/dungeons`: PUBLIC (no auth) → listDungeons() (synchronous getter).
  *  - `GET /combat/encounter/active`: auth + characterId → getActive(characterId).
+ *  - `GET /combat/encounter/latest/:dungeonKey`: auth + characterId → getLatest(characterId, dungeonKey).
  *  - `POST /combat/encounter/start`: auth + zod ({ dungeonKey: string min 1 }) → start.
  *  - `POST /combat/encounter/:id/action`: auth + zod ({ skillKey?: string }) → action.
  *  - `POST /combat/encounter/:id/abandon`: auth → abandon.
@@ -41,6 +42,7 @@ const STUB_ENCOUNTER: EncounterView = {
   monster: null,
   monsterHp: 100,
   monsterIndex: 0,
+  revision: 0,
   log: [],
   reward: null,
 };

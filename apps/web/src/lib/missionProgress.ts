@@ -9,17 +9,10 @@ import type { MissionProgressView } from '@/api/mission';
  *
  * Hành vi:
  *  - Mission không nằm trong `frame.changes` giữ nguyên.
- *  - Mission có trong `frame.changes`: cập nhật `currentAmount` + `completable`.
+ *  - Mission có trong `frame.changes`: cập nhật tiến độ hoặc nhận thưởng.
  *  - **Không** tạo mission mới (server đảm bảo row đã tồn tại trước khi emit).
- *  - **Không** đụng `claimed` — frame chỉ chứa progress delta, claim status do
- *    response của `POST /missions/claim` quyết định (tránh race overwrite).
- *  - `currentAmount` trong frame KHÔNG được lùi: nếu giá trị frame nhỏ hơn local
- *    (do frame stale do reorder), giữ local. Đây là invariant của server (track
- *    luôn monotonic), nhưng FE thêm guard cho an toàn.
- *  - **Stale frame guard chỉ dựa trên `currentAmount`**: nếu frame không tăng
- *    `currentAmount`, toàn bộ frame là stale — bỏ qua cả `completable`. Tránh
- *    case HTTP response (refresh/claim) đến trước WS frame cũ làm regress
- *    `completable` true → false, ẩn nút claim đến khi refresh sau.
+ *  - Xác nhận nhận thưởng áp dụng cho cùng cửa sổ nhiệm vụ, kể cả khi số
+ *    tiến độ đã đạt mục tiêu trên UI. Tiến độ thường chỉ cập nhật khi tăng.
  *
  * Trả về array MỚI (immutable update) — caller có thể gán trực tiếp vào ref.
  */
@@ -34,6 +27,16 @@ export function applyMissionProgressFrame(
   const next = current.map((m) => {
     const ch = byKey.get(m.key);
     if (!ch) return m;
+    if (ch.claim) {
+      if (ch.claim.windowEnd !== m.windowEnd || m.claimed) return m;
+      mutated = true;
+      return {
+        ...m,
+        currentAmount: Math.max(m.currentAmount, ch.currentAmount),
+        claimed: true,
+        completable: false,
+      };
+    }
     if (ch.currentAmount <= m.currentAmount) {
       return m; // No-op: stale or duplicate frame (don't trust completable either).
     }

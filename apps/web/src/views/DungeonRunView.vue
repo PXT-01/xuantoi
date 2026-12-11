@@ -437,7 +437,7 @@ onMounted(async () => {
         <li
           v-for="av in filteredAvailability"
           :key="av.dungeon.key"
-          class="bg-ink-700/30 border border-ink-300/20 rounded p-4 space-y-2"
+          class="xt-material-panel xt-expedition-card border border-ink-300/20 rounded p-4 space-y-2"
           :class="{ 'opacity-70': !av.startable }"
           :data-testid="`dungeon-run-row-${av.dungeon.key}`"
         >

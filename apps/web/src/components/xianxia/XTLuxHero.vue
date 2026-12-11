@@ -30,6 +30,7 @@ const props = withDefaults(
     label?: string | null;
     title: string;
     subtitle?: string | null;
+    showSummary?: boolean;
     tone?: 'jade' | 'gold' | 'seal' | 'smoke' | 'mist';
     watermarkLetter?: string | null;
     breadcrumb?: string | null;
@@ -64,7 +65,7 @@ const titleId = computed(() => `${props.testId}-title`);
 <template>
   <section
     class="xt-lux-hero"
-    :class="[`xt-lux-hero--${tone}`, `xt-lux-hero--align-${align}`]"
+    :class="[`xt-lux-hero--${tone}`, `xt-lux-hero--align-${align}`, { 'xt-lux-hero--summary': showSummary }]"
     :data-testid="testId"
     role="region"
     :aria-labelledby="titleId"
@@ -75,6 +76,7 @@ const titleId = computed(() => `${props.testId}-title`);
     <div class="xt-lux-hero__corner xt-lux-hero__corner--tr" aria-hidden="true" />
     <div class="xt-lux-hero__corner xt-lux-hero__corner--bl" aria-hidden="true" />
     <div class="xt-lux-hero__corner xt-lux-hero__corner--br" aria-hidden="true" />
+    <div v-if="$slots.art" class="xt-lux-hero__art" aria-hidden="true"><slot name="art" /></div>
 
     <span
       v-if="safeWatermark"

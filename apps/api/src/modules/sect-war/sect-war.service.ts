@@ -13,8 +13,8 @@ import {
   type SectWarRewardTierDef,
   type SectWarRewardTierKey,
   type SectWarSeasonDef,
-  type SectWarSourceType,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { startOfLocalDay } from '../combat/combat.service';
@@ -31,12 +31,10 @@ import { getMissionResetTz } from '../mission/mission.service';
  *     no-op (skip safely). FE KHÔNG tự cộng điểm.
  *   - Idempotency qua composite UNIQUE
  *     `(weekKey, characterId, activityKey, sourceType, sourceId)`. Cùng
- *     entity (vd cùng dungeonRunId) gọi nhiều lần chỉ ghi 1 row → P2002
- *     swallow. Caller hooks không cần extra try/catch idempotent.
- *   - Cap enforcement (daily/weekly) compute TRƯỚC khi insert: query
- *     existing sum cho character + activity + cửa sổ → reject nếu vượt
- *     cap. Cap reject KHÔNG raise error — chỉ log + return null (no-op,
- *     gameplay flow vẫn thành công).
+ *     entity (vd cùng dungeonRunId) gọi nhiều lần chỉ ghi 1 row.
+ *     `skipDuplicates` giữ giao dịch cha có thể tiếp tục khi gặp bản ghi trùng.
+ *   - Giữ khóa nhân vật từ lúc đọc tổng điểm đến lúc ghi cống hiến để
+ *     các nguồn đồng thời cùng tuân theo hạn mức ngày và tuần.
  *   - {@link claimWeeklyReward} race-safe qua UNIQUE `(weekKey, characterId)`.
  *     Catch P2002 → throw `SECT_WAR_ALREADY_CLAIMED`.
  *
@@ -133,9 +131,7 @@ export class SectWarService {
    *   - Character không có sect (skip, không log).
    *   - Activity key không hợp lệ.
    *   - Cap reached (daily/weekly).
-   *   - Source idempotency hit (P2002 swallow).
-   *
-   * KHÔNG throw — gameplay flow phải continue dù sect war ghi điểm fail.
+   *   - Source đã được ghi điểm.
    */
   async addContributionTx(
     tx: Prisma.TransactionClient,
@@ -148,6 +144,7 @@ export class SectWarService {
   ): Promise<{ weekKey: string; sectId: string; points: number } | null> {
     const def = sectWarActivityByKey(params.activityKey);
     if (!def) return null;
+    await lockCharacter(tx, params.characterId);
     const char = await tx.character.findUnique({
       where: { id: params.characterId },
       select: { id: true, sectId: true },
@@ -193,27 +190,19 @@ export class SectWarService {
       if (used + def.points > def.dailyCap) return null;
     }
 
-    try {
-      await tx.sectWarContribution.create({
-        data: {
-          weekKey,
-          sectId,
-          characterId: char.id,
-          activityKey: def.key,
-          sourceType: def.sourceType as SectWarSourceType,
-          sourceId: params.sourceId,
-          points: def.points,
-        },
-      });
-      return { weekKey, sectId, points: def.points };
-    } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        // Duplicate (weekKey, characterId, activityKey, sourceType, sourceId)
-        // → already credited. Idempotent.
-        return null;
-      }
-      throw e;
-    }
+    const inserted = await tx.sectWarContribution.createMany({
+      data: {
+        weekKey,
+        sectId,
+        characterId: char.id,
+        activityKey: def.key,
+        sourceType: def.sourceType,
+        sourceId: params.sourceId,
+        points: def.points,
+      },
+      skipDuplicates: true,
+    });
+    return inserted.count === 1 ? { weekKey, sectId, points: def.points } : null;
   }
 
   // ────────────────────────────────────────────────────────────────────

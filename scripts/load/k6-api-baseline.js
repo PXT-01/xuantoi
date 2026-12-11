@@ -23,6 +23,8 @@
  *   AUTH_TOKEN      — optional; nếu set, bỏ qua login flow.
  *   VUS             — số VU đồng thời, default 3.
  *   DURATION        — duration string k6, default '30s'.
+ *   FLOW_RATE       — optional fixed flows/sec (six HTTP requests each).
+ *   MAX_VUS         — maximum concurrency for FLOW_RATE, defaults to VUS.
  *
  * Threshold gợi ý closed beta:
  *   - p95 < 1500ms.
@@ -45,17 +47,30 @@ const AUTH_TOKEN = __ENV.AUTH_TOKEN || '';
 
 const VUS = parseInt(__ENV.VUS || '3', 10);
 const DURATION = __ENV.DURATION || '30s';
+const FLOW_RATE = parseInt(__ENV.FLOW_RATE || '0', 10);
+const MAX_VUS = parseInt(__ENV.MAX_VUS || String(VUS), 10);
 
 const loginFailures = new Counter('xt_login_failures');
 const flowFailures = new Counter('xt_flow_failures');
 const flowSuccesses = new Rate('xt_flow_success_rate');
 
 export const options = {
-  vus: VUS,
-  duration: DURATION,
+  ...(FLOW_RATE > 0 ? {
+    scenarios: {
+      api: {
+        executor: 'constant-arrival-rate',
+        rate: FLOW_RATE,
+        timeUnit: '1s',
+        duration: DURATION,
+        preAllocatedVUs: VUS,
+        maxVUs: MAX_VUS,
+      },
+    },
+  } : { vus: VUS, duration: DURATION }),
   thresholds: {
     http_req_failed: ['rate<0.05'],
     http_req_duration: ['p(95)<1500'],
+    ...(FLOW_RATE > 0 ? { dropped_iterations: ['count<1'] } : {}),
     'xt_login_failures': ['count<10'],
     'xt_flow_success_rate': ['rate>0.9'],
   },
@@ -63,6 +78,14 @@ export const options = {
 
 function buildAuthCookieHeader(token) {
   return `xt_access=${token}`;
+}
+
+function isSuccessfulApiResponse(response) {
+  try {
+    return response.status === 200 && response.json('ok') === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -110,7 +133,7 @@ export default function (data) {
 
   group('health', function () {
     const r = http.get(`${BASE_URL}/api/healthz`, { tags: { endpoint: 'healthz' } });
-    if (!check(r, { 'healthz 200': (rr) => rr.status === 200 })) success = false;
+    if (!check(r, { 'healthz 200': isSuccessfulApiResponse })) success = false;
   });
 
   group('character/state', function () {
@@ -118,7 +141,7 @@ export default function (data) {
       headers,
       tags: { endpoint: 'character_state' },
     });
-    if (!check(r, { 'character/state 200': (rr) => rr.status === 200 })) success = false;
+    if (!check(r, { 'character/state 200': isSuccessfulApiResponse })) success = false;
   });
 
   group('daily-login/me', function () {
@@ -126,8 +149,7 @@ export default function (data) {
       headers,
       tags: { endpoint: 'daily_login_me' },
     });
-    // 200 hoặc 401 (chưa onboard / cookie hết hạn).
-    if (!check(r, { 'daily-login/me reachable': (rr) => rr.status < 500 })) success = false;
+    if (!check(r, { 'daily-login/me 200': isSuccessfulApiResponse })) success = false;
   });
 
   group('missions', function () {
@@ -135,7 +157,7 @@ export default function (data) {
       headers,
       tags: { endpoint: 'missions_me' },
     });
-    if (!check(r, { 'missions/me reachable': (rr) => rr.status < 500 })) success = false;
+    if (!check(r, { 'missions/me 200': isSuccessfulApiResponse })) success = false;
   });
 
   group('dungeons', function () {
@@ -143,7 +165,7 @@ export default function (data) {
       headers,
       tags: { endpoint: 'dungeons_me' },
     });
-    if (!check(r, { 'dungeons/me reachable': (rr) => rr.status < 500 })) success = false;
+    if (!check(r, { 'dungeons/me 200': isSuccessfulApiResponse })) success = false;
   });
 
   group('territory', function () {
@@ -151,7 +173,7 @@ export default function (data) {
       headers,
       tags: { endpoint: 'territory_regions' },
     });
-    if (!check(r, { 'territory/regions reachable': (rr) => rr.status < 500 })) success = false;
+    if (!check(r, { 'territory/regions 200': isSuccessfulApiResponse })) success = false;
   });
 
   if (success) {
@@ -161,5 +183,5 @@ export default function (data) {
     flowSuccesses.add(0);
   }
 
-  sleep(1);
+  if (FLOW_RATE === 0) sleep(1);
 }

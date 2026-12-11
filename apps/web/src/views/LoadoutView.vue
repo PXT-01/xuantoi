@@ -349,15 +349,7 @@ onMounted(refresh);
       <strong>{{ t('loadout.warning.title') }}</strong>
       <ul class="list-disc pl-5">
         <li v-for="(w, i) in warnings" :key="i">
-          <template v-if="w.code === 'EQUIPMENT_MISSING'">
-            {{ t('loadout.warning.EQUIPMENT_MISSING', { slot: w.slot ?? '' }) }}
-          </template>
-          <template v-else-if="w.code === 'SKILL_NOT_LEARNED'">
-            {{ t('loadout.warning.SKILL_NOT_LEARNED', { ref: w.ref ?? '' }) }}
-          </template>
-          <template v-else-if="w.code === 'ARTIFACT_MISSING'">
-            {{ t('loadout.warning.ARTIFACT_MISSING', { slot: w.slot ?? '' }) }}
-          </template>
+          {{ t(`loadout.warning.${w.code}`, { slot: w.slot ?? '', ref: w.ref }) }}
         </li>
       </ul>
     </div>

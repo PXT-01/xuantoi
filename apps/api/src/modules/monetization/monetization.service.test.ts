@@ -139,6 +139,8 @@ describe('MonetizationService monthly card and VIP', () => {
       orderBy: { createdAt: 'asc' },
     });
     expect(ledgers.length).toBeGreaterThanOrEqual(2);
+    expect(ledgers).toContainEqual(expect.objectContaining({ currency: 'TIEN_NGOC_KHOA' }));
+    expect(ledgers).not.toContainEqual(expect.objectContaining({ currency: 'TIEN_NGOC' }));
 
     await expect(monetization.claimMonthlyCard(f.userId, NOW)).rejects.toMatchObject({
       code: 'MONTHLY_CARD_ALREADY_CLAIMED',

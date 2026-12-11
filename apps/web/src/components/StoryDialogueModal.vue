@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useStoryDialogueStore } from '@/stores/storyDialogue';
 import { useToastStore } from '@/stores/toast';
@@ -19,6 +19,7 @@ import { useToastStore } from '@/stores/toast';
 interface Props {
   npcKey: string | null;
   npcName: string;
+  mapPortrait?: string;
 }
 
 const props = defineProps<Props>();
@@ -42,6 +43,8 @@ const node = computed(() => store.node);
 const loading = computed(() => store.loading);
 const submitting = computed(() => store.submitting);
 const errorCode = computed(() => store.error);
+const closeButton = ref<HTMLButtonElement | null>(null);
+let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
 function choiceLabel(c: { label: string; labelEn?: string }): string {
   if (locale.value === 'en' && c.labelEn) return c.labelEn;
@@ -82,7 +85,7 @@ async function handleChoice(choiceKey: string): Promise<void> {
   emit('effectsApplied');
   // If no next node, close modal after brief delay (let toast show).
   if (!result.nextNode) {
-    setTimeout(() => {
+    closeTimer = setTimeout(() => {
       doClose();
     }, 300);
   }
@@ -106,13 +109,19 @@ watch(
   open,
   (val) => {
     if (typeof window === 'undefined') return;
-    if (val) window.addEventListener('keydown', onKeydown);
-    else window.removeEventListener('keydown', onKeydown);
+    if (val) {
+      window.addEventListener('keydown', onKeydown);
+      if (props.mapPortrait) void nextTick(() => closeButton.value?.focus({ preventScroll: true }));
+    } else {
+      window.removeEventListener('keydown', onKeydown);
+      clearTimeout(closeTimer);
+    }
   },
   { immediate: true },
 );
 
 onBeforeUnmount(() => {
+  clearTimeout(closeTimer);
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown);
   }
@@ -123,23 +132,29 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="open || loading"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+      class="fixed inset-0 z-50 flex justify-center bg-black/60"
+      :class="mapPortrait ? 'items-end pb-5' : 'items-center backdrop-blur-sm'"
       data-testid="story-dialogue-modal"
       @click.self="!submitting && doClose()"
     >
       <div
         role="dialog"
         aria-modal="true"
-        class="bg-ink-700 border border-ink-300/30 rounded-lg shadow-2xl max-w-2xl w-[92vw] p-5 space-y-4"
+        :aria-label="npcName"
+        class="bg-ink-700 border border-ink-300/30 rounded-lg shadow-2xl max-w-2xl w-[92vw] max-h-[85dvh] overflow-auto p-5 space-y-4"
       >
         <header class="flex items-baseline justify-between gap-3">
-          <div>
-            <h3 class="text-lg tracking-wider text-amber-100 font-bold">
-              {{ npcName }}
-            </h3>
-            <p class="text-xs text-ink-300 italic">{{ t('storyDialogue.title') }}</p>
+          <div class="flex items-center gap-3">
+            <img v-if="mapPortrait" :src="mapPortrait" class="h-12 w-8 object-contain" alt="" />
+            <div>
+              <h3 class="text-lg tracking-wider text-amber-100 font-bold">
+                {{ npcName }}
+              </h3>
+              <p v-if="!mapPortrait" class="text-xs text-ink-300 italic">{{ t('storyDialogue.title') }}</p>
+            </div>
           </div>
           <button
+            ref="closeButton"
             type="button"
             class="text-ink-300 hover:text-ink-50 transition text-xl leading-none px-2"
             data-testid="story-dialogue-close"
@@ -228,6 +243,7 @@ onBeforeUnmount(() => {
         >
           {{ t('storyDialogue.empty') }}
         </div>
+        <slot name="actions" />
       </div>
     </div>
   </Teleport>

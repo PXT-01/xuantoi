@@ -43,6 +43,9 @@ k6 run scripts/load/k6-api-baseline.js
 # Custom VU/duration:
 VUS=10 DURATION=2m k6 run scripts/load/k6-api-baseline.js
 
+# Fixed demand on an isolated stack, six requests per flow:
+FLOW_RATE=85 VUS=64 MAX_VUS=160 DURATION=32s k6 run scripts/load/k6-api-baseline.js
+
 # Hoặc dùng pre-generated AUTH_TOKEN (giá trị cookie `xt_access`):
 BASE_URL=http://localhost:3000 \
 AUTH_TOKEN=eyJhbGciOi... \
@@ -58,7 +61,7 @@ Threshold gợi ý closed beta:
 
 ### 3. `k6-ws-baseline.js` — WebSocket connect/auth/disconnect (5 VUs × 20s)
 
-Verify Socket.IO `/ws` gateway accept connection + auth cookie.
+Verify Socket.IO `/ws` gateway authentication and an application ping/pong, then hold the connection for the configured duration.
 
 ```bash
 BASE_URL=http://localhost:3000 \
@@ -72,7 +75,29 @@ Threshold gợi ý closed beta:
 - `xt_ws_connect_success_rate` > 95%.
 - `xt_ws_connect_failures` count < 20.
 
-> Note: k6 dùng raw WebSocket transport vào engine.io endpoint `/ws/?EIO=4&transport=websocket`. Đủ verify handshake + auth, nhưng không gửi/nhận event business logic. Full E2E protocol test cần Artillery hoặc node-based runner.
+Client k6 hoàn tất Engine.IO và Socket.IO CONNECT, trả lời heartbeat, rồi gửi ping của ứng dụng. Đo chu kỳ tu luyện BullMQ bằng tài khoản đang nhập định và đối chiếu sự kiện `cultivate:tick` riêng.
+
+### 4. Tải phối hợp cục bộ
+
+Dùng một tiến trình NestJS riêng trên cổng 3217 với PostgreSQL và Redis dành cho thử tải. Chạy từ thư mục repo sau khi API sẵn sàng.
+
+```powershell
+$env:LOAD_API_URL='http://127.0.0.1:3217'
+node scripts/load/run-combined-local.mjs
+```
+
+Runner tạo hai tài khoản thử bằng API. Một tài khoản giữ 1.000 kết nối Socket.IO và bật tu luyện. Tài khoản kia chạy 85 luồng HTTP mỗi giây trong 32 giây, mỗi luồng gồm sáu yêu cầu. Runner xác nhận từng kết nối nhận tick trước khi bắt đầu HTTP, rồi đếm riêng các tick trong lượt tải. Cuối lượt, runner dừng tu luyện, đóng các kết nối và in đường dẫn đến bản tổng hợp k6.
+
+`K6_BIN` có thể trỏ tới k6 cục bộ khi chưa có trong PATH. Có thể chỉnh `LOAD_PREALLOC` và `LOAD_MAXVUS` để tách giới hạn VU của bộ phát tải khỏi giới hạn của API. Hai giá trị mặc định là 64 và 160. Lượt đo đạt khi thực thu ít nhất 500 yêu cầu/giây, k6 không bỏ lượt và cả 1.000 kết nối còn trực tuyến và nhận tick trong lượt tải.
+
+Ngày 2026-11-29 dùng k6 0.56, API cổng 3217, PostgreSQL `xuantoi_load` và Redis DB 8. Các endpoint gồm healthz, nhân vật, điểm danh, nhiệm vụ, phụ bản và lãnh thổ. Migration mua gói của cửa hàng còn chờ trên cơ sở thử này. Kịch bản không sử dụng cửa hàng. Runner lưu bản tổng hợp k6 để giảm I/O trong lúc đo.
+
+| VU đầu/tối đa | Yêu cầu | Yêu cầu/giây | HTTP p95 | Lượt bỏ | Lỗi HTTP | Tick trong/sau tải |
+|---|---:|---:|---:|---:|---:|---:|
+| 64/160 | 13.956 | 422,79 | 500,33 ms | 395 | 0 | 0/1.000 |
+| 240/320 | 14.148 | 415,48 | 1.045,28 ms | 363 | 0 | 0/1.000 |
+
+Cả hai lượt giữ đủ 1.000 kết nối đến cuối phép đo. Tick đầu đến sau 33,3 và 34,2 giây tính từ lúc khởi chạy k6. Tăng VU giảm số lượt bỏ nhẹ, trong khi p95 tăng và thông lượng thực giảm. Mốc phối hợp còn mở để đo thời gian theo endpoint và hàng đợi tu luyện.
 
 ## Env biến hệ thống
 
@@ -85,6 +110,8 @@ Threshold gợi ý closed beta:
 | `AUTH_TOKEN` | — | JWT cookie `xt_access` value, skip login flow. |
 | `VUS` | smoke=1, api=3, ws=5 | Số VU đồng thời. |
 | `DURATION` | smoke=10s, api=30s, ws=20s | k6 duration string (`30s`, `2m`, `1h`...). |
+| `FLOW_RATE` | api=0 | Lượt luồng HTTP mỗi giây. Mỗi lượt gửi sáu yêu cầu. Giá trị dương dùng chế độ constant arrival. |
+| `MAX_VUS` | api=`VUS` | Số VU tối đa trong chế độ constant arrival. |
 
 ## Đọc kết quả
 
@@ -101,7 +128,7 @@ Field quan trọng:
 - **`http_req_duration` p(95)** — thời gian xử lý request cho 95% case. Closed-beta target < 1500ms.
 - **`http_req_failed` rate** — tỉ lệ HTTP 4xx/5xx. < 5% chấp nhận; > 10% phải điều tra.
 - **`xt_flow_success_rate`** — tỉ lệ flow user complete đầy đủ.
-- **`vus_max` + `iterations`** — kiểm tra có đạt VU/iteration target không (nếu dropping → server quá tải).
+- **`http_reqs` + `dropped_iterations`** — kiểm tra thông lượng thực và số lượt k6 phải bỏ. So với tải yêu cầu và giới hạn VU trước khi kết luận.
 
 Combine với `/api/admin/metrics` để xem WS online count + queue depth + CPU/RSS sau load:
 

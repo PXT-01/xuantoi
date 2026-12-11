@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeTribulationFailurePenalty,
   expCostForStage,
@@ -21,7 +21,7 @@ import {
 } from './tribulation.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { RealtimeService } from '../realtime/realtime.service';
-import { makeUserChar, wipeAll } from '../../test-helpers';
+import { makeMissionService, makeUserChar, wipeAll } from '../../test-helpers';
 
 const TEST_DATABASE_URL =
   process.env.TEST_DATABASE_URL ??
@@ -114,6 +114,7 @@ afterAll(async () => {
 });
 
 const KIM_DAN_COST_9 = expCostForStage('kim_dan', 9) ?? 0n;
+const NGUYEN_ANH_MISSION = 'once_breakthrough_nguyen_anh';
 
 /** Tạo character đứng đỉnh kim_dan, đủ EXP cost(9), HP đủ vượt minor kiếp. */
 async function setupCharAtKimDanPeak(opts?: {
@@ -132,6 +133,129 @@ async function setupCharAtKimDanPeak(opts?: {
     linhThach: opts?.linhThach ?? 0n,
   });
 }
+
+describe('TribulationService realm breakthrough mission progress', () => {
+  let missions: ReturnType<typeof makeMissionService>;
+  let service: TribulationService;
+
+  beforeEach(() => {
+    missions = makeMissionService(prisma);
+    service = new TribulationService(
+      prisma, currency, undefined, undefined, undefined, undefined, undefined, missions,
+    );
+  });
+
+  it('records one mission transition after concurrent direct attempts', async () => {
+    const { userId, characterId } = await setupCharAtKimDanPeak();
+    const notify = vi.spyOn(missions, 'publishProgress');
+    const attempts = await Promise.allSettled([
+      service.attemptTribulation(characterId, () => 0),
+      service.attemptTribulation(characterId, () => 0),
+    ]);
+
+    expect(attempts.filter((attempt) => attempt.status === 'fulfilled')).toHaveLength(1);
+    const success = attempts.find((attempt) => attempt.status === 'fulfilled');
+    expect(success).toMatchObject({
+      value: { success: true, fromRealmKey: 'kim_dan', toRealmKey: 'nguyen_anh' },
+    });
+    expect(success?.value).not.toHaveProperty('progress');
+    expect(attempts.find((attempt) => attempt.status === 'rejected')).toMatchObject({
+      reason: { code: 'NOT_AT_PEAK' },
+    });
+    const progress = new Map((await missions.listForUser(userId)).map((row) => [row.key, row]));
+    expect(progress.get(NGUYEN_ANH_MISSION)).toMatchObject({
+      currentAmount: 1, completable: true, claimed: false,
+    });
+    expect(progress.get('once_breakthrough_kim_dan')?.currentAmount).toBe(0);
+    expect(progress.get('once_breakthrough_hoa_than')?.currentAmount).toBe(0);
+    expect(await prisma.tribulationAttemptLog.count({ where: { characterId } })).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(userId, characterId, expect.arrayContaining([
+      expect.objectContaining({ missionKey: NGUYEN_ANH_MISSION, currentAmount: 1 }),
+    ]));
+  });
+
+  it.each(['direct', 'encounter'] as const)('does not record a %s defeat', async (route) => {
+    const { userId, characterId } = await setupCharAtKimDanPeak({ hpMax: 100 });
+    const notify = vi.spyOn(missions, 'publishProgress');
+    await missions.listForUser(userId);
+
+    let outcome: TribulationAttemptOutcome;
+    if (route === 'encounter') {
+      await service.startEncounter(characterId);
+      outcome = await service.resolveEncounter(characterId, () => 0.99);
+    } else {
+      outcome = await service.attemptTribulation(characterId, () => 0.99);
+    }
+
+    expect(outcome).toMatchObject({ success: false, fromRealmKey: 'kim_dan', reward: null });
+    expect(await prisma.missionProgress.count({
+      where: { characterId, currentAmount: { gt: 0 } },
+    })).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('replays one saved encounter settlement without republishing mission progress', async () => {
+    const { characterId } = await setupCharAtKimDanPeak();
+    const notify = vi.spyOn(missions, 'publishProgress');
+    await service.startEncounter(characterId);
+
+    const [first, concurrent] = await Promise.all([
+      service.resolveEncounter(characterId, () => 0),
+      service.resolveEncounter(characterId, () => 0),
+    ]);
+    const replay = await service.resolveEncounter(characterId, () => 0.99);
+
+    expect(first).toMatchObject({ success: true, toRealmKey: 'nguyen_anh' });
+    expect(concurrent).toMatchObject({ success: true, logId: first.logId, reward: first.reward });
+    expect(replay).toMatchObject({ success: true, logId: first.logId, reward: first.reward });
+    expect(first).not.toHaveProperty('progress');
+    expect(replay).not.toHaveProperty('progress');
+    expect(await prisma.missionProgress.findUniqueOrThrow({
+      where: { characterId_missionKey: { characterId, missionKey: NGUYEN_ANH_MISSION } },
+    })).toMatchObject({ currentAmount: 1, claimed: false });
+    expect(await prisma.tribulationAttemptLog.count({ where: { characterId } })).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays an older resolved encounter without granting a new mission milestone', async () => {
+    const { characterId } = await setupCharAtKimDanPeak();
+    await svc.startEncounter(characterId);
+    const saved = await svc.resolveEncounter(characterId, () => 0);
+    const notify = vi.spyOn(missions, 'publishProgress');
+
+    const replay = await service.resolveEncounter(characterId, () => 0.99);
+    expect(replay).toMatchObject({ success: true, logId: saved.logId, reward: saved.reward });
+    expect(await prisma.missionProgress.count({ where: { characterId } })).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the encounter, reward, and realm when mission settlement fails', async () => {
+    const { characterId } = await setupCharAtKimDanPeak();
+    const encounter = await service.startEncounter(characterId);
+    const record = missions.trackRealmBreakthroughTx.bind(missions);
+    vi.spyOn(missions, 'trackRealmBreakthroughTx').mockImplementationOnce(async (...args) => {
+      await record(...args);
+      throw new Error('mission settlement failure');
+    });
+    const notify = vi.spyOn(missions, 'publishProgress');
+
+    await expect(service.resolveEncounter(characterId, () => 0))
+      .rejects.toThrow('mission settlement failure');
+    expect(await prisma.character.findUniqueOrThrow({ where: { id: characterId } }))
+      .toMatchObject({ realmKey: 'kim_dan', realmStage: 9, linhThach: 0n });
+    expect(await prisma.tribulationEncounter.findUniqueOrThrow({ where: { id: encounter.id } }))
+      .toMatchObject({ state: 'pending', resolvedAttemptLogId: null });
+    expect(await prisma.missionProgress.count({ where: { characterId } })).toBe(0);
+    expect(await prisma.tribulationAttemptLog.count({ where: { characterId } })).toBe(0);
+    expect(await prisma.currencyLedger.count({ where: { characterId, reason: 'TRIBULATION_REWARD' } }))
+      .toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+
+    await expect(service.resolveEncounter(characterId, () => 0)).resolves.toMatchObject({ success: true });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('TribulationService.attemptTribulation — SUCCESS path (kim_dan → nguyen_anh, minor lei)', () => {
   it('hpMax đủ vượt 3 wave (minor=800/1080/1458 → ~3338 dmg) → success, advance realm, grant reward, write log + ledger', async () => {

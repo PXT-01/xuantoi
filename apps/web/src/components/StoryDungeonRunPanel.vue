@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { storyDungeonByKey, realmByKey } from '@xuantoi/shared';
+import { HAU_SON_DUNGEON_KEY, storyDungeonByKey, realmByKey } from '@xuantoi/shared';
 import type {
   StoryDungeonRunView,
   StoryDungeonView,
@@ -36,6 +36,7 @@ const emit = defineEmits<{
   (e: 'advance'): void;
   (e: 'clear'): void;
   (e: 'claim'): void;
+  (e: 'retry'): void;
   (e: 'open-dialogue', kind: 'entry' | 'clear'): void;
 }>();
 
@@ -54,10 +55,14 @@ const recommendedRealmDisplay = computed(() => {
 const isActive = computed(() => props.run.status === 'ACTIVE');
 const isCleared = computed(() => props.run.status === 'CLEARED');
 const isClaimed = computed(() => props.run.status === 'CLAIMED');
+const usesCombat = computed(() => Boolean(props.template?.combatTrial || props.run.encounter?.trial));
 const isReadyToClear = computed(
   () =>
     props.run.status === 'ACTIVE' &&
     props.run.currentStep >= props.run.totalSteps,
+);
+const usesSearch = computed(() =>
+  props.run.templateKey === HAU_SON_DUNGEON_KEY && isActive.value && !isReadyToClear.value,
 );
 
 const advanceDisabled = computed(
@@ -124,10 +129,12 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
   <section
     class="bg-ink-700/40 border border-amber-400/40 rounded p-4 space-y-3"
     data-testid="story-dungeon-run-panel"
+    tabindex="-1"
   >
     <header class="flex items-baseline justify-between gap-2 flex-wrap">
       <div class="flex items-baseline gap-2 flex-wrap">
         <span
+          v-if="isActive && !usesCombat"
           class="text-[10px] uppercase tracking-widest px-1.5 py-0.5 rounded border border-amber-400/40 text-amber-200"
         >
           {{ t('storyDungeon.run.activeBadge') }}
@@ -153,6 +160,7 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
     </header>
 
     <div
+      v-if="!usesCombat && !usesSearch"
       class="text-xs text-ink-300"
       data-testid="story-dungeon-run-progress"
     >
@@ -168,7 +176,7 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
     </p>
 
     <div
-      v-if="run.currentMonster"
+      v-if="run.currentMonster && !usesCombat && !usesSearch"
       class="bg-ink-800/60 border border-ink-300/20 rounded px-3 py-2 text-sm"
       data-testid="story-dungeon-run-monster"
     >
@@ -195,8 +203,11 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
       {{ t('storyDungeon.run.bossHint', { name: resolvedTemplate.boss.name }) }}
     </div>
 
+    <slot v-if="usesCombat" name="combat" />
+    <slot v-if="usesSearch" name="search" />
+
     <div
-      v-if="run.killedMonsters.length > 0"
+      v-if="run.killedMonsters.length > 0 && !usesCombat"
       class="text-xs text-ink-300 space-y-0.5"
       data-testid="story-dungeon-run-killed"
     >
@@ -228,7 +239,7 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
 
     <div class="flex items-center gap-2 flex-wrap">
       <button
-        v-if="isActive && !isReadyToClear"
+        v-if="isActive && !isReadyToClear && !usesCombat && !usesSearch"
         type="button"
         class="px-3 py-1.5 rounded border border-sky-400/50 bg-sky-700/40 text-sky-100 hover:bg-sky-700/60 transition text-sm disabled:opacity-50 disabled:cursor-not-allowed"
         :disabled="advanceDisabled"
@@ -239,7 +250,7 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
       </button>
 
       <button
-        v-if="isReadyToClear"
+        v-if="isReadyToClear && !usesCombat"
         type="button"
         class="px-3 py-1.5 rounded border border-emerald-400/50 bg-emerald-700/40 text-emerald-100 hover:bg-emerald-700/60 transition text-sm disabled:opacity-50 disabled:cursor-not-allowed"
         :disabled="clearDisabled"
@@ -248,6 +259,21 @@ const resolvedTemplate = computed<StoryDungeonView | null>(() => {
       >
         {{ t('storyDungeon.run.clear') }}
       </button>
+
+      <template v-if="usesCombat && run.status === 'FAILED'">
+        <button
+          type="button"
+          class="px-3 py-1.5 rounded border border-amber-400/50 bg-amber-700/40 text-amber-100 hover:bg-amber-700/60 transition text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          :disabled="submittingKey !== null"
+          data-testid="story-dungeon-run-retry"
+          @click="emit('retry')"
+        >
+          {{ t('home.storyGuide.retryDungeon') }}
+        </button>
+        <router-link to="/inventory" class="text-sm text-amber-200 underline hover:text-amber-100">
+          {{ t('storyDungeon.trial.prepare') }}
+        </router-link>
+      </template>
 
       <button
         v-if="isCleared && run.claimedAt === null"

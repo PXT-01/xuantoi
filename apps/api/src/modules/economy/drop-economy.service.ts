@@ -11,9 +11,26 @@ import {
   type DropSource,
   type MaterialDropRule,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { dayBucketFor, getDailyRewardCapTz } from './reward-cap.service';
+
+interface DropGrantInput {
+  playerRealmOrder: number;
+  sourceTier: number;
+  monsterType: DropMonsterType;
+  source: DropSource;
+  dungeonTier?: number;
+  luck?: number;
+  /** Số lần roll (default 1 — boss có thể request 2-3). */
+  rollCount?: number;
+  /** Audit context. */
+  refType?: string;
+  refId?: string;
+  catalog?: readonly MaterialDropRule[];
+  now?: Date;
+}
 
 /**
  * Phase 26.2 — Server-authoritative material drop runtime.
@@ -59,34 +76,29 @@ export class DropEconomyService {
    */
   async rollAndGrant(
     characterId: string,
-    args: {
-      playerRealmOrder: number;
-      sourceTier: number;
-      monsterType: DropMonsterType;
-      source: DropSource;
-      dungeonTier?: number;
-      luck?: number;
-      /** Số lần roll (default 1 — boss có thể request 2-3). */
-      rollCount?: number;
-      /** Audit context. */
-      refType?: string;
-      refId?: string;
-      catalog?: readonly MaterialDropRule[];
-      now?: Date;
-    },
+    args: DropGrantInput,
   ): Promise<DropRollResult[]> {
+    return this.prisma.$transaction((tx) => this.rollAndGrantTx(tx, characterId, args));
+  }
+
+  async rollAndGrantTx(
+    tx: Prisma.TransactionClient,
+    characterId: string,
+    args: DropGrantInput,
+  ): Promise<DropRollResult[]> {
+    await lockCharacter(tx, characterId);
     const catalog = args.catalog ?? DROP_RULE_CATALOG;
     const now = args.now ?? new Date();
     const tz = getDailyRewardCapTz();
     const dayBucket = dayBucketFor(now, tz);
     const weekBucket = weekBucketFor(now, tz);
 
-    // Pre-load cap usage outside transaction (read-mostly path).
+    // Read the cap after acquiring the same character lock as concurrent grants.
     const [dailyRows, weeklyRows] = await Promise.all([
-      this.prisma.dailyMaterialCap.findMany({
+      tx.dailyMaterialCap.findMany({
         where: { characterId, dayBucket },
       }),
-      this.prisma.weeklyMaterialCap.findMany({
+      tx.weeklyMaterialCap.findMany({
         where: { characterId, weekBucket },
       }),
     ]);
@@ -115,84 +127,81 @@ export class DropEconomyService {
     const rolled = rollDropEconomyMaterials(ctx, catalog, args.rollCount ?? 1);
     if (rolled.length === 0) return [];
 
-    // Apply: grant + atomic cap upsert inside one tx.
-    await this.prisma.$transaction(async (tx) => {
-      for (const r of rolled) {
-        const rule = catalog.find((c) => c.key === r.ruleKey);
-        if (!rule) continue;
+    for (const r of rolled) {
+      const rule = catalog.find((c) => c.key === r.ruleKey);
+      if (!rule) continue;
 
-        // Daily cap upsert (only if rule has daily cap).
-        if (rule.maxDailyQty !== undefined) {
-          await tx.dailyMaterialCap.upsert({
-            where: {
-              characterId_dayBucket_ruleKey: {
-                characterId,
-                dayBucket,
-                ruleKey: r.ruleKey,
-              },
-            },
-            create: {
+      // Daily cap upsert (only if rule has daily cap).
+      if (rule.maxDailyQty !== undefined) {
+        await tx.dailyMaterialCap.upsert({
+          where: {
+            characterId_dayBucket_ruleKey: {
               characterId,
               dayBucket,
               ruleKey: r.ruleKey,
-              materialCategory: r.materialCategory,
-              materialTier: r.materialTier,
-              source: r.source,
-              qtyAccum: r.qty,
             },
-            update: {
-              qtyAccum: { increment: r.qty },
-            },
-          });
-        }
-        if (rule.maxWeeklyQty !== undefined) {
-          await tx.weeklyMaterialCap.upsert({
-            where: {
-              characterId_weekBucket_ruleKey: {
-                characterId,
-                weekBucket,
-                ruleKey: r.ruleKey,
-              },
-            },
-            create: {
+          },
+          create: {
+            characterId,
+            dayBucket,
+            ruleKey: r.ruleKey,
+            materialCategory: r.materialCategory,
+            materialTier: r.materialTier,
+            source: r.source,
+            qtyAccum: r.qty,
+          },
+          update: {
+            qtyAccum: { increment: r.qty },
+          },
+        });
+      }
+      if (rule.maxWeeklyQty !== undefined) {
+        await tx.weeklyMaterialCap.upsert({
+          where: {
+            characterId_weekBucket_ruleKey: {
               characterId,
               weekBucket,
               ruleKey: r.ruleKey,
-              materialCategory: r.materialCategory,
-              materialTier: r.materialTier,
-              source: r.source,
-              qtyAccum: r.qty,
             },
-            update: {
-              qtyAccum: { increment: r.qty },
-            },
-          });
-        }
-
-        await this.inventory.grantTx(
-          tx,
-          characterId,
-          [{ itemKey: r.itemKey, qty: r.qty }],
-          {
-            reason: 'DROP_ECONOMY_MATERIAL',
-            refType: args.refType,
-            refId: args.refId,
-            extra: {
-              ruleKey: r.ruleKey,
-              materialTier: r.materialTier,
-              materialCategory: r.materialCategory,
-              source: r.source,
-              rarity: r.rarity,
-              effectiveDropTier: effTier,
-              playerTier,
-              sourceTier: args.sourceTier,
-              cappedByDaily: r.cappedByDaily ?? null,
-              cappedByWeekly: r.cappedByWeekly ?? null,
-            } as Prisma.InputJsonValue,
           },
-        );
+          create: {
+            characterId,
+            weekBucket,
+            ruleKey: r.ruleKey,
+            materialCategory: r.materialCategory,
+            materialTier: r.materialTier,
+            source: r.source,
+            qtyAccum: r.qty,
+          },
+          update: {
+            qtyAccum: { increment: r.qty },
+          },
+        });
       }
-    });
+
+      await this.inventory.grantTx(
+        tx,
+        characterId,
+        [{ itemKey: r.itemKey, qty: r.qty }],
+        {
+          reason: 'DROP_ECONOMY_MATERIAL',
+          refType: args.refType,
+          refId: args.refId,
+          extra: {
+            ruleKey: r.ruleKey,
+            materialTier: r.materialTier,
+            materialCategory: r.materialCategory,
+            source: r.source,
+            rarity: r.rarity,
+            effectiveDropTier: effTier,
+            playerTier,
+            sourceTier: args.sourceTier,
+            cappedByDaily: r.cappedByDaily ?? null,
+            cappedByWeekly: r.cappedByWeekly ?? null,
+          } as Prisma.InputJsonValue,
+        },
+      );
+    }
 
     return rolled;
   }

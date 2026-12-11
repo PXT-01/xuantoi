@@ -67,6 +67,11 @@ const routes: RouteRecordRaw[] = [
     name: 'home',
     component: () => import('@/views/HomeView.vue'),
   },
+  {
+    path: '/explore/:area?',
+    name: 'explore',
+    component: () => import('@/views/ExplorationView.vue'),
+  },
   // Phase 15.9 — `/cultivation` placeholder still redirects (cultivation hub
   // PR is the next roadmap item). `/notifications` redirect lives further
   // below. `/character` was a redirect from PR #619 but is now a real
@@ -133,6 +138,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/loadouts',
+    alias: '/loadout',
     name: 'loadouts',
     component: () => import('@/views/LoadoutView.vue'),
   },
@@ -161,6 +167,11 @@ const routes: RouteRecordRaw[] = [
     path: '/sect',
     name: 'sect',
     component: () => import('@/views/SectView.vue'),
+  },
+  {
+    path: '/sect/content',
+    name: 'sect-content',
+    component: () => import('@/views/SectContentView.vue'),
   },
   {
     path: '/sect-war',
@@ -421,6 +432,7 @@ const routes: RouteRecordRaw[] = [
   {
     // Phase 33.2 — Story V2 (Tu Tiên Lộ Quyển II–IV) StoryV2View.
     path: '/story-v2',
+    alias: '/story',
     name: 'story-v2',
     component: () => import('@/views/StoryV2View.vue'),
     beforeEnter: featureFlagGuard('STORY_V2_ENABLED'),
@@ -558,6 +570,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/support/feedback',
+    alias: '/feedback',
     name: 'support-feedback',
     component: () => import('@/views/FeedbackView.vue'),
   },

@@ -11,7 +11,8 @@ import {
 } from '@xuantoi/shared';
 import type { MonetizationReward } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
-import { CurrencyService } from '../character/currency.service';
+import { lockCharacter } from '../../common/character-lock';
+import { CurrencyError, CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 
 export class ShopPackError extends Error {
@@ -92,23 +93,16 @@ export class ShopPacksService {
     }
 
     const character = await this.getCharacter(userId);
-    const eligibility = canPurchaseShopPack(
-      pack,
-      character.realmOrder,
-      character.vipLevel,
-      now,
-    );
-    if (!eligibility.ok) {
-      throw new ShopPackError(
-        eligibility.reason as ShopPackError['code'],
-      );
-    }
-
     const windowKey = getPurchaseWindowKey(pack.purchaseLimitWindow, now);
 
     const purchaseId = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, character.id);
       if (input.idempotencyKey) {
-        const dup = await tx.shopPackPurchase.findUnique({
+        const receipt = await tx.shopPackPurchaseRequest.findUnique({
+          where: { idempotencyKey: input.idempotencyKey },
+          include: { purchase: true },
+        });
+        const dup = receipt?.purchase ?? await tx.shopPackPurchase.findUnique({
           where: { idempotencyKey: input.idempotencyKey },
         });
         if (dup) {
@@ -118,6 +112,10 @@ export class ShopPacksService {
           throw new ShopPackError('DUPLICATE_PURCHASE');
         }
       }
+
+      const current = await this.getCharacter(userId, tx);
+      const eligibility = canPurchaseShopPack(pack, current.realmOrder, current.vipLevel, now);
+      if (!eligibility.ok) throw new ShopPackError(eligibility.reason as ShopPackError['code']);
 
       // Check purchase limit
       const existing = await tx.shopPackPurchase.findUnique({
@@ -145,20 +143,12 @@ export class ShopPacksService {
       });
 
       // Upsert purchase record
-      if (existing) {
-        const updated = await tx.shopPackPurchase.updateMany({
-          where: {
-            id: existing.id,
-            quantity: { lt: pack.purchaseLimit },
-          },
-          data: { quantity: { increment: 1 } },
-        });
-        if (updated.count === 0) {
-          throw new ShopPackError('PURCHASE_LIMIT_REACHED');
-        }
-        return existing.id;
-      } else {
-        const created = await tx.shopPackPurchase.create({
+      const purchase = existing
+        ? await tx.shopPackPurchase.update({
+            where: { id: existing.id },
+            data: { quantity: { increment: 1 } },
+          })
+        : await tx.shopPackPurchase.create({
           data: {
             characterId: character.id,
             packId: pack.packId,
@@ -167,11 +157,23 @@ export class ShopPacksService {
             priceCurrency: pack.priceCurrency,
             priceAmount: pack.priceAmount,
             rewardsJson: pack.rewards as unknown as Prisma.InputJsonValue,
-            idempotencyKey: input.idempotencyKey ?? undefined,
           },
         });
-        return created.id;
+
+      if (input.idempotencyKey) {
+        const receipt = await tx.shopPackPurchaseRequest.createMany({
+          data: { purchaseId: purchase.id, idempotencyKey: input.idempotencyKey },
+          skipDuplicates: true,
+        });
+        if (receipt.count === 0) throw new ShopPackError('DUPLICATE_PURCHASE');
+        if (!existing) {
+          await tx.shopPackPurchase.update({
+            where: { id: purchase.id },
+            data: { idempotencyKey: input.idempotencyKey },
+          });
+        }
       }
+      return purchase.id;
     });
 
     return { purchaseId, packId: pack.packId, rewards: pack.rewards };
@@ -219,8 +221,8 @@ export class ShopPacksService {
     return { purchaseId: 'admin_grant', packId, rewards: pack.rewards };
   }
 
-  private async getCharacter(userId: string) {
-    const character = await this.prisma.character.findUnique({
+  private async getCharacter(userId: string, db: Prisma.TransactionClient = this.prisma) {
+    const character = await db.character.findUnique({
       where: { userId },
       select: {
         id: true,
@@ -247,40 +249,22 @@ export class ShopPacksService {
     characterId: string,
     pack: ShopPackDef,
   ) {
-    if (pack.priceCurrency === 'tienNgoc') {
-      const upd = await tx.character.updateMany({
-        where: { id: characterId, tienNgoc: { gte: pack.priceAmount } },
-        data: { tienNgoc: { decrement: pack.priceAmount } },
+    const locked = pack.priceCurrency === 'tienNgocKhoa';
+    try {
+      await this.currency.applyTx(tx, {
+        characterId,
+        currency: locked ? CurrencyKind.TIEN_NGOC_KHOA : CurrencyKind.TIEN_NGOC,
+        delta: BigInt(-pack.priceAmount),
+        reason: 'SHOP_PACK_PURCHASE',
+        refType: 'ShopPackPurchase',
+        refId: pack.packId,
+        meta: { packId: pack.packId, priceCurrency: pack.priceCurrency, ...(locked ? { locked } : {}) },
       });
-      if (upd.count === 0) throw new ShopPackError('INSUFFICIENT_FUNDS');
-      await tx.currencyLedger.create({
-        data: {
-          characterId,
-          currency: CurrencyKind.TIEN_NGOC,
-          delta: BigInt(-pack.priceAmount),
-          reason: 'SHOP_PACK_PURCHASE',
-          refType: 'ShopPackPurchase',
-          refId: pack.packId,
-          meta: { packId: pack.packId, priceCurrency: pack.priceCurrency },
-        },
-      });
-    } else {
-      const upd = await tx.character.updateMany({
-        where: { id: characterId, tienNgocKhoa: { gte: pack.priceAmount } },
-        data: { tienNgocKhoa: { decrement: pack.priceAmount } },
-      });
-      if (upd.count === 0) throw new ShopPackError('INSUFFICIENT_FUNDS');
-      await tx.currencyLedger.create({
-        data: {
-          characterId,
-          currency: CurrencyKind.TIEN_NGOC,
-          delta: BigInt(-pack.priceAmount),
-          reason: 'SHOP_PACK_PURCHASE',
-          refType: 'ShopPackPurchase',
-          refId: pack.packId,
-          meta: { packId: pack.packId, priceCurrency: pack.priceCurrency, locked: true },
-        },
-      });
+    } catch (err) {
+      if (err instanceof CurrencyError && err.code === 'INSUFFICIENT_FUNDS') {
+        throw new ShopPackError('INSUFFICIENT_FUNDS');
+      }
+      throw err;
     }
   }
 
@@ -312,21 +296,15 @@ export class ShopPacksService {
           });
         }
         if (reward.key === 'tienNgocKhoa') {
-          await tx.character.update({
-            where: { id: characterId },
-            data: { tienNgocKhoa: { increment: reward.qty } },
-          });
-          await tx.currencyLedger.create({
-            data: {
-              characterId,
-              currency: CurrencyKind.TIEN_NGOC,
-              delta: BigInt(reward.qty),
-              reason: meta.reason,
-              refType: meta.refType,
-              refId: meta.refId,
-              meta: { ...meta.meta, locked: true },
-              actorUserId: meta.actorUserId,
-            },
+          await this.currency.applyTx(tx, {
+            characterId,
+            currency: CurrencyKind.TIEN_NGOC_KHOA,
+            delta: BigInt(reward.qty),
+            reason: meta.reason,
+            refType: meta.refType,
+            refId: meta.refId,
+            meta: { ...meta.meta, locked: true },
+            actorUserId: meta.actorUserId,
           });
         }
       }

@@ -16,7 +16,7 @@ function mkMission(
     currentAmount: partial.currentAmount ?? 0,
     claimed: partial.claimed ?? false,
     completable: partial.completable ?? false,
-    windowEnd: null,
+    windowEnd: partial.windowEnd ?? null,
     rewards: { linhThach: 50 },
     quality: 'PHAM',
   };
@@ -113,6 +113,26 @@ describe('applyMissionProgressFrame', () => {
     );
     expect(next[0].claimed).toBe(true);
     expect(next[0].completable).toBe(false);
+  });
+
+  it('applies a same-window claim once despite delayed advancement', () => {
+    const windowEnd = '2026-11-29T17:00:00.000Z';
+    const ready = [mkMission({ key: 'k', currentAmount: 600, completable: true, windowEnd })];
+    const progress = { missionKey: 'k', period: 'DAILY', currentAmount: 600, goalAmount: 600, completable: true };
+    const claim = FRAME([{ ...progress, completable: false, claim: { windowEnd } }]);
+    const claimed = applyMissionProgressFrame(ready, claim);
+    expect(claimed[0]).toMatchObject({ claimed: true, completable: false, currentAmount: 600 });
+    expect(applyMissionProgressFrame(claimed, FRAME([progress]))).toBe(claimed);
+    expect(applyMissionProgressFrame(claimed, claim)).toBe(claimed);
+  });
+
+  it('ignores a claim that belongs to the previous daily mission window', () => {
+    const current = [mkMission({ key: 'k', currentAmount: 30, windowEnd: '2026-11-30T17:00:00.000Z' })];
+    const oldClaim = FRAME([{
+      missionKey: 'k', period: 'DAILY', currentAmount: 600, goalAmount: 600, completable: false,
+      claim: { windowEnd: '2026-11-29T17:00:00.000Z' },
+    }]);
+    expect(applyMissionProgressFrame(current, oldClaim)).toBe(current);
   });
 
   it('frame.changes rỗng → return cùng reference (no-op)', () => {

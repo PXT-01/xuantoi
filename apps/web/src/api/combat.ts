@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import type { DungeonDef, MonsterDef } from '@xuantoi/shared';
+import type { DungeonDef, MonsterDef, StoryCombatTrialView } from '@xuantoi/shared';
 
 export type EncounterStatus = 'ACTIVE' | 'WON' | 'LOST' | 'ABANDONED';
 
@@ -9,6 +9,11 @@ export interface EncounterLogLine {
   ts: number;
 }
 
+export type StoryTrialChoice =
+  | { skillKey?: string }
+  | { guard: true }
+  | { itemKey: string };
+
 export interface EncounterView {
   id: string;
   dungeon: DungeonDef;
@@ -16,8 +21,10 @@ export interface EncounterView {
   monster: MonsterDef | null;
   monsterHp: number;
   monsterIndex: number;
+  revision?: number;
   log: EncounterLogLine[];
-  reward: { exp: string; linhThach: string } | null;
+  reward: { exp: string; linhThach: string; loot?: { itemKey: string; itemName: string; qty: number }[] } | null;
+  trial?: StoryCombatTrialView;
 }
 
 interface Envelope<T> {
@@ -56,13 +63,21 @@ export async function startEncounter(dungeonKey: string): Promise<EncounterView>
   return unwrap(data).encounter;
 }
 
+export async function getLatestEncounter(dungeonKey: string): Promise<EncounterView | null> {
+  const { data } = await apiClient.get<Envelope<{ encounter: EncounterView | null }>>(
+    `/combat/encounter/latest/${encodeURIComponent(dungeonKey)}`,
+  );
+  return unwrap(data).encounter;
+}
+
 export async function performAction(
   encounterId: string,
-  skillKey?: string,
+  action?: string | (StoryTrialChoice & { expectedTurn: number }) | { skillKey?: string; expectedRevision?: number },
 ): Promise<EncounterView> {
+  const body = typeof action === 'object' ? action : { skillKey: action };
   const { data } = await apiClient.post<Envelope<{ encounter: EncounterView }>>(
-    `/combat/encounter/${encounterId}/action`,
-    { skillKey },
+    `/combat/encounter/${encodeURIComponent(encounterId)}/action`,
+    body,
   );
   return unwrap(data).encounter;
 }

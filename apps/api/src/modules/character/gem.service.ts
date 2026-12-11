@@ -9,6 +9,7 @@ import {
   type GemCompatibleSlot,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 
 /**
  * Phase 11.4.B Gem MVP runtime service.
@@ -50,6 +51,7 @@ export class GemService {
     if (!gemDef) throw new GemError('GEM_NOT_FOUND');
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const equipment = await tx.inventoryItem.findUnique({
         where: { id: equipmentInventoryItemId },
       });
@@ -57,6 +59,7 @@ export class GemService {
       if (equipment.characterId !== characterId) {
         throw new GemError('EQUIPMENT_NOT_FOUND');
       }
+      if (equipment.locked) throw new GemError('INVENTORY_ITEM_LOCKED');
       const equipmentDef = itemByKey(equipment.itemKey);
       if (!equipmentDef) throw new GemError('EQUIPMENT_NOT_FOUND');
       if (!equipmentDef.slot) throw new GemError('NOT_EQUIPPABLE');
@@ -74,21 +77,19 @@ export class GemService {
 
       // Tìm row unequipped chứa gem này.
       const gemRow = await tx.inventoryItem.findFirst({
-        where: { characterId, itemKey: gemKey, equippedSlot: null },
+        where: { characterId, itemKey: gemKey, equippedSlot: null, locked: false, qty: { gt: 0 } },
       });
       if (!gemRow || gemRow.qty < 1) {
         throw new GemError('INSUFFICIENT_QTY');
       }
 
       // Deduct 1 gem qty.
-      if (gemRow.qty === 1) {
-        await tx.inventoryItem.delete({ where: { id: gemRow.id } });
-      } else {
-        await tx.inventoryItem.update({
-          where: { id: gemRow.id },
-          data: { qty: gemRow.qty - 1 },
-        });
-      }
+      const spent = await tx.inventoryItem.updateMany({
+        where: { id: gemRow.id, locked: false, equippedSlot: null, qty: { gt: 0 } },
+        data: { qty: { decrement: 1 } },
+      });
+      if (!spent.count) throw new GemError('INSUFFICIENT_QTY');
+      await tx.inventoryItem.deleteMany({ where: { id: gemRow.id, qty: 0 } });
 
       // Append gem vào sockets[].
       const newSockets = [...equipment.sockets, gemKey];
@@ -131,6 +132,7 @@ export class GemService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const equipment = await tx.inventoryItem.findUnique({
         where: { id: equipmentInventoryItemId },
       });
@@ -138,6 +140,7 @@ export class GemService {
       if (equipment.characterId !== characterId) {
         throw new GemError('EQUIPMENT_NOT_FOUND');
       }
+      if (equipment.locked) throw new GemError('INVENTORY_ITEM_LOCKED');
       if (slotIndex >= equipment.sockets.length) {
         throw new GemError('INVALID_SLOT_INDEX');
       }
@@ -197,9 +200,10 @@ export class GemService {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       // Total qty unequipped row.
       const rows = await tx.inventoryItem.findMany({
-        where: { characterId, itemKey: srcGemKey, equippedSlot: null },
+        where: { characterId, itemKey: srcGemKey, equippedSlot: null, locked: false, qty: { gt: 0 } },
         orderBy: { createdAt: 'asc' },
       });
       const total = rows.reduce((s, r) => s + r.qty, 0);
@@ -211,14 +215,12 @@ export class GemService {
         if (remaining <= 0) break;
         const take = Math.min(r.qty, remaining);
         remaining -= take;
-        if (r.qty === take) {
-          await tx.inventoryItem.delete({ where: { id: r.id } });
-        } else {
-          await tx.inventoryItem.update({
-            where: { id: r.id },
-            data: { qty: r.qty - take },
-          });
-        }
+        const spent = await tx.inventoryItem.updateMany({
+          where: { id: r.id, locked: false, equippedSlot: null, qty: { gte: take } },
+          data: { qty: { decrement: take } },
+        });
+        if (!spent.count) throw new GemError('INSUFFICIENT_QTY');
+        await tx.inventoryItem.deleteMany({ where: { id: r.id, qty: 0 } });
       }
       // Ledger consume.
       await tx.itemLedger.create({
@@ -331,6 +333,7 @@ export class GemError extends Error {
     public code:
       | 'GEM_NOT_FOUND'
       | 'EQUIPMENT_NOT_FOUND'
+      | 'INVENTORY_ITEM_LOCKED'
       | 'NOT_EQUIPPABLE'
       | 'GEM_INCOMPATIBLE_SLOT'
       | 'NO_SOCKET_CAPACITY'

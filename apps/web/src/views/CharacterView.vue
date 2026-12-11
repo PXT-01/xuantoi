@@ -24,24 +24,28 @@
 import { computed, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
-import { ELEMENT_NAME_VI, type ElementKey } from '@xuantoi/shared';
+import { ELEMENT_NAME_VI, getTitleDef, type ElementKey } from '@xuantoi/shared';
+import { isBreakthroughReady } from '@/utils/realmProgress';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useSpiritualRootStore } from '@/stores/spiritualRoot';
 import { useCultivationMethodStore } from '@/stores/cultivationMethod';
 import AppShell from '@/components/shell/AppShell.vue';
 import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
+import XTCultivationSigil from '@/components/xianxia/XTCultivationSigil.vue';
+import { useFeatureFlagsStore } from '@/stores/featureFlags';
 import XTLuxSection from '@/components/xianxia/XTLuxSection.vue';
 import XTStatTile from '@/components/xianxia/XTStatTile.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import MButton from '@/components/ui/MButton.vue';
 
 const auth = useAuthStore();
+const effects = useFeatureFlagsStore();
 const game = useGameStore();
 const spiritualRoot = useSpiritualRootStore();
 const cultivationMethod = useCultivationMethodStore();
 const router = useRouter();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const ELEMENT_KEYS: readonly ElementKey[] = ['kim', 'moc', 'thuy', 'hoa', 'tho'];
 const ROOT_GRADE_KEYS = ['pham', 'linh', 'huyen', 'tien', 'than'] as const;
@@ -80,6 +84,11 @@ function rootGradeName(grade: string | null): string {
 }
 
 const character = computed(() => game.character);
+const equippedTitle = computed(() => {
+  const key = character.value?.title;
+  const title = key ? getTitleDef(key) : undefined;
+  return locale.value === 'en' ? title?.nameEn : title?.nameVi;
+});
 
 const heroTitle = computed(() => character.value?.name ?? '—');
 const heroSubtitle = computed(() => {
@@ -96,18 +105,10 @@ const expProgressPct = computed(() =>
 const expText = computed(() => {
   const c = character.value;
   if (!c) return '0 / 0';
-  return `${fmtExp(c.exp)} / ${fmtExp(c.expNext)}`;
+  return c.expNext === '0' ? fmtExp(c.exp) : `${fmtExp(c.exp)} / ${fmtExp(c.expNext)}`;
 });
 
-const atPeak = computed(() => {
-  const c = character.value;
-  if (!c) return false;
-  try {
-    return c.realmStage === 9 && BigInt(String(c.exp)) >= BigInt(String(c.expNext));
-  } catch {
-    return false;
-  }
-});
+const atPeak = computed(() => isBreakthroughReady(character.value));
 
 const bodyExpText = computed(() => {
   const c = character.value;
@@ -195,18 +196,25 @@ onMounted(async () => {
         :label="t('characterView.label')"
         :title="heroTitle"
         :subtitle="heroSubtitle"
+        show-summary
         :breadcrumb="t('characterView.breadcrumb')"
         tone="gold"
         watermark-letter="C"
         test-id="character-view-hero"
       >
+        <template v-if="character" #art>
+          <XTCultivationSigil
+            :energy="character.cultivating ? 'charging' : 'idle'"
+            :motion="effects.isEnabled('VISUAL_EFFECTS_ENABLED')"
+          />
+        </template>
         <template v-if="character" #meta>
           <span
-            v-if="character.title"
+            v-if="equippedTitle"
             class="px-2 py-0.5 rounded text-xs bg-amber-700/30 text-amber-100 border border-amber-700/40"
             data-testid="character-view-title-chip"
           >
-            {{ character.title }}
+            {{ equippedTitle }}
           </span>
           <span
             v-if="character.role !== 'PLAYER'"

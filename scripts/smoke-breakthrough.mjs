@@ -91,6 +91,16 @@
 // Config
 // -----------------------------------------------------------------------------
 
+import realms from '../packages/shared/dist/realms.cjs';
+
+const { expCostForStage, realmByKey } = realms;
+const luyenKhi = realmByKey('luyenkhi');
+const trucCo = realmByKey('truc_co');
+const peakCost = (realm) => expCostForStage(realm, realm.stages);
+const totalRealmCost = (realm) => Array.from(
+  { length: realm.stages }, (_, index) => expCostForStage(realm, index + 1),
+).reduce((total, cost) => total + cost, 0n);
+
 const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/+$/, '');
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
 const VERBOSE = process.env.SMOKE_VERBOSE === '1';
@@ -352,7 +362,7 @@ async function main() {
   });
 
   // 4. Onboard character.
-  await step('onboard — create character (luyenkhi stage=1, exp=0)', async () => {
+  await step('onboard — create character (Phàm Nhân stage 1, exp 0)', async () => {
     const r = await http('/api/character/onboard', {
       method: 'POST',
       body: { name: randomCharName(), sectKey: SECT_KEY },
@@ -361,6 +371,7 @@ async function main() {
     if (!r.body?.ok) throw new Error(`onboard: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     const ch = r.body?.data?.character;
     assert(ch, 'onboard: missing character');
+    assert(ch.realmKey === 'phamnhan' && ch.realmStage === 1 && ch.exp === '0', 'unexpected fresh progression');
     state.characterId = ch.id;
     assert(state.characterId, 'onboard: missing character.id');
   });
@@ -472,6 +483,14 @@ async function main() {
     assert(u?.role === 'ADMIN', `admin login: role phải ADMIN (cần bootstrap admin@example.com), got ${u?.role}`);
   });
 
+  await step('admin set-realm Luyện Khí before testing its stage progression', async () => {
+    const r = await http(`/api/admin/users/${state.userId}/set-realm`, {
+      method: 'POST',
+      body: { realmKey: 'luyenkhi', realmStage: 1, reason: 'smoke breakthrough fixture' },
+    });
+    assertStatus(r, 200, 'admin set-realm Luyện Khí');
+  });
+
   // 12. Admin POST /admin/users/:id/grant-exp { exp: '200000' } → 200 ok.
   // luyenkhi sum cap stage 1..8 = 55031. Grant 200000 → service auto-advance
   // stage 1→9, exp = 200000 - 55031 = 144969 (>= cost(9)=23613, đủ break).
@@ -511,12 +530,12 @@ async function main() {
     assertStatus(r, 200, 'character/me post-grant');
     const ch = r.body?.data?.character;
     assert(ch, 'character/me: no character');
-    assert(ch.realmStage === 9, `realmStage post-grant: expect 9 (auto-advance từ stage 1), got ${ch.realmStage}`);
+    assert(ch.realmStage === luyenKhi.stages, `realmStage post-grant: expected peak, got ${ch.realmStage}`);
     assert(ch.realmKey === 'luyenkhi', `realmKey post-grant: expect 'luyenkhi' (chưa cross realm), got '${ch.realmKey}'`);
     const expBig = BigInt(ch.exp);
     assert(
-      expBig >= 23613n,
-      `exp post-grant: expect >= cost(9)=23613 (đủ peak để break), got ${expBig}`,
+      expBig === 200000n - totalRealmCost(luyenKhi) + peakCost(luyenKhi),
+      `exp post-grant: unexpected peak EXP ${expBig}`,
     );
   });
 
@@ -539,8 +558,8 @@ async function main() {
     assert(ch, 'character/me post-break: no character');
     assert(ch.realmKey === 'truc_co', `post-break realmKey: expect 'truc_co', got '${ch.realmKey}'`);
     assert(ch.realmStage === 1, `post-break realmStage: expect 1, got ${ch.realmStage}`);
-    // exp post-break = 144969 (seed) - 23613 (cost(9) luyenkhi) = 121356.
-    assert(ch.exp === '121356', `post-break exp: expect '121356' (144969 - 23613), got '${ch.exp}'`);
+    const expectedExp = 200000n - totalRealmCost(luyenKhi);
+    assert(BigInt(ch.exp) === expectedExp, `post-break exp: expected ${expectedExp}, got ${ch.exp}`);
     // HP/MP cap scale 1.2x sau cross realm — luyenkhi base 100/50 → 120/60.
     assert(typeof ch.hpMax === 'number' && ch.hpMax > 0, `post-break hpMax phải number > 0, got ${ch.hpMax}`);
     assert(typeof ch.mpMax === 'number' && ch.mpMax > 0, `post-break mpMax phải number > 0, got ${ch.mpMax}`);
@@ -624,10 +643,10 @@ async function main() {
     const ch = r.body?.data?.character;
     assert(ch, 'character/me post-grant lần 2: no character');
     assert(ch.realmKey === 'truc_co', `post-grant realmKey: expect 'truc_co', got '${ch.realmKey}'`);
-    assert(ch.realmStage === 9, `post-grant realmStage: expect 9 (peak), got ${ch.realmStage}`);
-    // truc_co cost(9) = round(2560 × 1.4^8) = 37781. Char must have exp >= 37781.
+    assert(ch.realmStage === trucCo.stages, `post-grant realmStage: expected peak, got ${ch.realmStage}`);
     const expNum = BigInt(ch.exp);
-    assert(expNum >= 37781n, `post-grant exp: phải >= 37781 (cost(9) truc_co), got ${ch.exp}`);
+    const expectedExp = 250000n - totalRealmCost(luyenKhi) - totalRealmCost(trucCo) + peakCost(trucCo);
+    assert(expNum === expectedExp, `post-grant exp: expected ${expectedExp}, got ${ch.exp}`);
   });
 
   // 18g. POST /breakthrough/attempt → 200 ok + verify shape (success/breakdown/rngRoll/debuff).

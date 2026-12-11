@@ -111,7 +111,7 @@ onMounted(async () => {
       </p>
 
       <!-- Cross-navigation -->
-      <nav class="flex gap-2 text-xs mb-2" data-testid="encounter-cross-nav">
+      <nav class="flex flex-wrap gap-2 text-xs mb-2" data-testid="encounter-cross-nav">
         <button
           class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-800/60 hover:bg-gray-700/60 transition"
           data-testid="cross-nav-dungeon"
@@ -139,7 +139,7 @@ onMounted(async () => {
 
       <article
         v-else-if="e"
-        class="rounded-lg border border-amber-700 bg-gray-900 p-4"
+        class="xt-material-panel xt-combat-stage border p-4"
         data-testid="encounter-card"
       >
         <div class="flex items-center justify-between text-xs uppercase">
@@ -173,7 +173,7 @@ onMounted(async () => {
           </span>
         </div>
 
-        <div class="mt-4 flex flex-wrap gap-2">
+        <div class="xt-action-strip mt-4 flex flex-wrap gap-2">
           <button
             v-if="store.canAccept"
             type="button"

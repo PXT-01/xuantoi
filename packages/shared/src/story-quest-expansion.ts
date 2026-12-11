@@ -22,7 +22,9 @@
  * cap, daily/weekly cap.
  */
 
-import { STORY_CHAPTERS_V2 } from './story-chapters-quyen-ii-iv';
+import { npcByKey } from './npcs';
+import type { QuestChoiceOption } from './quests';
+import { STORY_CHAPTERS_V2, phase33ChapterStory } from './story-chapters-quyen-ii-iv';
 import type { Phase33RewardPolicyKey } from './story-chapters-quyen-ii-iv';
 
 export type Phase33QuestKind = 'main' | 'side' | 'hidden' | 'daily' | 'weekly' | 'branch';
@@ -70,6 +72,7 @@ export interface Phase33QuestStepDef {
   count: number;
   descriptionVi: string;
   descriptionEn: string;
+  choiceOptions?: readonly QuestChoiceOption[];
 }
 
 export interface Phase33ItemReward {
@@ -112,6 +115,8 @@ export interface Phase33QuestDef {
   requiredRealmKey: string;
   requiredRealmOrder: number;
   prerequisiteQuestKey: string | null;
+  /** Post-clear scenes retained under their original quest keys for returning players. */
+  optionalChapterReflection?: true;
   /** Story flag cần bật để mở quest này (hidden quest dùng nhiều). */
   requiredStoryFlags: readonly string[];
   /** Hidden quest đôi khi gate bằng affinity NPC. */
@@ -226,6 +231,10 @@ export function getStoryRewardBudgetForChapter(
   return Math.min(raw, Math.floor(raw * mult));
 }
 
+function nameOfNpc(npcKey: string): string {
+  return npcByKey(npcKey)?.name ?? 'Người dẫn đường';
+}
+
 function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
   const cap = REWARD_CAP[t.rewardPolicyKey];
   const padded = String(t.chapNumber).padStart(2, '0');
@@ -233,6 +242,10 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
   const baseRewardExp = Math.floor(cap.exp * 0.4);
   const flagsIntro = [t.storyFlagIntro];
   const flagsCleared = [t.storyFlagCleared];
+  const story = phase33ChapterStory(t.chapKey);
+  const primaryName = nameOfNpc(t.primaryNpc);
+  const secondaryName = nameOfNpc(t.secondaryNpc);
+  const witnessName = nameOfNpc(t.hiddenNpc);
 
   function step(
     seq: number,
@@ -259,14 +272,16 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'main',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `${t.mainTitleVi} — Mở mạch`,
-    titleEn: `${t.mainTitleEn} — Open the Vein`,
-    descriptionVi: `Khởi đầu Chap ${t.chapNumber}: gặp ${t.primaryNpc} để nhận tin tức và mở cờ cốt truyện.`,
-    descriptionEn: `Open Chap ${t.chapNumber}: meet ${t.primaryNpc} for the briefing and the chapter intro flag.`,
+    titleVi: `${t.mainTitleVi} — Biến cố`,
+    titleEn: `${t.mainTitleEn} — The First Sign`,
+    descriptionVi: story.setup[0],
+    descriptionEn: story.setup[1],
     giverNpcKey: t.primaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
-    prerequisiteQuestKey: null,
+    prerequisiteQuestKey: t.chapNumber === 9
+      ? null
+      : `q_ch${String(t.chapNumber - 1).padStart(2, '0')}_main_05`,
     requiredStoryFlags: [],
     requiredAffinityNpcKey: null,
     requiredAffinityScore: null,
@@ -277,8 +292,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'npc',
         t.primaryNpc,
         1,
-        `Gặp ${t.primaryNpc} tại ${t.region}.`,
-        `Meet ${t.primaryNpc} at ${t.region}.`,
+        `Gặp ${primaryName} để nghe chuyện vừa xảy ra.`,
+        `Meet ${primaryName} to hear what happened.`,
       ),
       step(
         2,
@@ -286,8 +301,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'flag',
         t.storyFlagIntro,
         1,
-        `Ghi nhận tình huống mở chương.`,
-        `Record the chapter intro.`,
+        'Ghi lại điều cần làm trước khi lên đường.',
+        'Write down what needs doing before you leave.',
       ),
     ],
     rewards: {
@@ -302,8 +317,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Mở chương Chap ${t.chapNumber} — đặt cờ cốt truyện và kéo người chơi vào sự kiện chính.`,
-    loreSummaryEn: `Chapter ${t.chapNumber} opener — sets the story flag and pulls the player into the main event.`,
+    loreSummaryVi: story.setup[0],
+    loreSummaryEn: story.setup[1],
   };
 
   const q2: Phase33QuestDef = {
@@ -313,8 +328,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     volumeKey: t.volumeKey,
     titleVi: `${t.mainTitleVi} — Lần dấu`,
     titleEn: `${t.mainTitleEn} — Trace the Threads`,
-    descriptionVi: `Đi vào ${t.region}, hạ đám ${t.monster} cản đường để lấy chứng cứ.`,
-    descriptionEn: `Enter ${t.region} and clear ${t.monster} packs for evidence.`,
+    descriptionVi: story.lead[0],
+    descriptionEn: story.lead[1],
     giverNpcKey: t.primaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -329,8 +344,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'region',
         t.region,
         1,
-        `Khảo sát ${t.region} để tìm dấu Tịch Thiên Điện.`,
-        `Survey ${t.region} for Tịch Thiên signs.`,
+        'Đến nơi có dấu vết và khảo sát khu vực.',
+        'Travel to the site and survey the area.',
       ),
       step(
         2,
@@ -338,8 +353,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'monster',
         t.monster,
         6,
-        `Hạ ${t.monster} canh giữ khu vực.`,
-        `Defeat ${t.monster} guards.`,
+        'Dẹp những kẻ đang chắn đường tới vật chứng.',
+        'Defeat the foes blocking access to the evidence.',
       ),
       step(
         3,
@@ -362,8 +377,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Thu thập chứng cứ tại ${t.region}, củng cố tuyến điều tra.`,
-    loreSummaryEn: `Collect evidence at ${t.region} to firm the investigation.`,
+    loreSummaryVi: story.lead[0],
+    loreSummaryEn: story.lead[1],
   };
 
   const q3: Phase33QuestDef = {
@@ -371,10 +386,10 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'main',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `${t.mainTitleVi} — Đối thoại`,
+    titleVi: `${t.mainTitleVi} — Bàn kế`,
     titleEn: `${t.mainTitleEn} — Council`,
-    descriptionVi: `Trở về gặp ${t.secondaryNpc}, đàm sách lược trước khi vào bí cảnh ${t.storyDungeon}.`,
-    descriptionEn: `Return to ${t.secondaryNpc} to plan before entering ${t.storyDungeon}.`,
+    descriptionVi: story.decision[0],
+    descriptionEn: story.decision[1],
     giverNpcKey: t.secondaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -389,18 +404,21 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'npc',
         t.secondaryNpc,
         1,
-        `Bàn kế với ${t.secondaryNpc}.`,
-        `Plan with ${t.secondaryNpc}.`,
+        `Đưa vật chứng cho ${secondaryName} và bàn đường đi.`,
+        `Show ${secondaryName} the evidence and discuss how to proceed.`,
       ),
-      step(
-        2,
-        'choice',
-        'choice',
-        `choice_ch${padded}_main_03_approach`,
-        1,
-        `Chọn lối tiếp cận: cứng rắn hoặc khéo léo.`,
-        `Pick the approach: hard line or soft hand.`,
-      ),
+      {
+        ...step(
+          2,
+          'choice',
+          'choice',
+          `choice_ch${padded}_main_03_approach`,
+          1,
+          'Chọn cách ngươi muốn tiến hành.',
+          'Choose how you wish to proceed.',
+        ),
+        choiceOptions: story.approaches,
+      },
     ],
     rewards: {
       linhThach: Math.floor(baseRewardLinhThach * 0.55),
@@ -416,8 +434,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Chọn cách tiếp cận quyết định khắc hoạ NPC và affinity về sau.`,
-    loreSummaryEn: `The chosen approach colors NPCs and downstream affinity.`,
+    loreSummaryVi: story.decision[0],
+    loreSummaryEn: story.decision[1],
   };
 
   const q4: Phase33QuestDef = {
@@ -425,10 +443,10 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'main',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `${t.mainTitleVi} — Bí cảnh`,
-    titleEn: `${t.mainTitleEn} — Story Dungeon`,
-    descriptionVi: `Vào bí cảnh ${t.storyDungeon}, tiếp cận trận pháp chính.`,
-    descriptionEn: `Enter ${t.storyDungeon} and reach the core array.`,
+    titleVi: `${t.mainTitleVi} — Vượt thử thách`,
+    titleEn: `${t.mainTitleEn} — The Trial`,
+    descriptionVi: story.trial[0],
+    descriptionEn: story.trial[1],
     giverNpcKey: t.primaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -443,8 +461,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'dungeon',
         t.storyDungeon,
         1,
-        `Hoàn thành bí cảnh ${t.storyDungeon}.`,
-        `Clear story dungeon ${t.storyDungeon}.`,
+        story.trial[0],
+        story.trial[1],
       ),
     ],
     rewards: {
@@ -459,8 +477,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Bí cảnh chính của chap — phần hành động chính tuyến.`,
-    loreSummaryEn: `Main story dungeon — primary action beat.`,
+    loreSummaryVi: story.trial[0],
+    loreSummaryEn: story.trial[1],
   };
 
   const q5: Phase33QuestDef = {
@@ -468,10 +486,10 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'main',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `${t.mainTitleVi} — Đoạn kết`,
+    titleVi: `${t.mainTitleVi} — Hồi kết`,
     titleEn: `${t.mainTitleEn} — Climax`,
-    descriptionVi: `Hạ ${t.boss}, đóng cờ kết chương ${t.chapNumber}.`,
-    descriptionEn: `Defeat ${t.boss} and set the Chapter ${t.chapNumber} clear flag.`,
+    descriptionVi: `Đã tới chỗ đối thủ giữ lối. ${story.trial[0]}`,
+    descriptionEn: `The last opponent bars the way. ${story.trial[1]}`,
     giverNpcKey: t.primaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -486,8 +504,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'boss',
         t.boss,
         1,
-        `Đánh bại ${t.boss}.`,
-        `Defeat ${t.boss}.`,
+        'Thắng trận cuối cùng.',
+        'Win the final battle.',
       ),
       step(
         2,
@@ -495,8 +513,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
         'flag',
         t.storyFlagCleared,
         1,
-        `Ghi nhận chương đã đóng.`,
-        `Set the chapter clear flag.`,
+        'Ghi lại kết quả trận cuối vào hành trình.',
+        'Record the outcome of the final battle in your journal.',
       ),
     ],
     rewards: {
@@ -512,8 +530,8 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Kết chương: hạ boss, set cờ clear, mở chap sau.`,
-    loreSummaryEn: `Chapter climax: boss down, clear flag set, next chapter unlocks.`,
+    loreSummaryVi: story.payoff[0],
+    loreSummaryEn: story.payoff[1],
   };
 
   /* ── Phase 33.0B — extra main beats q6..q16 (post-boss aftermath → next chapter seed). ── */
@@ -544,14 +562,15 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
       kind: 'main',
       chapKey: t.chapKey,
       volumeKey: t.volumeKey,
-      titleVi: `${t.mainTitleVi} — ${titleViSuffix}`,
-      titleEn: `${t.mainTitleEn} — ${titleEnSuffix}`,
+      titleVi: `${t.mainTitleVi} — Dư âm: ${titleViSuffix}`,
+      titleEn: `${t.mainTitleEn} — Aftermath: ${titleEnSuffix}`,
       descriptionVi: descVi,
       descriptionEn: descEn,
       giverNpcKey: giverNpc,
       requiredRealmKey: t.realmKey,
       requiredRealmOrder: t.realmOrder,
       prerequisiteQuestKey: prereqKey,
+      optionalChapterReflection: true,
       requiredStoryFlags: [t.storyFlagIntro],
       requiredAffinityNpcKey: null,
       requiredAffinityScore: null,
@@ -582,194 +601,194 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const q6 = mkExtraMain(
     6,
-    'Hậu sự',
-    'Aftermath',
-    `Sau khi hạ ${t.boss}, ${t.primaryNpc} cần dọn ${t.region} kẻo tàn dư còn nuôi mưu.`,
-    `After ${t.boss} falls, ${t.primaryNpc} insists on clearing ${t.region} before remnants regroup.`,
+    'Đường cho người trở lại',
+    'A Road Back',
+    `${story.payoff[0]} ${primaryName} nhờ ngươi trở lại dọn lối cho những người đến sau.`,
+    `${story.payoff[1]} ${primaryName} asks you to clear the way for those coming back.`,
     t.primaryNpc,
     `q_ch${padded}_main_05`,
     [
-      step(1, 'kill', 'monster', t.monster, 4, `Dẹp đám ${t.monster} tản binh.`, `Mop up scattered ${t.monster}.`),
+      step(1, 'kill', 'monster', t.monster, 4, 'Dẹp những kẻ cản lối về.', 'Clear the foes blocking the return road.'),
       step(2, 'collect', 'item', t.collectItem, 1, `Lượm tang vật còn sót.`, `Pick up the last evidence.`),
-      step(3, 'flag_set', 'flag', flagAftermath, 1, `Đóng cờ hậu sự.`, `Close the aftermath flag.`),
+      step(3, 'flag_set', 'flag', flagAftermath, 1, 'Đánh dấu đoạn đường đã thông.', 'Mark the reopened stretch.'),
     ],
     0.55,
     [{ npcKey: t.primaryNpc, delta: 2 }],
     flagAftermath,
-    `Hậu sự sau boss — dọn region, mở đường tâm tư cho NPC chính.`,
-    `Aftermath sweep — clears the region and opens the primary NPC's reflection arc.`,
+    'Chỗ người ta từng tránh nay có đường đi lại.',
+    'People can return to a place they once had to avoid.',
   );
 
   const q7 = mkExtraMain(
     7,
     'Tâm ma thoáng hiện',
     'Inner Demon Glimpse',
-    `${t.primaryNpc} nhận ra một bóng tâm ma soi qua thiên kiếp Chap ${t.chapNumber} — cần quyết định nuốt hay dồn lại.`,
-    `${t.primaryNpc} senses an inner demon casting through the Chap ${t.chapNumber} tribulation — swallow it or seal it.`,
+    `${primaryName} thấy một ý nghĩ cũ quay lại mỗi lần nhắc đến trận vừa qua. Hãy nghe ông kể trước khi quyết định giữ nó cho riêng mình hay nhờ một người cùng gánh.`,
+    `${primaryName} sees an old thought return whenever the battle is mentioned. Hear its story before deciding whether to carry it alone or ask someone to share it.`,
     t.primaryNpc,
     `q_ch${padded}_main_06`,
     [
-      step(1, 'talk', 'npc', t.primaryNpc, 1, `Hỏi ${t.primaryNpc} về bóng tâm ma.`, `Ask ${t.primaryNpc} about the demon.`),
-      step(2, 'choice', 'choice', `choice_ch${padded}_main_07_demon`, 1, `Chọn nuốt tâm ma hay dồn ấn.`, `Swallow the demon or seal it.`),
-      step(3, 'flag_set', 'flag', flagInnerTested, 1, `Đóng cờ tâm ma đã thử.`, `Set the inner-demon-tested flag.`),
+      step(1, 'talk', 'npc', t.primaryNpc, 1, `Nghe ${primaryName} kể điều còn vướng lại.`, `Hear what is still troubling ${primaryName}.`),
+      step(2, 'choice', 'choice', `choice_ch${padded}_main_07_demon`, 1, 'Chọn cách đối diện với ý nghĩ cũ.', 'Choose how to face the old thought.'),
+      step(3, 'flag_set', 'flag', flagInnerTested, 1, 'Ghi lại điều ngươi đã chọn giữ.', 'Record what you chose to carry.'),
     ],
     0.5,
     [{ npcKey: t.primaryNpc, delta: 3 }],
     flagInnerTested,
-    `Choice tâm ma — ảnh hưởng affinity và mở hidden tâm cảnh về sau.`,
-    `Inner demon choice — colors affinity and opens a later hidden mind dungeon.`,
+    'Một ý nghĩ từ trận vừa qua vẫn còn cần lời giải.',
+    'A thought from the battle still asks for an answer.',
   );
 
   const q8 = mkExtraMain(
     8,
     'Đồng đạo thử lửa',
     'Ally Trial',
-    `${t.secondaryNpc} đề nghị thử lửa cùng nhau ở ${t.region} để củng cố đạo tâm trước chương sau.`,
-    `${t.secondaryNpc} proposes a joint trial at ${t.region} to firm up daoist resolve for the chapters ahead.`,
+    `${secondaryName} đề nghị quay lại chỗ dấu vết được tìm thấy. Cùng đi để xem còn ai bị bỏ lại sau lần trước.`,
+    `${secondaryName} proposes returning to where you found the trail. Go together and see whether anyone was left behind.`,
     t.secondaryNpc,
     `q_ch${padded}_main_07`,
     [
-      step(1, 'explore', 'region', t.region, 1, `Khảo sát ${t.region} cùng ${t.secondaryNpc}.`, `Sweep ${t.region} with ${t.secondaryNpc}.`),
-      step(2, 'kill', 'monster', t.monster, 5, `Dẹp ${t.monster} canh phục.`, `Defeat lurking ${t.monster}.`),
+      step(1, 'explore', 'region', t.region, 1, `Khảo sát lối cũ cùng ${secondaryName}.`, `Survey the old path with ${secondaryName}.`),
+      step(2, 'kill', 'monster', t.monster, 5, 'Dẹp đám đang phục bên đường.', 'Defeat the foes waiting in ambush.'),
       step(3, 'collect', 'item', t.collectItem, 1, `Lượm vật tế đạo.`, `Pick a daoist token.`),
     ],
     0.55,
     [{ npcKey: t.secondaryNpc, delta: 4 }],
     null,
-    `Đồng hành side beat — khắc hoạ tình thân ${t.secondaryNpc}.`,
-    `Joint trial — deepens the bond with ${t.secondaryNpc}.`,
+    'Hai người mang về một dấu vết mà lần trước chưa ai kịp nhìn.',
+    'Two companions bring back a trace neither had time to see before.',
   );
 
   const q9 = mkExtraMain(
     9,
     'Xung đột tông môn',
     'Sect Dispute',
-    `Một tông môn nhỏ tại ${t.region} tranh chấp với người của ${t.primaryNpc}; cần phán xét nhanh.`,
-    `A minor sect at ${t.region} clashes with ${t.primaryNpc}'s people; a swift verdict is needed.`,
+    `Hai nhóm đều nhận mình có quyền giữ lối vừa mở. ${primaryName} mời ngươi nghe ai đã tới đó và họ đang bảo vệ điều gì.`,
+    `Two groups claim the reopened road. ${primaryName} asks you to hear who came to it and what they were protecting.`,
     t.primaryNpc,
     `q_ch${padded}_main_08`,
     [
-      step(1, 'talk', 'npc', t.primaryNpc, 1, `Nghe trình bày từ ${t.primaryNpc}.`, `Take ${t.primaryNpc}'s brief.`),
+      step(1, 'talk', 'npc', t.primaryNpc, 1, `Nghe ${primaryName} thuật lại lời hai bên.`, `Hear ${primaryName}'s account of both claims.`),
       step(2, 'kill', 'monster', t.monster, 3, `Trấn áp đám hộ vệ tông môn nhỏ.`, `Put down the minor sect guards.`),
-      step(3, 'choice', 'choice', `choice_ch${padded}_main_09_sect`, 1, `Tha hay diệt tông môn nhỏ.`, `Spare or annihilate the minor sect.`),
-      step(4, 'flag_set', 'flag', flagSectDispute, 1, `Đóng cờ phán xét.`, `Lock the verdict flag.`),
+      step(3, 'choice', 'choice', `choice_ch${padded}_main_09_sect`, 1, 'Chọn cách phân trách nhiệm giữ lối.', 'Decide who will be responsible for the road.'),
+      step(4, 'flag_set', 'flag', flagSectDispute, 1, 'Ghi lời phân xử cho hai bên cùng biết.', 'Write the decision where both sides can read it.'),
     ],
     0.6,
     [{ npcKey: t.primaryNpc, delta: 3 }],
     flagSectDispute,
-    `Xung đột phân nhánh — quyết định ảnh hưởng faction state ở chapter sau.`,
-    `Sect dispute branch — the verdict echoes in later faction state.`,
+    'Trận đã qua, người trong vùng còn phải chia phần việc để giữ lối mở.',
+    'The battle is over, and the people who live here still need to share the work of keeping the road open.',
   );
 
   const q10 = mkExtraMain(
     10,
     'Bí mật địa phương',
     'Local Secret',
-    `${t.hiddenNpc} chỉ một cánh cửa giấu trong ${t.region} — chỉ mở khi đã hạ ${t.boss}.`,
-    `${t.hiddenNpc} hints at a hidden door in ${t.region} — only after ${t.boss} falls.`,
+    `${witnessName} biết một lối người ta từng dùng khi đường chính đóng. Một dấu còn sót có thể chỉ vì sao họ bỏ lối ấy.`,
+    `${witnessName} knows a passage used when the main road was closed. A surviving mark may show why it was abandoned.`,
     t.hiddenNpc,
     `q_ch${padded}_main_09`,
     [
-      step(1, 'explore', 'region', t.region, 1, `Theo dấu ${t.hiddenNpc}.`, `Follow ${t.hiddenNpc}'s trail.`),
+      step(1, 'explore', 'region', t.region, 1, `Tìm lối mà ${witnessName} đã chỉ.`, `Find the passage ${witnessName} pointed out.`),
       step(2, 'collect', 'item', t.collectItem, 1, `Mở khoá chứng vật.`, `Lift the key token.`),
-      step(3, 'flag_set', 'flag', flagSecretDoor, 1, `Đóng cờ cánh cửa bí.`, `Lock the secret door flag.`),
+      step(3, 'flag_set', 'flag', flagSecretDoor, 1, 'Ghi vị trí lối khuất.', 'Record the hidden passage.'),
     ],
     0.55,
     [{ npcKey: t.hiddenNpc, delta: 4 }],
     flagSecretDoor,
-    `Bí mật địa phương — mở tuyến hidden phụ về sau (hidden_02).`,
-    `Local secret — opens a later hidden branch (hidden_02).`,
+    'Dấu ở lối cũ xác nhận từng có một đường khác.',
+    'A mark on the old passage confirms that there used to be another way.',
   );
 
   const q11 = mkExtraMain(
     11,
     'Pháp bảo phế tích',
     'Dharma Treasure Ruin',
-    `${t.secondaryNpc} cho hay có pháp bảo cũ tại ${t.region} — tìm trước khi thế lực phụ thừa cơ.`,
-    `${t.secondaryNpc} reports a derelict dharma treasure in ${t.region} — recover it before a minor faction does.`,
+    `${secondaryName} nhớ một pháp bảo vỡ từng được dùng ở lối khuất. Thu lại các mảnh để biết nó phục vụ người đi đường thế nào.`,
+    `${secondaryName} remembers a broken treasure once used on the hidden path. Recover the pieces to learn what it did for travelers.`,
     t.secondaryNpc,
     `q_ch${padded}_main_10`,
     [
       step(1, 'collect', 'item', t.collectItem, 2, `Thu hồi pháp bảo lõi.`, `Recover the core relic.`),
-      step(2, 'talk', 'npc', t.secondaryNpc, 1, `Bàn giao cho ${t.secondaryNpc}.`, `Hand off to ${t.secondaryNpc}.`),
+      step(2, 'talk', 'npc', t.secondaryNpc, 1, `Đưa các mảnh cho ${secondaryName} đối chiếu.`, `Bring the pieces to ${secondaryName} for comparison.`),
     ],
     0.55,
     [{ npcKey: t.secondaryNpc, delta: 3 }],
     null,
-    `Pháp bảo cũ — gắn lore Quyển ${t.volumeKey.includes('ii_') ? 'II' : t.volumeKey.includes('iii_') ? 'III' : 'IV'}.`,
-    `Dharma ruin — ties into the volume's lore.`,
+    'Các mảnh ghép lại thành dụng cụ giúp người qua lối khuất tìm phương hướng.',
+    'The pieces form a tool that guided people through the hidden passage.',
   );
 
   const q12 = mkExtraMain(
     12,
     'Trận pháp Ngũ Hành',
     'Five Elements Array',
-    `Trận pháp Ngũ Hành phía sau ${t.region} bất ổn — cần kích lại để giữ mạch tiên.`,
-    `The Five Elements array behind ${t.region} flickers — re-attune it to keep the vein stable.`,
+    'Dấu trên pháp bảo chỉ năm điểm chắn đường. Hãy kiểm tra trận Ngũ Hành ở lối khuất trước khi người địa phương dùng lại.',
+    'The treasure marks five obstructions. Inspect the Five Elements array on the hidden path before local people use it again.',
     t.primaryNpc,
     `q_ch${padded}_main_11`,
     [
       step(1, 'kill', 'monster', t.monster, 4, `Diệt yêu thú phá trận.`, `Slay array-breakers.`),
       step(2, 'explore', 'region', t.region, 1, `Đi đủ năm cửa Ngũ Hành.`, `Walk all five element gates.`),
-      step(3, 'flag_set', 'flag', flagFiveElements, 1, `Đóng cờ Ngũ Hành.`, `Lock the Five Elements flag.`),
+      step(3, 'flag_set', 'flag', flagFiveElements, 1, 'Xác nhận các cửa thông suốt.', 'Confirm that each gate is passable.'),
     ],
     0.55,
     [{ npcKey: t.primaryNpc, delta: 2 }],
     flagFiveElements,
-    `Trận pháp Ngũ Hành — beat gameplay khác main boss.`,
-    `Five elements array — a non-boss gameplay beat.`,
+    'Các điểm từng làm người đi lạc đã có dấu đường.',
+    'The points that once misled travelers now have markers.',
   );
 
   const q13 = mkExtraMain(
     13,
     'Cứu trợ điều tra',
     'Relief Investigation',
-    `Một tu sĩ tán tu kêu cứu ở ${t.region}; ${t.primaryNpc} bảo điều tra trước khi rút.`,
-    `A wandering cultivator cries for help at ${t.region}; ${t.primaryNpc} insists on a quick probe first.`,
+    'Người thử lối vừa thông nghe tiếng kêu từ phía ngoài trận. Có người bị thương và một dấu vết cho thấy vì sao họ chọn đường đó.',
+    'The first traveler hears a cry beyond the array. Someone is hurt, and there is a clue to why they took that road.',
     t.primaryNpc,
     `q_ch${padded}_main_12`,
     [
-      step(1, 'talk', 'npc', t.hiddenNpc, 1, `Nghe lời chứng từ ${t.hiddenNpc}.`, `Hear the witness at ${t.hiddenNpc}.`),
+      step(1, 'talk', 'npc', t.hiddenNpc, 1, `Nghe ${witnessName} kể vị trí phát tiếng kêu.`, `Ask ${witnessName} where the cry came from.`),
       step(2, 'explore', 'region', t.region, 1, `Lần hiện trường.`, `Survey the site.`),
       step(3, 'choice', 'choice', `choice_ch${padded}_main_13_aid`, 1, `Cứu rồi điều tra hay điều tra rồi cứu.`, `Save then probe or probe then save.`),
     ],
     0.5,
     [{ npcKey: t.hiddenNpc, delta: 3 }],
     null,
-    `Cứu trợ + điều tra — beat đạo đức nhỏ trong chap.`,
-    `Aid + probe — a small moral beat in the chapter.`,
+    'Lời người được tìm thấy giúp giải thích vì sao lối mới cần thêm một trạm nghỉ.',
+    'The rescued traveler’s story explains why the reopened road needs a resting place.',
   );
 
   const q14 = mkExtraMain(
     14,
     'Đạo tâm thử thách',
     'Dao Heart Trial',
-    `${t.primaryNpc} hỏi: kết chap rồi, đạo tâm có vững không? Một thử thách nhỏ chứng minh.`,
-    `${t.primaryNpc} asks: with the chapter closed, does your dao heart hold? A small trial proves it.`,
+    `${primaryName} hỏi ngươi còn muốn giữ điều gì sau khi người địa phương có thể tự đi lại. Hãy cân lời đáp theo những gì ngươi đã chứng kiến.`,
+    `${primaryName} asks what you still wish to protect after the locals can travel on their own. Answer with what you witnessed in mind.`,
     t.primaryNpc,
     `q_ch${padded}_main_13`,
     [
       step(1, 'choice', 'choice', `choice_ch${padded}_main_14_resolve`, 1, `Đối mặt câu hỏi đạo tâm.`, `Face the dao heart question.`),
-      step(2, 'flag_set', 'flag', `flag_ch${padded}_dao_heart`, 1, `Đóng cờ đạo tâm.`, `Lock the dao heart flag.`),
+      step(2, 'flag_set', 'flag', `flag_ch${padded}_dao_heart`, 1, 'Ghi lại câu trả lời của mình.', 'Write down your answer.'),
     ],
     0.5,
     [{ npcKey: t.primaryNpc, delta: 4 }],
     `flag_ch${padded}_dao_heart`,
-    `Choice đạo tâm — tăng affinity primary, mở dialog node mới.`,
-    `Dao heart choice — boosts primary affinity, opens a new dialogue node.`,
+    'Một câu trả lời dành cho chính mình sau khi việc trước mắt đã xong.',
+    'An answer to yourself after the immediate work is done.',
   );
 
   const q15 = mkExtraMain(
     15,
     'Tôn sư đàm đạo',
     'Master Council',
-    `Trước khi rời ${t.region}, ${t.secondaryNpc} thỉnh ${t.primaryNpc} đàm đạo về cảnh giới sau.`,
-    `Before leaving ${t.region}, ${t.secondaryNpc} invites ${t.primaryNpc} to discuss the next realm.`,
+    `${secondaryName} muốn nghe ${primaryName} nhớ gì về lần mở lối. Hai người đã đứng ở hai phía lúc việc ấy xảy ra.`,
+    `${secondaryName} wants to hear what ${primaryName} remembers of the road opening. They were on opposite sides when it happened.`,
     t.secondaryNpc,
     `q_ch${padded}_main_14`,
     [
-      step(1, 'talk', 'npc', t.primaryNpc, 1, `Đàm đạo cùng ${t.primaryNpc}.`, `Council with ${t.primaryNpc}.`),
-      step(2, 'talk', 'npc', t.secondaryNpc, 1, `Đối thoại sâu với ${t.secondaryNpc}.`, `Deeper exchange with ${t.secondaryNpc}.`),
+      step(1, 'talk', 'npc', t.primaryNpc, 1, `Nghe ký ức của ${primaryName}.`, `Hear what ${primaryName} remembers.`),
+      step(2, 'talk', 'npc', t.secondaryNpc, 1, `Nghe ký ức của ${secondaryName}.`, `Hear what ${secondaryName} remembers.`),
     ],
     0.5,
     [
@@ -777,27 +796,27 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
       { npcKey: t.secondaryNpc, delta: 3 },
     ],
     null,
-    `Đàm đạo — beat nhịp chậm, tăng affinity đôi và mở dialogue.`,
-    `Council — slow beat, double affinity boost and dialogue opener.`,
+    'Hai lời kể bổ sung những điều mỗi người không thấy được.',
+    'Two accounts fill in what each person could not see.',
   );
 
   const q16 = mkExtraMain(
     16,
-    'Mở mạch chương sau',
-    'Next Chapter Seed',
-    `${t.primaryNpc} đặt một mảnh tin nhỏ — đó là hạt mầm dẫn vào chương ${t.chapNumber + 1}.`,
-    `${t.primaryNpc} leaves a small clue — the seed for Chapter ${t.chapNumber + 1}.`,
+    'Lời gửi lại',
+    'A Parting Word',
+    story.handoff[0],
+    story.handoff[1],
     t.primaryNpc,
     `q_ch${padded}_main_15`,
     [
       step(1, 'talk', 'npc', t.primaryNpc, 1, `Nhận lời gửi gắm.`, `Take the parting word.`),
-      step(2, 'flag_set', 'flag', flagNextSeed, 1, `Đóng cờ mở mạch.`, `Lock the seed flag.`),
+      step(2, 'flag_set', 'flag', flagNextSeed, 1, 'Lưu lời gửi gắm vào hành trình.', 'Keep the parting words in your journal.'),
     ],
     0.5,
     [{ npcKey: t.primaryNpc, delta: 3 }],
     flagNextSeed,
-    `Mở mạch — seed flag cho chương sau (UNWIRED tới Phase 33.1 runtime).`,
-    `Chapter seed flag — UNWIRED to runtime until Phase 33.1.`,
+    story.handoff[0],
+    story.handoff[1],
   );
 
   return [q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q16];
@@ -806,6 +825,9 @@ function mainQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
   const cap = REWARD_CAP[t.rewardPolicyKey];
   const padded = String(t.chapNumber).padStart(2, '0');
+  const primaryName = nameOfNpc(t.primaryNpc);
+  const secondaryName = nameOfNpc(t.secondaryNpc);
+  const witnessName = nameOfNpc(t.hiddenNpc);
 
   function side(
     seq: number,
@@ -822,8 +844,8 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
       kind: 'side',
       chapKey: t.chapKey,
       volumeKey: t.volumeKey,
-      titleVi,
-      titleEn,
+      titleVi: `${t.mainTitleVi} — ${titleVi}`,
+      titleEn: `${t.mainTitleEn} — ${titleEn}`,
       descriptionVi: descVi,
       descriptionEn: descEn,
       giverNpcKey: giverNpc,
@@ -850,32 +872,32 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
       weeklyCap: null,
       hiddenTriggerHintVi: null,
       hiddenTriggerHintEn: null,
-      loreSummaryVi: `Side quest đào sâu NPC / địa điểm trong Chap ${t.chapNumber}.`,
-      loreSummaryEn: `Side quest deepening an NPC or location in Chapter ${t.chapNumber}.`,
+      loreSummaryVi: descVi,
+      loreSummaryEn: descEn,
     };
   }
 
   const s1 = side(
     1,
-    `Chap ${t.chapNumber} — Việc của ${t.primaryNpc}`,
-    `Chapter ${t.chapNumber} — Errand for ${t.primaryNpc}`,
+    'Dẹp lối cho người qua',
+    'A Path for Travelers',
     t.primaryNpc,
-    `Giúp ${t.primaryNpc} xử việc phụ liên quan đến ${t.region}.`,
-    `Help ${t.primaryNpc} with a side matter at ${t.region}.`,
+    `${primaryName} nghe người đi đường báo có đám chặn lối. Hãy hỏi họ bị giữ ở đâu rồi dẹp đường.`,
+    `${primaryName} has heard from travelers waylaid on the road. Find out where they were stopped and clear the route.`,
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: 'Nghe yêu cầu.', descriptionEn: 'Get the brief.' },
-      { id: 'step_2', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 4, descriptionVi: `Dọn ${t.monster}.`, descriptionEn: `Clear ${t.monster}.` },
+      { id: 'step_2', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 4, descriptionVi: 'Dẹp những kẻ chặn lối.', descriptionEn: 'Defeat the foes blocking the road.' },
     ],
     [{ npcKey: t.primaryNpc, delta: 4 }],
   );
 
   const s2 = side(
     2,
-    `Chap ${t.chapNumber} — Tâm sự với ${t.secondaryNpc}`,
-    `Chapter ${t.chapNumber} — Counsel with ${t.secondaryNpc}`,
+    `Tâm sự với ${secondaryName}`,
+    `A Word with ${secondaryName}`,
     t.secondaryNpc,
-    `${t.secondaryNpc} có chuyện riêng — lắng nghe và đóng cờ tâm trạng.`,
-    `${t.secondaryNpc} has a personal matter — listen and lock the mood flag.`,
+    `${secondaryName} muốn kể vì sao đã chọn đứng lại khi việc vừa xảy ra. Nghe hết rồi hãy đáp lời.`,
+    `${secondaryName} wants to tell you why they chose to stay when trouble began. Hear them out before you answer.`,
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.secondaryNpc, count: 1, descriptionVi: 'Lắng nghe.', descriptionEn: 'Listen.' },
       { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_side_02_mood`, count: 1, descriptionVi: 'Chọn cách phản hồi.', descriptionEn: 'Pick a response.' },
@@ -885,13 +907,13 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const s3 = side(
     3,
-    `Chap ${t.chapNumber} — Người trong cuộc`,
-    `Chapter ${t.chapNumber} — Insider`,
+    'Người trong cuộc',
+    'An Eyewitness',
     t.hiddenNpc,
-    `${t.hiddenNpc} đề cập một vụ việc bên lề ${t.region} — quyết định ảnh hưởng affinity về sau.`,
-    `${t.hiddenNpc} brings up a side matter near ${t.region} — your choice ripples in affinity later.`,
+    `${witnessName} thấy một dấu vết nằm ngoài đường điều tra. Mang vật chứng về để đối chiếu với lời kể.`,
+    `${witnessName} noticed a trace outside the investigation route. Bring back the evidence to check against the account.`,
     [
-      { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: `Khảo sát ${t.region}.`, descriptionEn: `Survey ${t.region}.` },
+      { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Khảo sát nơi nhân chứng đã chỉ.', descriptionEn: 'Survey the ground the witness pointed out.' },
       { id: 'step_2', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Lấy vật chứng.', descriptionEn: 'Take evidence.' },
       { id: 'step_3', kind: 'talk', targetType: 'npc', targetId: t.hiddenNpc, count: 1, descriptionVi: 'Báo cáo.', descriptionEn: 'Report.' },
     ],
@@ -902,13 +924,13 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const s4 = side(
     4,
-    `Chap ${t.chapNumber} — Trợ đan cho ${t.secondaryNpc}`,
-    `Chapter ${t.chapNumber} — Alchemy Aid for ${t.secondaryNpc}`,
+    'Mẫu vật để thử',
+    'Samples for a Test',
     t.secondaryNpc,
-    `${t.secondaryNpc} đang luyện đan, cần nguyên liệu từ ${t.region}.`,
-    `${t.secondaryNpc} is brewing a pill and needs material from ${t.region}.`,
+    `${secondaryName} cần thử vài mẫu vật trước khi cho phép người địa phương dùng nguồn đã tìm thấy.`,
+    `${secondaryName} needs to test several samples before clearing the local source for use.`,
     [
-      { id: 'step_1', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 3, descriptionVi: 'Lấy nguyên liệu đan.', descriptionEn: 'Gather alchemy material.' },
+      { id: 'step_1', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 3, descriptionVi: 'Thu mẫu để kiểm tra.', descriptionEn: 'Gather samples for examination.' },
       { id: 'step_2', kind: 'talk', targetType: 'npc', targetId: t.secondaryNpc, count: 1, descriptionVi: 'Giao liệu.', descriptionEn: 'Deliver.' },
     ],
     [{ npcKey: t.secondaryNpc, delta: 3 }],
@@ -916,13 +938,13 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const s5 = side(
     5,
-    `Chap ${t.chapNumber} — Lệch trận pháp`,
-    `Chapter ${t.chapNumber} — Formation Mishap`,
+    'Lệch trận pháp',
+    'The Drifting Array',
     t.primaryNpc,
-    `Trận pháp phụ tại ${t.region} lệch nhịp — phải sửa nhanh.`,
-    `An auxiliary array at ${t.region} drifts — fix it before it cracks.`,
+    'Trận dẫn đường bị lệch nhịp. Tìm chỗ neo và mang vật làm lệch trận ra khỏi đường đi.',
+    'The guiding array has drifted. Find its anchor and remove whatever pulled it off course.',
     [
-      { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Trứ ngụ tại trận tâm.', descriptionEn: 'Stand at the array core.' },
+      { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Tới chỗ neo trận.', descriptionEn: 'Find the array anchor.' },
       { id: 'step_2', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 3, descriptionVi: 'Dẹp phá trận.', descriptionEn: 'Slay array breakers.' },
       { id: 'step_3', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Lấy đá định trận.', descriptionEn: 'Recover the anchor stone.' },
     ],
@@ -931,11 +953,11 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const s6 = side(
     6,
-    `Chap ${t.chapNumber} — Tuần tra tông môn`,
-    `Chapter ${t.chapNumber} — Sect Patrol`,
+    'Tuần tra đường ngoài',
+    'Patrol the Outer Road',
     t.primaryNpc,
-    `${t.primaryNpc} nhờ bạn tuần tra vòng ${t.region} để giữ trật tự.`,
-    `${t.primaryNpc} asks you to patrol ${t.region} to keep order.`,
+    `${primaryName} nhờ ngươi dẹp đám đang đuổi người khỏi lối vòng.`,
+    `${primaryName} asks you to clear the foes driving travelers off the outer road.`,
     [
       { id: 'step_1', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 6, descriptionVi: 'Tuần tra diệt yêu.', descriptionEn: 'Patrol and slay.' },
     ],
@@ -944,54 +966,54 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const s7 = side(
     7,
-    `Chap ${t.chapNumber} — Gặt lộc tiên thức`,
-    `Chapter ${t.chapNumber} — Gathering Run`,
+    'Phần để dành',
+    'A Share to Set Aside',
     t.hiddenNpc,
-    `${t.hiddenNpc} cần thu gỗm lộc tiên thức xung quanh ${t.region}.`,
-    `${t.hiddenNpc} needs to gather immortal foodstuff around ${t.region}.`,
+    `${witnessName} thu gom những phần vật liệu còn dùng được để dành cho người sửa đường.`,
+    `${witnessName} is gathering usable material for the road repairers.`,
     [
-      { id: 'step_1', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 5, descriptionVi: 'Gặt lộc.', descriptionEn: 'Harvest the bounty.' },
-      { id: 'step_2', kind: 'talk', targetType: 'npc', targetId: t.hiddenNpc, count: 1, descriptionVi: 'Giao lệ.', descriptionEn: 'Hand off.' },
+      { id: 'step_1', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 5, descriptionVi: 'Thu vật liệu còn dùng được.', descriptionEn: 'Gather usable material.' },
+      { id: 'step_2', kind: 'talk', targetType: 'npc', targetId: t.hiddenNpc, count: 1, descriptionVi: 'Giao vật liệu.', descriptionEn: 'Hand over the material.' },
     ],
     [{ npcKey: t.hiddenNpc, delta: 3 }],
   );
 
   const s8 = side(
     8,
-    `Chap ${t.chapNumber} — Thuần phục yêu thú`,
-    `Chapter ${t.chapNumber} — Beast Tamer`,
+    'Lối về cho thú lạc',
+    'A Way Back for Strays',
     t.secondaryNpc,
-    `Một yêu thú hiển nhân tính ở ${t.region} — ${t.secondaryNpc} muốn thử thuần phục.`,
-    `A beast at ${t.region} shows wit — ${t.secondaryNpc} wants to try taming.`,
+    `${secondaryName} thấy một đàn thú đổi đường và đẩy người khỏi lối. Dọn đàn đang tràn tới, rồi bàn cách dẫn số còn lại ra khỏi đường người qua.`,
+    `${secondaryName} sees a pack stray and drive people off the path. Stop the beasts coming through, then discuss steering the rest clear of travelers.`,
     [
-      { id: 'step_1', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 2, descriptionVi: 'Làm suy yếu yêu thú lãnh đạo.', descriptionEn: 'Weaken the leader beast.' },
-      { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_side_08_tame`, count: 1, descriptionVi: 'Thuần phục hay diệt.', descriptionEn: 'Tame or slay.' },
+      { id: 'step_1', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 2, descriptionVi: 'Chặn những con đang tràn qua.', descriptionEn: 'Stop the beasts crossing the path.' },
+      { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_side_08_tame`, count: 1, descriptionVi: 'Chọn cách dẫn đàn còn lại đi vòng.', descriptionEn: 'Choose how to lead the rest away.' },
     ],
     [{ npcKey: t.secondaryNpc, delta: 4 }],
   );
 
   const s9 = side(
     9,
-    `Chap ${t.chapNumber} — Truy lùng lời đồn`,
-    `Chapter ${t.chapNumber} — Rumour Tracker`,
+    'Lần theo lời đồn',
+    'Following a Rumor',
     t.primaryNpc,
-    `Một lời đồn đen tối lan khắp ${t.region} — truy vết mà dập.`,
-    `A dark rumour circles ${t.region} — trace it and quench it.`,
+    'Người trong vùng nghe hai chuyện khác nhau về cùng một dấu vết. Tìm nơi câu chuyện bắt đầu và nghe người tận mắt thấy.',
+    'Two stories about the same trace are circulating. Find where the account began and hear the person who saw it.',
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: 'Nghe đầu mối.', descriptionEn: 'Take the lead.' },
       { id: 'step_2', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Lần dấu.', descriptionEn: 'Track the source.' },
-      { id: 'step_3', kind: 'talk', targetType: 'npc', targetId: t.hiddenNpc, count: 1, descriptionVi: 'Buộc người tụ lời đồn nhận.', descriptionEn: 'Confront the source.' },
+      { id: 'step_3', kind: 'talk', targetType: 'npc', targetId: t.hiddenNpc, count: 1, descriptionVi: 'Nghe người tận mắt chứng kiến.', descriptionEn: 'Hear the eyewitness.' },
     ],
     [{ npcKey: t.primaryNpc, delta: 3 }],
   );
 
   const s10 = side(
     10,
-    `Chap ${t.chapNumber} — Thư pháp cổ nghiên`,
-    `Chapter ${t.chapNumber} — Old Scripture`,
+    'Đọc nét chữ cũ',
+    'Reading the Old Script',
     t.hiddenNpc,
-    `${t.hiddenNpc} tìm được một đoạn thư pháp cổ ở ${t.region}; cần dịch.`,
-    `${t.hiddenNpc} found old script fragments at ${t.region}; help translate.`,
+    `${witnessName} tìm được một nét chữ thiếu phần cuối. Ghép các mảnh rồi bàn xem ai cần đọc bản chép.`,
+    `${witnessName} found an inscription with its ending missing. Fit the pieces together and discuss who needs to read the copy.`,
     [
       { id: 'step_1', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 2, descriptionVi: 'Lấy đủ mảnh thư.', descriptionEn: 'Gather all fragments.' },
       { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_side_10_translate`, count: 1, descriptionVi: 'Dịch ẩn hay công khai.', descriptionEn: 'Translate quietly or publicly.' },
@@ -1001,20 +1023,52 @@ function sideQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
 
   const s11 = side(
     11,
-    `Chap ${t.chapNumber} — Hộ tống đoàn buôn`,
-    `Chapter ${t.chapNumber} — Escort Caravan`,
+    'Hộ tống đoàn buôn',
+    'Escort the Caravan',
     t.primaryNpc,
-    `Một đoàn buôn nhỏ đi ngang ${t.region} mong cửu đợ — ${t.primaryNpc} nhận.`,
-    `A small caravan crosses ${t.region} — ${t.primaryNpc} accepts the escort.`,
+    `Một đoàn buôn nhỏ cần đưa hàng qua lối có người chặn. ${primaryName} đợi tin khi họ tới nơi.`,
+    `A small caravan needs to move its goods through a blocked passage. ${primaryName} awaits word of its arrival.`,
     [
       { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Hộ tống đoàn.', descriptionEn: 'Escort the caravan.' },
       { id: 'step_2', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 4, descriptionVi: 'Dẹp kẻ cướp.', descriptionEn: 'Defeat bandits.' },
-      { id: 'step_3', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: 'Báo cáo kết thuán.', descriptionEn: 'Report safe passage.' },
+      { id: 'step_3', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: 'Báo tin đoàn buôn đã tới nơi.', descriptionEn: 'Report the caravan’s safe arrival.' },
     ],
     [{ npcKey: t.primaryNpc, delta: 3 }],
   );
 
-  return [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11];
+  const story = phase33ChapterStory(t.chapKey);
+  const epilogue: Phase33QuestDef = {
+    questKey: `q_ch${padded}_side_12`,
+    kind: 'side',
+    chapKey: t.chapKey,
+    volumeKey: t.volumeKey,
+    titleVi: story.side.title[0],
+    titleEn: story.side.title[1],
+    descriptionVi: story.side.setup[0],
+    descriptionEn: story.side.setup[1],
+    giverNpcKey: t.primaryNpc,
+    requiredRealmKey: t.realmKey,
+    requiredRealmOrder: t.realmOrder,
+    prerequisiteQuestKey: `q_ch${padded}_main_05`,
+    requiredStoryFlags: [t.storyFlagCleared],
+    requiredAffinityNpcKey: null,
+    requiredAffinityScore: null,
+    steps: [
+      { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: `Hỏi ${primaryName} muốn giúp ai.`, descriptionEn: `Ask ${primaryName} who needs help.` },
+      { id: 'step_2', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: story.side.visit[0], descriptionEn: story.side.visit[1] },
+      { id: 'step_3', kind: 'talk', targetType: 'npc', targetId: t.secondaryNpc, count: 1, descriptionVi: `Báo điều ngươi tìm thấy cho ${secondaryName}.`, descriptionEn: `Tell ${secondaryName} what you found.` },
+    ],
+    rewards: { storyFlags: [`flag_ch${padded}_side_resolution`] },
+    rewardPolicyKey: t.rewardPolicyKey,
+    dailyCap: null,
+    weeklyCap: null,
+    hiddenTriggerHintVi: null,
+    hiddenTriggerHintEn: null,
+    loreSummaryVi: story.side.resolution[0],
+    loreSummaryEn: story.side.resolution[1],
+  };
+
+  return [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, epilogue];
 }
 
 function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
@@ -1023,6 +1077,9 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
   const tierMult = tierMultiplierFor(t.realmOrder);
   const branchBudget = Math.min(cap.branch, Math.floor(cap.branch * tierMult));
   const expBudget = Math.min(cap.exp, Math.floor(cap.exp * 0.16 * tierMult));
+  const primaryName = nameOfNpc(t.primaryNpc);
+  const secondaryName = nameOfNpc(t.secondaryNpc);
+  const witnessName = nameOfNpc(t.hiddenNpc);
 
   function branch(
     seq: number,
@@ -1033,7 +1090,6 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
     giverNpc: string,
     affinityNpc: string,
     affinityScore: number,
-    chainKey: string,
     steps: readonly Phase33QuestStepDef[],
     rewardFactor: number,
     extraAffinity: readonly Phase33AffinityDelta[],
@@ -1043,8 +1099,8 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
       kind: 'branch',
       chapKey: t.chapKey,
       volumeKey: t.volumeKey,
-      titleVi: `Chap ${t.chapNumber} — Nhánh: ${titleViSuffix}`,
-      titleEn: `Chapter ${t.chapNumber} — Branch: ${titleEnSuffix}`,
+      titleVi: `${t.mainTitleVi} — ${titleViSuffix}`,
+      titleEn: `${t.mainTitleEn} — ${titleEnSuffix}`,
       descriptionVi: descVi,
       descriptionEn: descEn,
       giverNpcKey: giverNpc,
@@ -1066,23 +1122,22 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
       rewardPolicyKey: t.rewardPolicyKey,
       dailyCap: null,
       weeklyCap: null,
-      hiddenTriggerHintVi: `Nhánh ${chainKey} mở khi affinity ${affinityNpc} ≥ ${affinityScore}.`,
-      hiddenTriggerHintEn: `Branch ${chainKey} opens when affinity with ${affinityNpc} reaches ${affinityScore}.`,
-      loreSummaryVi: `Branch chain ${chainKey} — nhánh phụ affinity-gated, không ảnh hưởng main plot.`,
-      loreSummaryEn: `Branch chain ${chainKey} — affinity-gated side path, no main plot impact.`,
+      hiddenTriggerHintVi: `Cần ${affinityScore} điểm thân thiết với ${nameOfNpc(affinityNpc)}.`,
+      hiddenTriggerHintEn: `Requires ${affinityScore} affinity with ${nameOfNpc(affinityNpc)}.`,
+      loreSummaryVi: descVi,
+      loreSummaryEn: descEn,
     };
   }
 
   const b1 = branch(
     1,
-    `Tâm giao nhỏ với ${t.primaryNpc}`,
-    `Small Bond with ${t.primaryNpc}`,
-    `Sẩn dịp sau boss, ${t.primaryNpc} ngỏ lời tâm giao sâu hơn.`,
-    `After the boss falls, ${t.primaryNpc} offers a deeper bond.`,
+    `Lời riêng của ${primaryName}`,
+    `A Word from ${primaryName}`,
+    `${primaryName} muốn kể điều đã giữ kín suốt trận vừa qua. Hãy nghe và chọn lời đáp của mình.`,
+    `${primaryName} wants to share something kept private through the battle. Hear it and choose your reply.`,
     t.primaryNpc,
     t.primaryNpc,
     20,
-    `branch_ch${padded}_primary_bond`,
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: 'Lắng nghe.', descriptionEn: 'Listen.' },
       { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_branch_01_bond`, count: 1, descriptionVi: 'Nhận lời hay giữ khoảng cách.', descriptionEn: 'Accept or keep distance.' },
@@ -1093,14 +1148,13 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
 
   const b2 = branch(
     2,
-    `Ẩn sư ${t.hiddenNpc} hé lộ`,
-    `Hidden Mentor ${t.hiddenNpc} Reveal`,
-    `${t.hiddenNpc} hạ màn nửa — tiết lộ đoạn công pháp phụ cho người đủ tình.`,
-    `${t.hiddenNpc} lowers their veil halfway — a side technique for those close enough.`,
+    `Bài học của ${witnessName}`,
+    `A Lesson from ${witnessName}`,
+    `${witnessName} chỉ ngươi một nguyên lý từng giúp họ thoát hiểm. Tìm một mẫu vật để thử xem phép ấy còn dùng được.`,
+    `${witnessName} shares a principle that once saved them. Find a sample to see if it still holds.`,
     t.hiddenNpc,
     t.hiddenNpc,
     25,
-    `branch_ch${padded}_hidden_mentor`,
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.hiddenNpc, count: 1, descriptionVi: 'Nghe giải.', descriptionEn: 'Take the teaching.' },
       { id: 'step_2', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Lấy vật chứng pháp.', descriptionEn: 'Take the proof token.' },
@@ -1111,14 +1165,13 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
 
   const b3 = branch(
     3,
-    `Thế lực phụ của ${t.secondaryNpc}`,
-    `Side Faction of ${t.secondaryNpc}`,
-    `${t.secondaryNpc} dung nạp một thế lực nhỏ — cần môi giới tin tưởng.`,
-    `${t.secondaryNpc} adopts a minor faction — needs a trusted broker.`,
+    'Gặp người bên kia lối',
+    'Across the Passage',
+    `${secondaryName} muốn nghe một nhóm từng bị gạt ra ngoài. Hãy gặp họ trước khi đứng ra nói cùng hai bên.`,
+    `${secondaryName} wants to hear a group once shut out. Meet them before you speak with both sides.`,
     t.secondaryNpc,
     t.secondaryNpc,
     22,
-    `branch_ch${padded}_secondary_faction`,
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.secondaryNpc, count: 1, descriptionVi: 'Nhận vai môi giới.', descriptionEn: 'Take the broker role.' },
       { id: 'step_2', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Gặp thế lực mới.', descriptionEn: 'Meet the minor faction.' },
@@ -1130,14 +1183,13 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
 
   const b4 = branch(
     4,
-    `Mở cửa hàng phụ với ${t.primaryNpc}`,
-    `Side Shop with ${t.primaryNpc}`,
-    `${t.primaryNpc} muốn mở cửa hàng nhỏ ở ${t.region} — cần số vốn khởi.`,
-    `${t.primaryNpc} opens a side shop at ${t.region} — needs seed capital.`,
+    'Quầy tiếp tế',
+    'A Supply Stall',
+    `${primaryName} đang gom vật liệu giúp người địa phương dựng lại quầy tiếp tế.`,
+    `${primaryName} is gathering materials to help the locals rebuild their supply stall.`,
     t.primaryNpc,
     t.primaryNpc,
     28,
-    `branch_ch${padded}_shop_unlock`,
     [
       { id: 'step_1', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 3, descriptionVi: 'Lấy nguyên liệu khởi.', descriptionEn: 'Gather starter materials.' },
       { id: 'step_2', kind: 'talk', targetType: 'npc', targetId: t.primaryNpc, count: 1, descriptionVi: 'Góp vốn.', descriptionEn: 'Invest.' },
@@ -1148,18 +1200,17 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
 
   const b5 = branch(
     5,
-    `Lựa chọn hậu quả với ${t.secondaryNpc}`,
-    `Echoed Choice with ${t.secondaryNpc}`,
-    `Một lựa chọn cũ cuốn lại — ${t.secondaryNpc} hỏi bạn có đổi không.`,
-    `An old choice returns — ${t.secondaryNpc} asks if you'd change it.`,
+    'Nếu được chọn lại',
+    'If You Chose Again',
+    `${secondaryName} hỏi ngươi sẽ làm gì nếu gặp lại người phải gánh hậu quả của lần quyết định trước.`,
+    `${secondaryName} asks what you would do if you met the person who bore the cost of your earlier decision.`,
     t.secondaryNpc,
     t.secondaryNpc,
     30,
-    `branch_ch${padded}_choice_echo`,
     [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.secondaryNpc, count: 1, descriptionVi: 'Đối thoại về lựa chọn cũ.', descriptionEn: 'Discuss the old choice.' },
       { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_branch_05_echo`, count: 1, descriptionVi: 'Giữ hay đổi.', descriptionEn: 'Hold or alter.' },
-      { id: 'step_3', kind: 'flag_set', targetType: 'flag', targetId: `flag_ch${padded}_branch_echo`, count: 1, descriptionVi: 'Đóng cờ hậu quả.', descriptionEn: 'Lock the echo flag.' },
+      { id: 'step_3', kind: 'flag_set', targetType: 'flag', targetId: `flag_ch${padded}_branch_echo`, count: 1, descriptionVi: 'Ghi lại câu trả lời của ngươi.', descriptionEn: 'Record your answer.' },
     ],
     0.7,
     [{ npcKey: t.secondaryNpc, delta: 5 }],
@@ -1167,19 +1218,18 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
 
   const b6 = branch(
     6,
-    `Tông môn phụ của ${t.hiddenNpc}`,
-    `Side Palace of ${t.hiddenNpc}`,
-    `${t.hiddenNpc} tiết lộ một tông môn phụ cũ ở ${t.region}, cần người tu sửa.`,
-    `${t.hiddenNpc} reveals a derelict side palace at ${t.region}; restoration needed.`,
+    'Mái che còn dùng được',
+    'A Shelter Worth Keeping',
+    `${witnessName} nhớ một mái nhà từng che người đi đường. Hãy xem chỗ ấy còn có thể sửa để đón người qua.`,
+    `${witnessName} remembers a roof that once sheltered travelers. See whether it can be repaired for people passing through.`,
     t.hiddenNpc,
     t.hiddenNpc,
     35,
-    `branch_ch${padded}_side_palace`,
     [
-      { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Thăm tông môn phế.', descriptionEn: 'Visit the abandoned palace.' },
+      { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Tìm mái nhà bỏ trống.', descriptionEn: 'Find the abandoned shelter.' },
       { id: 'step_2', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 3, descriptionVi: 'Xử tàn dư.', descriptionEn: 'Clear remnants.' },
-      { id: 'step_3', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Phục hồi bản tứ.', descriptionEn: 'Recover the founding crest.' },
-      { id: 'step_4', kind: 'flag_set', targetType: 'flag', targetId: `flag_ch${padded}_branch_palace`, count: 1, descriptionVi: 'Đóng cờ tông môn phụ.', descriptionEn: 'Lock the side palace flag.' },
+      { id: 'step_3', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Thu lại vật liệu còn nguyên.', descriptionEn: 'Recover the usable material.' },
+      { id: 'step_4', kind: 'flag_set', targetType: 'flag', targetId: `flag_ch${padded}_branch_palace`, count: 1, descriptionVi: 'Ghi điều cần sửa trước khi dùng lại.', descriptionEn: 'Mark what needs repair before it reopens.' },
     ],
     0.8,
     [{ npcKey: t.hiddenNpc, delta: 6 }],
@@ -1191,16 +1241,18 @@ function branchQuestsFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] 
 function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
   const cap = REWARD_CAP[t.rewardPolicyKey];
   const padded = String(t.chapNumber).padStart(2, '0');
+  const confidantName = nameOfNpc(t.affinityNpcForHidden);
+  const witnessName = nameOfNpc(t.hiddenNpc);
 
   const hidden: Phase33QuestDef = {
     questKey: `q_ch${padded}_hidden_01`,
     kind: 'hidden',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `Cơ duyên Chap ${t.chapNumber} — Bóng cũ`,
-    titleEn: `Karma Chap ${t.chapNumber} — Old Shadow`,
-    descriptionVi: `Khi affinity ${t.affinityNpcForHidden} đủ ${t.affinityScore}+, một tuyến ẩn hé lộ.`,
-    descriptionEn: `When affinity with ${t.affinityNpcForHidden} reaches ${t.affinityScore}+, a hidden route opens.`,
+    titleVi: `${t.mainTitleVi} — Bóng cũ`,
+    titleEn: `${t.mainTitleEn} — An Old Shadow`,
+    descriptionVi: `${confidantName} trao một dấu hiệu để tìm lại vật đã cất đi. Hãy nghe chuyện của nó rồi bàn với người trao dấu xem ai có thể biết.`,
+    descriptionEn: `${confidantName} passes you a clue to something long put away. Hear its story and discuss who else may know it.`,
     giverNpcKey: t.affinityNpcForHidden,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -1212,7 +1264,7 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
       { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Đi theo manh mối bóng cũ.', descriptionEn: 'Follow the old shadow.' },
       { id: 'step_2', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Lấy vật ký ức.', descriptionEn: 'Recover memory token.' },
       { id: 'step_3', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_hidden_01_truth`, count: 1, descriptionVi: 'Chọn nói thật hay giấu kín.', descriptionEn: 'Reveal or conceal the truth.' },
-      { id: 'step_4', kind: 'flag_set', targetType: 'flag', targetId: t.storyFlagHidden, count: 1, descriptionVi: 'Đóng cờ tuyến ẩn.', descriptionEn: 'Set the hidden route flag.' },
+      { id: 'step_4', kind: 'flag_set', targetType: 'flag', targetId: t.storyFlagHidden, count: 1, descriptionVi: 'Cất lời kể ở chỗ đã hẹn.', descriptionEn: 'Keep the account where you agreed.' },
     ],
     rewards: {
       linhThach: cap.hidden,
@@ -1227,8 +1279,8 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: t.hiddenHintVi,
     hiddenTriggerHintEn: t.hiddenHintEn,
-    loreSummaryVi: `Cơ duyên Chap ${t.chapNumber} — gắn affinity và mở mảnh ký ức.`,
-    loreSummaryEn: `Chapter ${t.chapNumber} karma — affinity gated memory shard.`,
+    loreSummaryVi: t.hiddenHintVi,
+    loreSummaryEn: t.hiddenHintEn,
   };
 
   /* ── Phase 33.0B — extra hidden h2 (flag gate) + h3 (double gate). ── */
@@ -1247,10 +1299,10 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'hidden',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `Cơ duyên Chap ${t.chapNumber} — Cánh cửa bí`,
-    titleEn: `Karma Chap ${t.chapNumber} — Secret Door`,
-    descriptionVi: `Cánh cửa bí mật tại ${t.region} chỉ mở khi đã hậu sự sạch và bí mật địa phương đã hé lộ.`,
-    descriptionEn: `The secret door at ${t.region} opens only after aftermath is done and the local secret is exposed.`,
+    titleVi: `${t.mainTitleVi} — Cánh cửa bí`,
+    titleEn: `${t.mainTitleEn} — The Hidden Door`,
+    descriptionVi: `${witnessName} đã tìm được chỗ lối khuất khép lại. Qua đó để xem người đi trước để gì cạnh cửa.`,
+    descriptionEn: `${witnessName} has found where the hidden passage closed. Follow it to see what earlier travelers left by the door.`,
     giverNpcKey: t.hiddenNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -1261,7 +1313,7 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     steps: [
       { id: 'step_1', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Tới cánh cửa bí.', descriptionEn: 'Approach the secret door.' },
       { id: 'step_2', kind: 'collect', targetType: 'item', targetId: t.collectItem, count: 1, descriptionVi: 'Lấy chìa khoá ẩn.', descriptionEn: 'Take the hidden key.' },
-      { id: 'step_3', kind: 'flag_set', targetType: 'flag', targetId: flagSecondaryWitness, count: 1, descriptionVi: 'Đóng cờ chứng kiến phụ.', descriptionEn: 'Set the witness flag.' },
+      { id: 'step_3', kind: 'flag_set', targetType: 'flag', targetId: flagSecondaryWitness, count: 1, descriptionVi: 'Ghi lời của người đã qua cửa.', descriptionEn: 'Record the testimony of someone who used the door.' },
     ],
     rewards: {
       linhThach: hiddenBudget,
@@ -1274,10 +1326,10 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     rewardPolicyKey: t.rewardPolicyKey,
     dailyCap: null,
     weeklyCap: null,
-    hiddenTriggerHintVi: `Hậu sự sạch + bí mật địa phương + thân ${t.hiddenNpc} mới mở.`,
-    hiddenTriggerHintEn: `Open only after aftermath cleared, local secret exposed, and close to ${t.hiddenNpc}.`,
-    loreSummaryVi: `Hidden 2 — flag gate kép, mở dialogue node ẩn cho NPC ${t.hiddenNpc}.`,
-    loreSummaryEn: `Hidden 2 — double flag gate, opens a hidden dialogue node for ${t.hiddenNpc}.`,
+    hiddenTriggerHintVi: `Tìm lối khuất trong Dư âm và có ${Math.max(20, t.affinityScore - 10)} điểm thân thiết với ${witnessName}.`,
+    hiddenTriggerHintEn: `Find the hidden passage in the aftermath and reach ${Math.max(20, t.affinityScore - 10)} affinity with ${witnessName}.`,
+    loreSummaryVi: 'Sau cánh cửa có dấu của một người còn nhớ đường cũ.',
+    loreSummaryEn: 'Beyond the door is a trace left by someone who still remembers the old road.',
   };
 
   const hidden3: Phase33QuestDef = {
@@ -1285,10 +1337,10 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'hidden',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `Cơ duyên Chap ${t.chapNumber} — Mảnh ký ức vọng`,
-    titleEn: `Karma Chap ${t.chapNumber} — Echoed Memory`,
-    descriptionVi: `Khi tâm ma đã thử và đạo tâm vững, một mảnh ký ức của ${t.affinityNpcForHidden} vọng lại.`,
-    descriptionEn: `Once the inner demon is tested and the dao heart holds, ${t.affinityNpcForHidden}'s memory echoes back.`,
+    titleVi: `${t.mainTitleVi} — Một ký ức trở lại`,
+    titleEn: `${t.mainTitleEn} — A Memory Returns`,
+    descriptionVi: `${confidantName} nhớ một đoạn từng muốn quên. Hãy nghe họ nói hết rồi chọn cách giữ hoặc bỏ bản ghi.`,
+    descriptionEn: `${confidantName} recalls a moment they once wished to forget. Listen to the end before choosing how to keep or let go of the account.`,
     giverNpcKey: t.affinityNpcForHidden,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -1299,7 +1351,7 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     steps: [
       { id: 'step_1', kind: 'talk', targetType: 'npc', targetId: t.affinityNpcForHidden, count: 1, descriptionVi: 'Nghe ký ức.', descriptionEn: 'Hear the echo.' },
       { id: 'step_2', kind: 'choice', targetType: 'choice', targetId: `choice_ch${padded}_hidden_03_echo`, count: 1, descriptionVi: 'Lựa chọn lưu hay xoá.', descriptionEn: 'Keep or erase.' },
-      { id: 'step_3', kind: 'flag_set', targetType: 'flag', targetId: flagEchoedMemory, count: 1, descriptionVi: 'Đóng cờ ký ức vọng.', descriptionEn: 'Lock the echoed memory flag.' },
+      { id: 'step_3', kind: 'flag_set', targetType: 'flag', targetId: flagEchoedMemory, count: 1, descriptionVi: 'Ghi điều hai người đã thống nhất.', descriptionEn: 'Record what you agreed together.' },
     ],
     rewards: {
       linhThach: Math.min(cap.hidden, Math.floor(hiddenBudget * 0.95)),
@@ -1312,10 +1364,10 @@ function hiddenQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     rewardPolicyKey: t.rewardPolicyKey,
     dailyCap: null,
     weeklyCap: null,
-    hiddenTriggerHintVi: `Cần tâm ma đã thử + đạo tâm vững + affinity ${t.affinityNpcForHidden} cao.`,
-    hiddenTriggerHintEn: `Needs inner demon tested + dao heart held + high affinity with ${t.affinityNpcForHidden}.`,
-    loreSummaryVi: `Hidden 3 — gate sâu nhất, mở mảnh ký ức bản nguyên cho ${t.affinityNpcForHidden}.`,
-    loreSummaryEn: `Hidden 3 — deepest gate, unveils a memory shard for ${t.affinityNpcForHidden}.`,
+    hiddenTriggerHintVi: `Hoàn thành Đạo tâm thử thách trong Dư âm và có ${t.affinityScore + 5} điểm thân thiết với ${confidantName}.`,
+    hiddenTriggerHintEn: `Finish the Dao Heart Trial in the aftermath and reach ${t.affinityScore + 5} affinity with ${confidantName}.`,
+    loreSummaryVi: `${confidantName} có thể kể lại ký ức theo cách mình muốn.`,
+    loreSummaryEn: `${confidantName} can tell the story on their own terms.`,
   };
 
   return [hidden, hidden2, hidden3];
@@ -1330,10 +1382,10 @@ function dailyQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'daily',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `Chap ${t.chapNumber} — Tuần tra hằng ngày`,
-    titleEn: `Chapter ${t.chapNumber} — Daily Patrol`,
-    descriptionVi: `Sau khi clear chap, quét ${t.region} một vòng để duy trì trật tự.`,
-    descriptionEn: `After clearing the chapter, sweep ${t.region} to keep order.`,
+    titleVi: `${t.mainTitleVi} — Tuần tra hằng ngày`,
+    titleEn: `${t.mainTitleEn} — Daily Patrol`,
+    descriptionVi: 'Những người trở lại cần một lối đi an toàn. Dẹp các mối nguy trên đường và đi hết một vòng tuần tra.',
+    descriptionEn: 'People returning need safe passage. Clear the hazards on the road and complete one patrol.',
     giverNpcKey: t.secondaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -1342,7 +1394,7 @@ function dailyQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     requiredAffinityNpcKey: null,
     requiredAffinityScore: null,
     steps: [
-      { id: 'step_1', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 5, descriptionVi: `Dẹp ${t.monster}.`, descriptionEn: `Clear ${t.monster}.` },
+      { id: 'step_1', kind: 'kill', targetType: 'monster', targetId: t.monster, count: 5, descriptionVi: 'Dẹp những kẻ chặn lối.', descriptionEn: 'Defeat the foes blocking the road.' },
       { id: 'step_2', kind: 'explore', targetType: 'region', targetId: t.region, count: 1, descriptionVi: 'Tuần tra một vòng.', descriptionEn: 'Patrol once.' },
     ],
     rewards: {
@@ -1356,8 +1408,8 @@ function dailyQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: null,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Daily lặp lại — cap 1 lần/ngày để giữ kinh tế.`,
-    loreSummaryEn: `Daily repeatable — cap 1/day to preserve economy.`,
+    loreSummaryVi: 'Người giữ đường xác nhận lại lối đi mỗi ngày.',
+    loreSummaryEn: 'The roadkeepers check the passage each day.',
   };
 
   return [daily];
@@ -1372,10 +1424,10 @@ function weeklyQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     kind: 'weekly',
     chapKey: t.chapKey,
     volumeKey: t.volumeKey,
-    titleVi: `Chap ${t.chapNumber} — Tuần lễ thanh tẩy`,
-    titleEn: `Chapter ${t.chapNumber} — Weekly Cleanse`,
-    descriptionVi: `Tuần lễ: hạ trùm phụ ${t.boss} tái xuất ở ${t.region} (giảm sức mạnh).`,
-    descriptionEn: `Weekly: defeat a weakened replay of ${t.boss} at ${t.region}.`,
+    titleVi: `${t.mainTitleVi} — Vọng trận hằng tuần`,
+    titleEn: `${t.mainTitleEn} — Weekly Battle Echo`,
+    descriptionVi: 'Dấu lực từ trận cũ tụ lại mỗi tuần. Vượt cuộc so tài tái hiện để giữ lối đi yên ổn.',
+    descriptionEn: 'Traces of the old battle gather each week. Win a reenactment to keep the way safe.',
     giverNpcKey: t.primaryNpc,
     requiredRealmKey: t.realmKey,
     requiredRealmOrder: t.realmOrder,
@@ -1384,7 +1436,7 @@ function weeklyQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     requiredAffinityNpcKey: null,
     requiredAffinityScore: null,
     steps: [
-      { id: 'step_1', kind: 'boss_defeat', targetType: 'boss', targetId: t.boss, count: 1, descriptionVi: `Đánh bại ${t.boss} (chế độ tuần lễ).`, descriptionEn: `Defeat ${t.boss} (weekly replay).` },
+      { id: 'step_1', kind: 'boss_defeat', targetType: 'boss', targetId: t.boss, count: 1, descriptionVi: 'Thắng trận tái hiện trong tuần.', descriptionEn: 'Win the weekly reenactment.' },
     ],
     rewards: {
       linhThach: cap.weekly,
@@ -1397,8 +1449,8 @@ function weeklyQuestFor(t: Phase33ChapterTemplate): readonly Phase33QuestDef[] {
     weeklyCap: 1,
     hiddenTriggerHintVi: null,
     hiddenTriggerHintEn: null,
-    loreSummaryVi: `Weekly lặp lại — cap 1 lần/tuần, không drop top tier.`,
-    loreSummaryEn: `Weekly repeatable — cap 1/week, no top-tier drops.`,
+    loreSummaryVi: 'Tiếng vọng của trận cũ có thể được hóa giải mỗi tuần.',
+    loreSummaryEn: 'The echo of the old battle can be put to rest each week.',
   };
 
   return [weekly];
@@ -1424,8 +1476,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_thien_kiep_tan_anh',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_thien_kiep_tinh_hoa',
-    mainTitleVi: 'Chap 9 — Cửu Trọng Thiên Kiếp',
-    mainTitleEn: 'Chap 9 — Nine-Layer Tribulation',
+    mainTitleVi: 'Cửu Trọng Thiên Kiếp',
+    mainTitleEn: 'Nine-Layer Tribulation',
     hiddenHintVi: 'Khi Hàn Dạ đủ tin cậy, đêm trước thiên kiếp sẽ hé lộ một bóng cũ.',
     hiddenHintEn: 'When Hàn Dạ trusts you enough, the eve of tribulation reveals an old shadow.',
     storyFlagIntro: 'flag_ch09_intro',
@@ -1451,8 +1503,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_phi_thang_ky_uc',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_doan_xich',
-    mainTitleVi: 'Chap 10 — Phi Thăng Doanh',
-    mainTitleEn: 'Chap 10 — Ascension Camp',
+    mainTitleVi: 'Phi Thăng Doanh',
+    mainTitleEn: 'Ascension Camp',
     hiddenHintVi: 'Lục Bình giữ một mảnh xích cũ — đủ thân, hỏi sẽ kể.',
     hiddenHintEn: 'Lục Bình keeps an old chain shard — close enough, ask and she speaks.',
     storyFlagIntro: 'flag_ch10_intro',
@@ -1478,8 +1530,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_tien_thu_minh_uoc',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_tien_mach_tinh_hoa',
-    mainTitleVi: 'Chap 11 — Tiểu Tiên Mạch',
-    mainTitleEn: 'Chap 11 — Minor Immortal Vein',
+    mainTitleVi: 'Tiểu Tiên Mạch',
+    mainTitleEn: 'Minor Immortal Vein',
     hiddenHintVi: 'Tô Nguyệt Ly đọc được tâm tư tiên thú — đủ thân, đàm có thể thay diệt.',
     hiddenHintEn: 'Tô Nguyệt Ly reads the beast’s heart — close enough, parley replaces kill.',
     storyFlagIntro: 'flag_ch11_intro',
@@ -1505,8 +1557,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_van_kim_lenh',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_thien_mon_tinh',
-    mainTitleVi: 'Chap 12 — Thiên Môn',
-    mainTitleEn: 'Chap 12 — Heavenly Gate',
+    mainTitleVi: 'Thiên Môn',
+    mainTitleEn: 'Heavenly Gate',
     hiddenHintVi: 'Vạn Kim Nương biết một tuyến luồn qua thuế Tiên Đình — cần affinity đủ.',
     hiddenHintEn: 'Vạn Kim Nương knows a route around the Tiên Đình tax — affinity required.',
     storyFlagIntro: 'flag_ch12_intro',
@@ -1532,8 +1584,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_dao_to_tan_anh_dau',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_thu_kho_tinh',
-    mainTitleVi: 'Chap 13 — Sử Sách',
-    mainTitleEn: 'Chap 13 — Histories Erased',
+    mainTitleVi: 'Sử Sách',
+    mainTitleEn: 'Histories Erased',
     hiddenHintVi: 'Hoa Thiên Đạo Tổ Tàn Ảnh đáp lời nếu ý chí Hoa Thiên đủ thuần.',
     hiddenHintEn: 'The Hoa Thiên Patriarch remnant answers when Hoa Thiên will is pure.',
     storyFlagIntro: 'flag_ch13_intro',
@@ -1559,8 +1611,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_kim_than_co_chu',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_kim_than_tinh',
-    mainTitleVi: 'Chap 14 — Kim Thân',
-    mainTitleEn: 'Chap 14 — Golden Body',
+    mainTitleVi: 'Kim Thân',
+    mainTitleEn: 'Golden Body',
     hiddenHintVi: 'Hàn Dạ giữ một câu chú khắc giáp cũ — affinity cao thì đưa.',
     hiddenHintEn: 'Hàn Dạ keeps an old armor incantation — high affinity, she hands it over.',
     storyFlagIntro: 'flag_ch14_intro',
@@ -1586,8 +1638,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_thai_at_phap_linh_chuc',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_thai_at_tinh',
-    mainTitleVi: 'Chap 15 — Thái Ất Pháp',
-    mainTitleEn: 'Chap 15 — Tai Yi Law',
+    mainTitleVi: 'Thái Ất Pháp',
+    mainTitleEn: 'Tai Yi Law',
     hiddenHintVi: 'Tô Nguyệt Ly nghe pháp tắc nguyên thủy — đủ affinity, dẫn đường đi sâu.',
     hiddenHintEn: 'Tô Nguyệt Ly hears primal law — enough affinity, she guides the deep route.',
     storyFlagIntro: 'flag_ch15_intro',
@@ -1613,8 +1665,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_huyet_la_sat_chuc',
     dailyRewardItem: 'reward_item_tien_thach_so',
     weeklyRewardItem: 'reward_item_dai_la_tinh',
-    mainTitleVi: 'Chap 16 — Đại La Đạo Quả',
-    mainTitleEn: 'Chap 16 — Da Luo Dao Fruit',
+    mainTitleVi: 'Đại La Đạo Quả',
+    mainTitleEn: 'Da Luo Dao Fruit',
     hiddenHintVi: 'Huyết La Sát chọn phe quyết liệt — affinity đủ, hé tin về Bạch Đế Tử.',
     hiddenHintEn: 'Huyết La Sát picks sides hard — enough affinity, she names Bạch Đế Tử’s tells.',
     storyFlagIntro: 'flag_ch16_intro',
@@ -1641,8 +1693,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_tam_niem_co_kinh',
     dailyRewardItem: 'reward_item_chuan_thanh_thach',
     weeklyRewardItem: 'reward_item_tam_niem_tinh',
-    mainTitleVi: 'Chap 17 — Trảm Tam Niệm',
-    mainTitleEn: 'Chap 17 — Sever Three Thoughts',
+    mainTitleVi: 'Trảm Tam Niệm',
+    mainTitleEn: 'Sever Three Thoughts',
     hiddenHintVi: 'Hàn Dạ đã từng trảm sai một niệm — affinity đủ, cô kể vết sẹo cũ.',
     hiddenHintEn: 'Hàn Dạ once cut wrong — enough affinity, she shows the old scar.',
     storyFlagIntro: 'flag_ch17_intro',
@@ -1668,8 +1720,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_tin_nguong_phan',
     dailyRewardItem: 'reward_item_chuan_thanh_thach',
     weeklyRewardItem: 'reward_item_thanh_nhan_tinh',
-    mainTitleVi: 'Chap 18 — Lập Đạo',
-    mainTitleEn: 'Chap 18 — Found a Dao',
+    mainTitleVi: 'Lập Đạo',
+    mainTitleEn: 'Found a Dao',
     hiddenHintVi: 'Tô Nguyệt Ly thấy tín ngưỡng có hai mặt — affinity đủ, hé route trả lại.',
     hiddenHintEn: 'Tô Nguyệt Ly sees faith as a coin — enough affinity, she opens the return route.',
     storyFlagIntro: 'flag_ch18_intro',
@@ -1695,8 +1747,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_hon_nguyen_co_kinh',
     dailyRewardItem: 'reward_item_chuan_thanh_thach',
     weeklyRewardItem: 'reward_item_hon_nguyen_tinh',
-    mainTitleVi: 'Chap 19 — Hỗn Nguyên',
-    mainTitleEn: 'Chap 19 — Primordial Sea',
+    mainTitleVi: 'Hỗn Nguyên',
+    mainTitleEn: 'Primordial Sea',
     hiddenHintVi: 'Hoa Thiên Đạo Tổ tàn ảnh có thể can dự nếu Đạo Liên đủ chín.',
     hiddenHintEn: 'The Patriarch remnant can mediate if the Dao Lotus is ripe enough.',
     storyFlagIntro: 'flag_ch19_intro',
@@ -1722,8 +1774,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_dao_vuc_chi_tam_an',
     dailyRewardItem: 'reward_item_chuan_thanh_thach',
     weeklyRewardItem: 'reward_item_dao_quan_tinh',
-    mainTitleVi: 'Chap 20 — Đạo Vực',
-    mainTitleEn: 'Chap 20 — Dao Domain',
+    mainTitleVi: 'Đạo Vực',
+    mainTitleEn: 'Dao Domain',
     hiddenHintVi: 'Đạo Vực Chi Tâm sống dậy khi quản trị Đạo Vực vừa nhân vừa luật.',
     hiddenHintEn: 'The Domain’s Heart awakens when rule is both humane and lawful.',
     storyFlagIntro: 'flag_ch20_intro',
@@ -1749,8 +1801,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_tich_thien_chan_kinh',
     dailyRewardItem: 'reward_item_chuan_thanh_thach',
     weeklyRewardItem: 'reward_item_thien_dao_tinh',
-    mainTitleVi: 'Chap 21 — Thiên Đạo',
-    mainTitleEn: 'Chap 21 — Heavenly Dao',
+    mainTitleVi: 'Thiên Đạo',
+    mainTitleEn: 'Heavenly Dao',
     hiddenHintVi: 'Khi affinity đủ, Tịch Thiên Thánh Sứ có thể tự lộ một sự thật khó nuốt.',
     hiddenHintEn: 'With enough affinity, the Tịch Thiên Saint Envoy reveals a bitter truth.',
     storyFlagIntro: 'flag_ch21_intro',
@@ -1777,8 +1829,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_ban_nguyen_co_kinh',
     dailyRewardItem: 'reward_item_ban_nguyen_thach',
     weeklyRewardItem: 'reward_item_ban_nguyen_tinh',
-    mainTitleVi: 'Chap 22 — Bản Nguyên Hải',
-    mainTitleEn: 'Chap 22 — Origin Sea',
+    mainTitleVi: 'Bản Nguyên Hải',
+    mainTitleEn: 'Origin Sea',
     hiddenHintVi: 'Hoa Thiên Đạo Tổ tàn ảnh thì thầm khi Đạo Liên hé nụ trong nước nguyên.',
     hiddenHintEn: 'The Patriarch remnant whispers when the Dao Lotus buds in primal water.',
     storyFlagIntro: 'flag_ch22_intro',
@@ -1804,8 +1856,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_huyen_huyen_chan_kinh',
     dailyRewardItem: 'reward_item_ban_nguyen_thach',
     weeklyRewardItem: 'reward_item_huyen_huyen_tinh',
-    mainTitleVi: 'Chap 23 — Huyền Huyền',
-    mainTitleEn: 'Chap 23 — Mystery Stele',
+    mainTitleVi: 'Huyền Huyền',
+    mainTitleEn: 'Mystery Stele',
     hiddenHintVi: 'Tô Nguyệt Ly thấy được vế sau câu khắc — affinity đủ, đọc giúp người chơi.',
     hiddenHintEn: 'Tô Nguyệt Ly sees the back of the inscription — close enough, she reads it for the player.',
     storyFlagIntro: 'flag_ch23_intro',
@@ -1831,8 +1883,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_vo_thuy_ky_uc',
     dailyRewardItem: 'reward_item_ban_nguyen_thach',
     weeklyRewardItem: 'reward_item_vo_thuy_tinh',
-    mainTitleVi: 'Chap 24 — Vô Thủy',
-    mainTitleEn: 'Chap 24 — No Beginning',
+    mainTitleVi: 'Vô Thủy',
+    mainTitleEn: 'No Beginning',
     hiddenHintVi: 'Mộc Thanh Y giữ một ký ức từ Thanh Khê — affinity đủ, cô chia sẻ phiên bản gốc.',
     hiddenHintEn: 'Mộc Thanh Y holds a Thanh Khê memory — high affinity, she shares the original take.',
     storyFlagIntro: 'flag_ch24_intro',
@@ -1858,8 +1910,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_tich_thien_lai_thu',
     dailyRewardItem: 'reward_item_ban_nguyen_thach',
     weeklyRewardItem: 'reward_item_vo_chung_tinh',
-    mainTitleVi: 'Chap 25 — Vô Chung',
-    mainTitleEn: 'Chap 25 — No Ending',
+    mainTitleVi: 'Vô Chung',
+    mainTitleEn: 'No Ending',
     hiddenHintVi: 'Tịch Thiên Thánh Sứ tương lai gửi thư cho người chơi — affinity đủ, mở ra.',
     hiddenHintEn: 'The future Saint Envoy sends the player a letter — enough affinity, it opens.',
     storyFlagIntro: 'flag_ch25_intro',
@@ -1885,8 +1937,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_hoa_thien_phuc_kinh',
     dailyRewardItem: 'reward_item_ban_nguyen_thach',
     weeklyRewardItem: 'reward_item_vinh_hang_tinh',
-    mainTitleVi: 'Chap 26 — Vĩnh Hằng',
-    mainTitleEn: 'Chap 26 — Eternity',
+    mainTitleVi: 'Vĩnh Hằng',
+    mainTitleEn: 'Eternity',
     hiddenHintVi: 'Hoa Thiên Đạo Tổ tàn ảnh sống dậy khi người chơi chọn route phục sinh.',
     hiddenHintEn: 'The Patriarch remnant awakens when the player picks the rebirth route.',
     storyFlagIntro: 'flag_ch26_intro',
@@ -1912,8 +1964,8 @@ const CHAPTER_TEMPLATES: readonly Phase33ChapterTemplate[] = [
     hiddenRewardItem: 'reward_item_tich_thien_van_co',
     dailyRewardItem: 'reward_item_ban_nguyen_thach',
     weeklyRewardItem: 'reward_item_hu_khong_tinh',
-    mainTitleVi: 'Chap 27 — Hư Không Chí Tôn',
-    mainTitleEn: 'Chap 27 — Void Sovereign',
+    mainTitleVi: 'Hư Không Chí Tôn',
+    mainTitleEn: 'Void Sovereign',
     hiddenHintVi: 'Khi Tịch Thiên Đạo Chủ tin người chơi đủ, đề nghị Tân Ước được hé lộ.',
     hiddenHintEn: 'When the Tịch Thiên Dao Master trusts the player enough, the New Pact is offered.',
     storyFlagIntro: 'flag_ch27_intro',

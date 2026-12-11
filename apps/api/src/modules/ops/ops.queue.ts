@@ -4,6 +4,8 @@
  * không cần thêm dep mới + tránh 2 character process chạy cron trùng.
  */
 export const OPS_QUEUE = 'ops';
+export const OPS_FINALIZE_AUCTIONS = 'finalize-auctions';
+export const OPS_AUCTION_INTERVAL_MS = 60_000;
 
 /**
  * Cách nhau 24h — đủ ít để không đè performance, đủ nhiều để giảm áp lực

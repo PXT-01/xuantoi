@@ -4,11 +4,13 @@ import {
   CoopBossRewardClaimStatus as PrismaCoopBossRewardClaimStatus,
   CoopBossStatus as PrismaCoopBossStatus,
   CurrencyKind,
+  type CoopBossRun,
   PartyStatus as PrismaPartyStatus,
   Prisma,
 } from '@prisma/client';
 import {
   COOP_BOSS_LIMITS,
+  COOP_ARENA_BOSS_KEY,
   applyLeechRiskDowngrade,
   bossByKey,
   buildCoopBossRunRefId,
@@ -18,6 +20,11 @@ import {
   clampContributionInput,
   computeContributionScore,
   computeCoopBossRewardTier,
+  computeBodyStatBonus,
+  getBodyRealmByKey,
+  type CoopArenaAction,
+  type CoopArenaState,
+  type CoopArenaView,
   type CoopBossContributionDto,
   type CoopBossContributionTier,
   type CoopBossContributionUpdatedBroadcastPayload,
@@ -38,6 +45,7 @@ import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { CoopRewardCapService } from '../coop-reward-cap/coop-reward-cap.service';
+import { emptyArena, playArenaTurn, startArena } from './coop-boss-arena';
 
 /**
  * Phase 20.2 — Co-op Boss / World Boss Party Contribution.
@@ -109,6 +117,9 @@ export type CoopBossErrorCode =
   | 'REWARD_ALREADY_CLAIMED'
   | 'RUN_NOT_FINISHED'
   | 'NO_CHARACTER'
+  | 'ARENA_ONLY'
+  | 'NOT_YOUR_TURN'
+  | 'LOW_HP'
   // Phase 20.3 — Co-op reward cap gate. Member chạm daily/weekly cap
   // → `claimReward` reject. Controller map về 409 Conflict.
   | 'DAILY_CAP_REACHED'
@@ -148,17 +159,17 @@ export class CoopBossService {
    * leader. Null = user không ở party active nào. Mirror logic
    * `PartyDungeonService.getActiveMembership`.
    */
-  private async getActiveMembership(userId: string): Promise<{
+  private async getActiveMembership(userId: string, db: Pick<Prisma.TransactionClient, 'party' | 'partyMember'> = this.prisma): Promise<{
     partyId: string;
     leaderUserId: string;
     isLeader: boolean;
   } | null> {
-    const m = await this.prisma.partyMember.findFirst({
+    const m = await db.partyMember.findFirst({
       where: { userId, leftAt: null },
       orderBy: { joinedAt: 'desc' },
     });
     if (!m) return null;
-    const party = await this.prisma.party.findUnique({
+    const party = await db.party.findUnique({
       where: { id: m.partyId },
       select: { id: true, leaderUserId: true, status: true },
     });
@@ -195,6 +206,7 @@ export class CoopBossService {
     resultSummaryJson: Prisma.JsonValue | null;
     createdAt: Date;
     updatedAt: Date;
+    arenaJson?: Prisma.JsonValue | null;
   }): CoopBossRunDto {
     return {
       id: r.id,
@@ -208,6 +220,7 @@ export class CoopBossService {
         (r.resultSummaryJson as Record<string, unknown> | null) ?? null,
       createdAt: r.createdAt.toISOString(),
       updatedAt: r.updatedAt.toISOString(),
+      ...(r.arenaJson ? { arenaMode: true as const } : {}),
     };
   }
 
@@ -294,6 +307,155 @@ export class CoopBossService {
   // ---------------------------------------------------------------------------
   // Reads
   // ---------------------------------------------------------------------------
+
+  private async lockRun(tx: Prisma.TransactionClient, id: string): Promise<CoopBossRun> {
+    await tx.$queryRaw`SELECT id FROM "CoopBossRun" WHERE id = ${id} FOR UPDATE`;
+    const run = await tx.coopBossRun.findUnique({ where: { id } });
+    if (!run) throw new CoopBossError('RUN_NOT_FOUND');
+    return run;
+  }
+
+  async getArena(userId: string, runId?: string): Promise<CoopArenaView> {
+    const membership = await this.getActiveMembership(userId);
+    const [current, pending, entries] = await Promise.all([
+      membership && !runId ? this.prisma.coopBossRun.findFirst({
+        where: { partyId: membership.partyId, status: { in: ['LOBBY', 'IN_PROGRESS'] } },
+        orderBy: { createdAt: 'desc' },
+      }) : null,
+      this.prisma.coopBossRewardClaim.findMany({ where: { userId, status: 'PENDING' }, select: { runId: true }, orderBy: { createdAt: 'desc' } }),
+      !runId ? this.prisma.coopBossParticipant.findMany({
+        where: { userId }, select: { runId: true }, orderBy: { joinedAt: 'desc' }, take: 50,
+      }) : [],
+    ]);
+    const run = runId
+      ? await this.prisma.coopBossRun.findUnique({ where: { id: runId } })
+      : current ?? await this.prisma.coopBossRun.findFirst({
+        where: { id: { in: entries.map((p) => p.runId) }, arenaJson: { not: Prisma.DbNull } },
+        orderBy: { createdAt: 'desc' },
+      });
+    const pendingArena = pending.length ? await this.prisma.coopBossRun.findMany({
+      where: { id: { in: pending.map((claim) => claim.runId) }, arenaJson: { not: Prisma.DbNull } },
+      select: { id: true },
+    }) : [];
+    const base = { inParty: Boolean(membership), leader: membership?.isLeader ?? false, pendingRunIds: pendingArena.map(({ id }) => id) };
+    if (!run) {
+      if (runId) throw new CoopBossError('RUN_NOT_FOUND');
+      return { ...base, run: null, arena: null, participants: [], myContribution: null, myReward: null, myRewardPreview: null };
+    }
+    const part = await this.prisma.coopBossParticipant.findUnique({ where: { runId_userId: { runId: run.id, userId } } });
+    if (!part && (!membership || membership.partyId !== run.partyId || (run.finishedAt && !membership.isLeader))) {
+      throw new CoopBossError('NOT_PARTY_MEMBER');
+    }
+    const [participants, contribution, reward] = await Promise.all([
+      this.listParticipantsForRun(run.id),
+      part ? this.prisma.coopBossContribution.findUnique({ where: { runId_participantId: { runId: run.id, participantId: part.id } } }) : null,
+      part ? this.prisma.coopBossRewardClaim.findUnique({ where: { runId_userId: { runId: run.id, userId } } }) : null,
+    ]);
+    return {
+      ...base, run: this.toRunDto(run), arena: run.arenaJson as unknown as CoopArenaState | null, participants,
+      myContribution: contribution ? this.toContributionDto(contribution) : null,
+      myReward: reward ? this.toRewardClaimDto(reward) : null,
+      myRewardPreview: null,
+    };
+  }
+
+  async createArena(userId: string): Promise<CoopArenaView> {
+    await this.createRun({ leaderUserId: userId, bossKey: COOP_ARENA_BOSS_KEY, arena: true });
+    return this.getArena(userId);
+  }
+
+  async arenaAction(input: { userId: string; runId: string; revision: number; action: CoopArenaAction }): Promise<CoopArenaView> {
+    const changed = await this.prisma.$transaction(async (tx) => {
+      const run = await this.lockRun(tx, input.runId);
+      if (!run.arenaJson) throw new CoopBossError('RUN_NOT_FOUND');
+      const state = run.arenaJson as unknown as CoopArenaState;
+      const membership = await this.getActiveMembership(input.userId, tx);
+      if (!membership || membership.partyId !== run.partyId) throw new CoopBossError('NOT_PARTY_MEMBER');
+      const part = await tx.coopBossParticipant.findUnique({ where: { runId_userId: { runId: run.id, userId: input.userId } } });
+      if ((!part || part.leftAt) && !(membership.isLeader && input.action === 'RETREAT')) {
+        throw new CoopBossError('PARTICIPANT_NOT_FOUND');
+      }
+      if (run.finishedAt || input.revision !== state.revision) return null;
+
+      if (input.action === 'START') {
+        if (!membership.isLeader) throw new CoopBossError('NOT_PARTY_LEADER');
+        if (run.status !== 'LOBBY') throw new CoopBossError('RUN_NOT_LOBBY');
+        const joined = await tx.coopBossParticipant.findMany({ where: { runId: run.id, leftAt: null }, orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }] });
+        const party = await tx.partyMember.findMany({ where: { partyId: membership.partyId, leftAt: null }, select: { userId: true } });
+        const activeUsers = new Set(party.map(({ userId }) => userId));
+        const active = joined.filter(({ userId }) => activeUsers.has(userId));
+        if (active.length < COOP_BOSS_LIMITS.minMembers) throw new CoopBossError('NOT_ENOUGH_MEMBERS');
+        const fighters = await Promise.all(active.map(async (member) => {
+          const character = await tx.character.findUnique({ where: { id: member.characterId } });
+          if (!character) throw new CoopBossError('NO_CHARACTER');
+          if (character.hp <= 0) throw new CoopBossError('LOW_HP');
+          const equipment = await this.inventory.equipBonus(character.id, tx);
+          const body = computeBodyStatBonus(getBodyRealmByKey(character.bodyRealmKey)?.order ?? 0, character.bodyStage);
+          const maxHp = character.hpMax + body.hpMax;
+          return {
+            userId: member.userId, hp: Math.min(character.hp, maxHp), maxHp,
+            attack: Math.max(1, character.power + equipment.atk + body.power), defense: equipment.def + body.def,
+          };
+        }));
+        await tx.coopBossRun.update({
+          where: { id: run.id }, data: {
+            status: 'IN_PROGRESS', startedAt: new Date(),
+            arenaJson: startArena(fighters, state.revision) as unknown as Prisma.InputJsonValue,
+          },
+        });
+        return { run, result: null };
+      }
+      if (run.status !== 'IN_PROGRESS') throw new CoopBossError('RUN_NOT_ACTIVE');
+      const expired = Date.now() - run.startedAt.getTime() >= COOP_BOSS_LIMITS.contributionWindowSeconds * 1000;
+      if (expired || input.action === 'RETREAT') {
+        if (!expired && !membership.isLeader) throw new CoopBossError('NOT_PARTY_LEADER');
+        const status = 'FAILED' as const;
+        await tx.coopBossRun.update({ where: { id: run.id }, data: { arenaJson: {
+          ...state, actorUserId: null, heavy: false, revision: state.revision + 1,
+        } as unknown as Prisma.InputJsonValue } });
+        return { run, status, result: await this.settleRun(tx, run, { result: status }) };
+      }
+      if (!part || state.actorUserId !== input.userId) throw new CoopBossError('NOT_YOUR_TURN');
+      const turn = playArenaTurn(state, input.action);
+      const previous = await tx.coopBossContribution.findUnique({ where: { runId_participantId: { runId: run.id, participantId: part.id } } });
+      const progress = {
+        damageDone: (previous?.damageDone ?? 0n) + BigInt(turn.damage),
+        supportScore: (previous?.supportScore ?? 0) + turn.support,
+        survivalSeconds: turn.seconds,
+        actionCount: (previous?.actionCount ?? 0) + 1,
+      };
+      const contribution = { ...progress, contributionScore: computeContributionScore(progress) };
+      await tx.coopBossContribution.upsert({
+        where: { runId_participantId: { runId: run.id, participantId: part.id } },
+        create: { runId: run.id, participantId: part.id, ...contribution }, update: contribution,
+      });
+      await tx.coopBossRun.update({ where: { id: run.id }, data: { arenaJson: turn.state as unknown as Prisma.InputJsonValue } });
+      if (!turn.result) return { run, result: null };
+      const status = turn.result;
+      if (status === 'CLEARED') {
+        const survivors = new Set(turn.state.fighters.filter((fighter) => fighter.hp > 0).map(({ userId }) => userId));
+        const members = await tx.partyMember.findMany({ where: { partyId: membership.partyId, leftAt: null }, select: { userId: true } });
+        const validUsers = new Set(members.map(({ userId }) => userId));
+        const roster = await tx.coopBossParticipant.findMany({ where: { runId: run.id, leftAt: null } });
+        for (const member of roster) {
+          if (!validUsers.has(member.userId)) {
+            await tx.coopBossParticipant.update({ where: { id: member.id }, data: { leftAt: new Date() } });
+            continue;
+          }
+          if (!survivors.has(member.userId)) continue;
+          const score = await tx.coopBossContribution.findUnique({ where: { runId_participantId: { runId: run.id, participantId: member.id } } });
+          if (!score) continue;
+          await tx.coopBossContribution.update({ where: { id: score.id }, data: {
+            survivalSeconds: turn.seconds, contributionScore: computeContributionScore({ ...score, survivalSeconds: turn.seconds }),
+          } });
+        }
+      }
+      return { run, status, result: await this.settleRun(tx, run, { result: status }) };
+    });
+    if (changed?.result && changed.status) await this.publishSettlement(changed.run, changed.status, changed.result);
+    else if (changed) void this.emitRunUpdated(input.runId);
+    return this.getArena(input.userId, input.runId);
+  }
 
   /**
    * Trả về current run + participant snapshot + caller's contribution
@@ -554,6 +716,7 @@ export class CoopBossService {
     leaderUserId: string;
     bossKey: string;
     worldBossEventId?: string | null;
+    arena?: boolean;
   }): Promise<MyCoopBossRunResponse> {
     if (!bossByKey(input.bossKey)) {
       throw new CoopBossError('INVALID_BOSS_KEY');
@@ -567,6 +730,10 @@ export class CoopBossService {
     if (!leaderCharId) throw new CoopBossError('NO_CHARACTER');
 
     const created = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Party" WHERE id = ${m.partyId} FOR UPDATE`;
+      const lockedMembership = await this.getActiveMembership(input.leaderUserId, tx);
+      if (lockedMembership?.partyId !== m.partyId) throw new CoopBossError('NOT_IN_PARTY');
+      if (!lockedMembership.isLeader) throw new CoopBossError('NOT_PARTY_LEADER');
       const existing = await tx.coopBossRun.findFirst({
         where: {
           partyId: m.partyId,
@@ -588,6 +755,7 @@ export class CoopBossService {
           partyId: m.partyId,
           worldBossEventId: input.worldBossEventId ?? null,
           status: PrismaCoopBossStatus.LOBBY,
+          ...(input.arena ? { arenaJson: emptyArena as unknown as Prisma.InputJsonValue } : {}),
         },
       });
       await tx.coopBossParticipant.create({
@@ -642,11 +810,14 @@ export class CoopBossService {
     if (!charId) throw new CoopBossError('NO_CHARACTER');
 
     await this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockRun(tx, run.id);
       const existing = await tx.coopBossParticipant.findUnique({
         where: {
           runId_userId: { runId: run.id, userId: input.userId },
         },
       });
+      if (locked.status !== 'LOBBY' && locked.status !== 'IN_PROGRESS') throw new CoopBossError('RUN_NOT_ACTIVE');
+      if (locked.arenaJson && locked.status !== 'LOBBY' && (!existing || existing.leftAt)) throw new CoopBossError('RUN_NOT_LOBBY');
       if (existing) {
         // Idempotent: nếu left, restore.
         if (existing.leftAt !== null) {
@@ -698,19 +869,18 @@ export class CoopBossService {
       throw new CoopBossError('NOT_PARTY_MEMBER');
     }
 
-    const part = await this.prisma.coopBossParticipant.findUnique({
-      where: {
-        runId_userId: { runId: run.id, userId: input.userId },
-      },
-    });
-    if (!part) throw new CoopBossError('PARTICIPANT_NOT_FOUND');
-    if (part.leftAt === null) {
-      await this.prisma.coopBossParticipant.update({
-        where: { id: part.id },
-        data: { leftAt: new Date() },
+    await this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockRun(tx, run.id);
+      if (locked.arenaJson && locked.status !== 'LOBBY') throw new CoopBossError('RUN_NOT_LOBBY');
+      const part = await tx.coopBossParticipant.findUnique({
+        where: { runId_userId: { runId: run.id, userId: input.userId } },
       });
-      void this.emitRunUpdated(run.id);
-    }
+      if (!part) throw new CoopBossError('PARTICIPANT_NOT_FOUND');
+      if (part.leftAt === null) {
+        await tx.coopBossParticipant.update({ where: { id: part.id }, data: { leftAt: new Date() } });
+      }
+    });
+    void this.emitRunUpdated(run.id);
     return this.getMyRun(input.userId);
   }
 
@@ -743,6 +913,7 @@ export class CoopBossService {
       where: { id: input.runId },
     });
     if (!run) throw new CoopBossError('RUN_NOT_FOUND');
+    if (run.arenaJson) throw new CoopBossError('ARENA_ONLY');
     if (
       run.status !== PrismaCoopBossStatus.LOBBY &&
       run.status !== PrismaCoopBossStatus.IN_PROGRESS
@@ -779,10 +950,12 @@ export class CoopBossService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      const locked = await this.lockRun(tx, run.id);
+      if (locked.status !== 'LOBBY' && locked.status !== 'IN_PROGRESS') throw new CoopBossError('RUN_NOT_ACTIVE');
       // Auto-promote LOBBY → IN_PROGRESS khi có contribution đầu tiên
       // > 0 (foundation: simple start trigger).
       if (
-        run.status === PrismaCoopBossStatus.LOBBY &&
+        locked.status === PrismaCoopBossStatus.LOBBY &&
         (clamped.damageDone > 0n || clamped.supportScore > 0)
       ) {
         await tx.coopBossRun.update({
@@ -882,6 +1055,7 @@ export class CoopBossService {
       where: { id: input.runId },
     });
     if (!run) throw new CoopBossError('RUN_NOT_FOUND');
+    if (run.arenaJson) throw new CoopBossError('ARENA_ONLY');
     if (
       run.status === PrismaCoopBossStatus.CLEARED ||
       run.status === PrismaCoopBossStatus.FAILED ||
@@ -897,153 +1071,163 @@ export class CoopBossService {
     if (!m.isLeader) throw new CoopBossError('NOT_PARTY_LEADER');
 
     const result = await this.prisma.$transaction(async (tx) => {
-      const participants = await tx.coopBossParticipant.findMany({
-        where: { runId: run.id },
-        orderBy: { joinedAt: 'asc' },
-      });
-      const contribs = await tx.coopBossContribution.findMany({
-        where: { runId: run.id },
-      });
-      const contribByPart = new Map(contribs.map((c) => [c.participantId, c]));
+      const locked = await this.lockRun(tx, run.id);
+      if (locked.finishedAt) throw new CoopBossError('RUN_ALREADY_FINISHED');
+      return this.settleRun(tx, locked, input);
+    });
+    await this.publishSettlement(run, input.result, result);
+    return this.getMyRun(input.leaderUserId);
+  }
 
-      // Determine MVP candidate: top1 score ≥ minMvpScore, eligible.
-      let mvpUserId: string | null = null;
-      if (input.result === 'CLEARED') {
-        let bestScore = COOP_BOSS_LIMITS.minMvpScore - 1;
-        for (const p of participants) {
-          if (p.leftAt !== null) continue;
-          const c = contribByPart.get(p.id);
-          if (!c) continue;
-          const survivalOk =
-            c.survivalSeconds >= COOP_BOSS_LIMITS.minSurvivalSeconds;
-          if (!survivalOk) continue;
-          if (c.contributionScore > bestScore) {
-            bestScore = c.contributionScore;
-            mvpUserId = p.userId;
-          }
+  private async settleRun(tx: Prisma.TransactionClient, run: CoopBossRun, input: { result: 'CLEARED' | 'FAILED' }) {
+    const participants = await tx.coopBossParticipant.findMany({
+      where: { runId: run.id },
+      orderBy: { joinedAt: 'asc' },
+    });
+    const contribs = await tx.coopBossContribution.findMany({
+      where: { runId: run.id },
+    });
+    const contribByPart = new Map(contribs.map((c) => [c.participantId, c]));
+
+    // Determine MVP candidate: top1 score ≥ minMvpScore, eligible.
+    let mvpUserId: string | null = null;
+    if (input.result === 'CLEARED') {
+      let bestScore = COOP_BOSS_LIMITS.minMvpScore - 1;
+      for (const p of participants) {
+        if (p.leftAt !== null) continue;
+        const c = contribByPart.get(p.id);
+        if (!c) continue;
+        const survivalOk =
+          c.survivalSeconds >= COOP_BOSS_LIMITS.minSurvivalSeconds;
+        if (!survivalOk) continue;
+        if (c.contributionScore > bestScore) {
+          bestScore = c.contributionScore;
+          mvpUserId = p.userId;
         }
       }
+    }
 
-      // Update each participant + create reward claim if CLEARED + eligible.
-      // Phase 20.3 — apply leech-risk downgrade per participant trước khi
-      // create reward claim. Leech HIGH → tier bị hạ; tính anomaly write
-      // best-effort outside tx (xem `leechAudits` push dưới).
-      const claimRows: Array<{
-        userId: string;
-        characterId: string;
-        id: string;
-        tier: CoopBossContributionTier;
-      }> = [];
-      const leechAudits: Array<{
-        userId: string;
-        characterId: string;
-        contributionScore: number;
-        survivalSeconds: number;
-        actionCount: number;
-        originalTier: CoopBossContributionTier;
-      }> = [];
-      const weeklyRecords: Array<{
-        userId: string;
-        characterId: string;
-        bossContributionScore: number;
-        isMvp: boolean;
-      }> = [];
-      for (const p of participants) {
-        const c = contribByPart.get(p.id);
-        const score = c?.contributionScore ?? 0;
-        const survivalOk =
-          (c?.survivalSeconds ?? 0) >= COOP_BOSS_LIMITS.minSurvivalSeconds;
-        const stillIn = p.leftAt === null;
-        const eligible =
-          input.result === 'CLEARED' && stillIn && survivalOk;
+    // Update each participant + create reward claim if CLEARED + eligible.
+    // Phase 20.3 — apply leech-risk downgrade per participant trước khi
+    // create reward claim. Leech HIGH → tier bị hạ; tính anomaly write
+    // best-effort outside tx (xem `leechAudits` push dưới).
+    const claimRows: Array<{
+      userId: string;
+      characterId: string;
+      id: string;
+      tier: CoopBossContributionTier;
+    }> = [];
+    const leechAudits: Array<{
+      userId: string;
+      characterId: string;
+      contributionScore: number;
+      survivalSeconds: number;
+      actionCount: number;
+      originalTier: CoopBossContributionTier;
+    }> = [];
+    const weeklyRecords: Array<{
+      userId: string;
+      characterId: string;
+      bossContributionScore: number;
+      isMvp: boolean;
+    }> = [];
+    for (const p of participants) {
+      const c = contribByPart.get(p.id);
+      const score = c?.contributionScore ?? 0;
+      const survivalOk =
+        (c?.survivalSeconds ?? 0) >= COOP_BOSS_LIMITS.minSurvivalSeconds;
+      const stillIn = p.leftAt === null;
+      const eligible =
+        input.result === 'CLEARED' && stillIn && survivalOk;
 
-        await tx.coopBossParticipant.update({
-          where: { id: p.id },
-          data: {
-            eligibleForReward: eligible,
-            finalContributionScore: score,
-          },
-        });
-
-        if (!eligible) continue;
-        const originalTier = classifyContributionTier({
-          contributionScore: score,
-          eligibleForReward: eligible,
-          isMvpCandidate: mvpUserId === p.userId,
-        });
-        if (originalTier === 'NONE') continue;
-
-        // Phase 20.3 — leech downgrade trước khi snapshot reward tier.
-        // Pure helper inline trong tx; anomaly write đẩy ra ngoài tx
-        // (best-effort, không ảnh hưởng claim creation).
-        const leechRisk = classifyCoopLeechRisk({
-          contributionScore: score,
-          survivalSeconds: c?.survivalSeconds ?? 0,
-          actionCount: c?.actionCount ?? 0,
-        });
-        const tier = applyLeechRiskDowngrade<CoopBossContributionTier>({
-          tier: originalTier,
-          leechRisk,
-        });
-        leechAudits.push({
-          userId: p.userId,
-          characterId: p.characterId,
-          contributionScore: score,
-          survivalSeconds: c?.survivalSeconds ?? 0,
-          actionCount: c?.actionCount ?? 0,
-          originalTier,
-        });
-        if (tier === 'NONE') continue;
-        weeklyRecords.push({
-          userId: p.userId,
-          characterId: p.characterId,
-          bossContributionScore: score,
-          isMvp: mvpUserId === p.userId,
-        });
-        const reward = computeCoopBossRewardTier({ tier });
-        const claim = await tx.coopBossRewardClaim.create({
-          data: {
-            runId: run.id,
-            userId: p.userId,
-            characterId: p.characterId,
-            status: PrismaCoopBossRewardClaimStatus.PENDING,
-            rewardTier: tier as PrismaCoopBossContributionTier,
-            rewardJson: reward as unknown as Prisma.InputJsonValue,
-          },
-        });
-        claimRows.push({
-          userId: p.userId,
-          characterId: p.characterId,
-          id: claim.id,
-          tier,
-        });
-      }
-
-      const summary = {
-        result: input.result,
-        mvpUserId,
-        participantCount: participants.length,
-        contributionRows: contribs.map((c) => ({
-          participantId: c.participantId,
-          score: c.contributionScore,
-        })),
-      };
-
-      await tx.coopBossRun.update({
-        where: { id: run.id },
+      await tx.coopBossParticipant.update({
+        where: { id: p.id },
         data: {
-          status:
-            input.result === 'CLEARED'
-              ? PrismaCoopBossStatus.CLEARED
-              : PrismaCoopBossStatus.FAILED,
-          finishedAt: new Date(),
-          resultSummaryJson: summary as Prisma.InputJsonValue,
+          eligibleForReward: eligible,
+          finalContributionScore: score,
         },
       });
 
-      return { claimRows, mvpUserId, leechAudits, weeklyRecords };
+      if (!eligible) continue;
+      const originalTier = classifyContributionTier({
+        contributionScore: score,
+        eligibleForReward: eligible,
+        isMvpCandidate: mvpUserId === p.userId,
+      });
+      if (originalTier === 'NONE') continue;
+
+      // Phase 20.3 — leech downgrade trước khi snapshot reward tier.
+      // Pure helper inline trong tx; anomaly write đẩy ra ngoài tx
+      // (best-effort, không ảnh hưởng claim creation).
+      const leechRisk = classifyCoopLeechRisk({
+        contributionScore: score,
+        survivalSeconds: c?.survivalSeconds ?? 0,
+        actionCount: c?.actionCount ?? 0,
+      });
+      const tier = applyLeechRiskDowngrade<CoopBossContributionTier>({
+        tier: originalTier,
+        leechRisk,
+      });
+      leechAudits.push({
+        userId: p.userId,
+        characterId: p.characterId,
+        contributionScore: score,
+        survivalSeconds: c?.survivalSeconds ?? 0,
+        actionCount: c?.actionCount ?? 0,
+        originalTier,
+      });
+      if (tier === 'NONE') continue;
+      weeklyRecords.push({
+        userId: p.userId,
+        characterId: p.characterId,
+        bossContributionScore: score,
+        isMvp: mvpUserId === p.userId,
+      });
+      const reward = computeCoopBossRewardTier({ tier });
+      const claim = await tx.coopBossRewardClaim.create({
+        data: {
+          runId: run.id,
+          userId: p.userId,
+          characterId: p.characterId,
+          status: PrismaCoopBossRewardClaimStatus.PENDING,
+          rewardTier: tier as PrismaCoopBossContributionTier,
+          rewardJson: reward as unknown as Prisma.InputJsonValue,
+        },
+      });
+      claimRows.push({
+        userId: p.userId,
+        characterId: p.characterId,
+        id: claim.id,
+        tier,
+      });
+    }
+
+    const summary = {
+      result: input.result,
+      mvpUserId,
+      participantCount: participants.length,
+      contributionRows: contribs.map((c) => ({
+        participantId: c.participantId,
+        score: c.contributionScore,
+      })),
+    };
+
+    await tx.coopBossRun.update({
+      where: { id: run.id },
+      data: {
+        status:
+          input.result === 'CLEARED'
+            ? PrismaCoopBossStatus.CLEARED
+            : PrismaCoopBossStatus.FAILED,
+        finishedAt: new Date(),
+        resultSummaryJson: summary as Prisma.InputJsonValue,
+      },
     });
 
+    return { claimRows, mvpUserId, leechAudits, weeklyRecords };
+  }
+
+  private async publishSettlement(run: CoopBossRun, status: 'CLEARED' | 'FAILED', result: Awaited<ReturnType<CoopBossService['settleRun']>>) {
     // Phase 20.3 — best-effort write leech anomaly + weekly contribution
     // outside tx. Không ảnh hưởng claim creation; service optional.
     if (this.coopRewardCap) {
@@ -1084,7 +1268,7 @@ export class CoopBossService {
     void this.emitFinished({
       runId: run.id,
       partyId: run.partyId,
-      status: input.result,
+      status,
       mvpUserId: result.mvpUserId,
     });
     void this.emitRunUpdated(run.id);
@@ -1097,7 +1281,6 @@ export class CoopBossService {
       });
     }
 
-    return this.getMyRun(input.leaderUserId);
   }
 
   /** Alias finishRun với result FAILED — convenience cho controller / test. */
@@ -1127,13 +1310,14 @@ export class CoopBossService {
       throw new CoopBossError('NOT_PARTY_MEMBER');
     }
     if (!m.isLeader) throw new CoopBossError('NOT_PARTY_LEADER');
-    await this.prisma.coopBossRun.update({
-      where: { id: run.id },
+    const updated = await this.prisma.coopBossRun.updateMany({
+      where: { id: run.id, status: 'LOBBY' },
       data: {
         status: PrismaCoopBossStatus.CANCELED,
         finishedAt: new Date(),
       },
     });
+    if (!updated.count) throw new CoopBossError('RUN_NOT_LOBBY');
     void this.emitRunUpdated(run.id);
     return this.getMyRun(input.leaderUserId);
   }
@@ -1358,9 +1542,11 @@ export class CoopBossService {
         status: run.status as CoopBossStatus,
         participantsCount: active.length,
       };
-      for (const p of active) {
-        this.realtime.emitToUser(p.userId, 'coop-boss:run-updated', payload);
-      }
+      const party = run.arenaJson && run.partyId ? await this.prisma.partyMember.findMany({
+        where: { partyId: run.partyId, leftAt: null }, select: { userId: true },
+      }) : [];
+      const recipients = new Set([...active, ...party].map((p) => p.userId));
+      for (const userId of recipients) this.realtime.emitToUser(userId, 'coop-boss:run-updated', payload);
     } catch {
       /* best-effort */
     }

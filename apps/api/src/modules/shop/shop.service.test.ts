@@ -236,7 +236,34 @@ describe('ShopService.buy — daily purchase limit', () => {
     expect(r.qty).toBe(10);
   });
 
-  it('SHOP_DAILY_LIMIT KHÔNG trừ tiền (pre-check trước transaction)', async () => {
+  it('enforces the daily limit for concurrent purchases and charges only the accepted purchase', async () => {
+    const f = await makeUserChar(prisma, { linhThach: 1_000n });
+    const results = await Promise.allSettled([
+      shop.buy(f.userId, 'huyet_chi_dan', 11),
+      shop.buy(f.userId, 'huyet_chi_dan', 11),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'SHOP_DAILY_LIMIT' },
+    });
+    const character = await prisma.character.findUniqueOrThrow({ where: { id: f.characterId } });
+    const items = await prisma.inventoryItem.findFirstOrThrow({ where: { characterId: f.characterId } });
+    expect(character.linhThach).toBe(725n);
+    expect(items.qty).toBe(11);
+    expect(await prisma.itemLedger.count({ where: { characterId: f.characterId, reason: 'SHOP_BUY' } })).toBe(1);
+  });
+
+  it('counts NPC shop purchases independently of sect shop purchases', async () => {
+    const f = await makeUserChar(prisma, { linhThach: 1_000n });
+    await prisma.$transaction((tx) => inventory.grantTx(
+      tx, f.characterId, [{ itemKey: 'huyet_chi_dan', qty: 5 }],
+      { reason: 'SHOP_BUY', refType: 'SectShopPurchase' },
+    ));
+    await expect(shop.buy(f.userId, 'huyet_chi_dan', 20)).resolves.toMatchObject({ qty: 20 });
+    await expect(shop.buy(f.userId, 'huyet_chi_dan', 1)).rejects.toMatchObject({ code: 'SHOP_DAILY_LIMIT' });
+  });
+
+  it('SHOP_DAILY_LIMIT KHÔNG trừ tiền', async () => {
     const f = await makeUserChar(prisma, { linhThach: 100_000n });
     await shop.buy(f.userId, 'co_thien_dan', 10);
     const before = await prisma.character.findUniqueOrThrow({

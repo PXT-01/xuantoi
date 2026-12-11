@@ -194,8 +194,11 @@ export interface LoadoutPresetView {
 /** Apply warning code (1 chuỗi mỗi phần tử thiếu / bị bỏ). */
 export type LoadoutApplyWarningCode =
   | 'EQUIPMENT_MISSING'
+  | 'EQUIPMENT_SLOT_MISMATCH'
+  | 'EQUIPMENT_REALM_LOCKED'
   | 'SKILL_NOT_LEARNED'
-  | 'ARTIFACT_MISSING';
+  | 'ARTIFACT_MISSING'
+  | 'ARTIFACT_INCOMPATIBLE';
 
 export interface LoadoutApplyWarning {
   code: LoadoutApplyWarningCode;

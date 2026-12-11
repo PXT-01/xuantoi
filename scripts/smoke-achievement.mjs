@@ -17,7 +17,7 @@
  *                                                 unlock + item grant.
  * Positive path dùng admin `POST /admin/users/:id/achievement-track` seed.
  *
- * 22-step: 14 negative + 8 positive (steps 15-22).
+ * 22 steps: 13 initial checks, 8 positive-path checks, then the logout check.
  *
  * Chạy:
  *   pnpm smoke:achievement
@@ -447,7 +447,101 @@ async function main() {
     );
   });
 
-  // 14. logout + GET /achievements + POST /claim → 401.
+  // =============================================================================
+  // Positive path — admin seed achievement progress → claim → verify rewards.
+  // =============================================================================
+
+  // 14. Snapshot the active player session before using the admin account.
+  const playerSnapshot = snapshotCookies();
+  await step('admin login', async () => {
+    cookieJar.clear();
+    const r = await http('/api/_auth/login', {
+      method: 'POST',
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    assertStatus(r, 200, 'admin login');
+    assert(r.body?.ok, `admin login: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
+  });
+
+  // 15. POST /admin/users/:id/achievement-track → seed first_monster_kill progress.
+  await step('POST /admin/users/:id/achievement-track — seed progress', async () => {
+    const r = await http(`/api/admin/users/${state.userId}/achievement-track`, {
+      method: 'POST',
+      body: { achievementKey: ACHIEVEMENT_KEY },
+    });
+    assertStatus(r, 200, 'admin achievement-track');
+    assert(r.body?.ok, `admin achievement-track: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
+  });
+
+  // 16. Admin logout + restore player cookies.
+  await step('admin logout + restore player', async () => {
+    const r = await http('/api/_auth/logout', { method: 'POST' });
+    assertStatus(r, [200, 204], 'admin logout');
+    restoreCookies(playerSnapshot);
+  });
+
+  // 17. GET /character/achievements — verify completedAt != null for ACHIEVEMENT_KEY.
+  await step('GET /character/achievements — completedAt != null', async () => {
+    const r = await http('/api/character/achievements');
+    assertStatus(r, 200, 'GET /character/achievements positive');
+    const achievements = r.body?.data?.achievements;
+    assert(Array.isArray(achievements), 'achievements not array');
+    const target = achievements.find((a) => a.achievementKey === ACHIEVEMENT_KEY);
+    assert(target, `achievement '${ACHIEVEMENT_KEY}' not found`);
+    assert(typeof target.completedAt === 'string' && target.completedAt.length > 0, 'completedAt is missing');
+    assert(target.claimedAt === null, `claimedAt should be null before claim, got ${target.claimedAt}`);
+  });
+
+  // Snapshot currency BEFORE claim.
+  const beforeClaim = await fetchCharCurrencies();
+
+  // 18. POST /character/achievement/claim — claim rewards.
+  let granted;
+  await step('POST /character/achievement/claim — claim rewards', async () => {
+    const r = await http('/api/character/achievement/claim', {
+      method: 'POST',
+      body: { achievementKey: ACHIEVEMENT_KEY },
+    });
+    assertStatus(r, 200, 'POST /character/achievement/claim positive');
+    assert(r.body?.ok, `claim: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
+    const claim = r.body?.data?.claim;
+    assert(claim?.achievementKey === ACHIEVEMENT_KEY, 'claim: achievementKey mismatch');
+    assert(Number.isSafeInteger(claim.granted?.linhThach) && claim.granted.linhThach > 0, 'claim: expected positive Linh Thạch reward');
+    assert(Number.isSafeInteger(claim.granted?.tienNgoc) && claim.granted.tienNgoc >= 0, 'claim: invalid Tiên Ngọc reward');
+    granted = claim.granted;
+  });
+
+  // 19. Verify the advertised grant was credited and keep that balance for the retry check.
+  let postClaim;
+  await step('GET /character/state — linhThach increased sau claim', async () => {
+    assert(granted, 'positive claim must return a reward before checking balances');
+    const after = await fetchCharCurrencies();
+    assert(BigInt(after.linhThach) === BigInt(beforeClaim.linhThach) + BigInt(granted.linhThach), 'Linh Thạch balance does not match the claim');
+    assert(after.tienNgoc === beforeClaim.tienNgoc + granted.tienNgoc, 'Tiên Ngọc balance does not match the claim');
+    postClaim = after;
+  });
+
+  // 20. POST /character/achievement/claim again → ALREADY_CLAIMED 409.
+  await step('POST /character/achievement/claim — ALREADY_CLAIMED 409', async () => {
+    const r = await http('/api/character/achievement/claim', {
+      method: 'POST',
+      body: { achievementKey: ACHIEVEMENT_KEY },
+    });
+    assertStatus(r, 409, 'POST /character/achievement/claim duplicate');
+    assertErrorCode(r, 'ALREADY_CLAIMED', 'POST /character/achievement/claim duplicate');
+  });
+
+  // 21. Anti-FE-self-grant: currency unchanged sau ALREADY_CLAIMED.
+  await step('anti-FE-self-grant — currency unchanged sau ALREADY_CLAIMED', async () => {
+    assert(postClaim, 'post-claim balances are required for the retry check');
+    const after = await fetchCharCurrencies();
+    assert(
+      after.linhThach === postClaim.linhThach && after.tienNgoc === postClaim.tienNgoc,
+      'currency balances changed after ALREADY_CLAIMED',
+    );
+  });
+
+  // 22. Logout + GET /achievements + POST /claim → 401.
   await step('logout + GET /character/achievements + POST /character/achievement/claim — 401 UNAUTHENTICATED', async () => {
     const logout = await http('/api/_auth/logout', { method: 'POST' });
     assertStatus(logout, [200, 204], 'logout');
@@ -460,97 +554,6 @@ async function main() {
     });
     assertStatus(claim, 401, 'POST /character/achievement/claim post-logout');
     assertErrorCode(claim, 'UNAUTHENTICATED', 'POST /character/achievement/claim post-logout');
-  });
-
-  // =============================================================================
-  // Positive path — admin seed achievement progress → claim → verify rewards.
-  // =============================================================================
-
-  // 15. Snapshot player cookies + admin login.
-  const playerSnapshot = snapshotCookies();
-  await step('admin login', async () => {
-    const r = await http('/api/_auth/login', {
-      method: 'POST',
-      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
-    });
-    assertStatus(r, 200, 'admin login');
-    assert(r.body?.ok, `admin login: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
-  });
-
-  // 16. POST /admin/users/:id/achievement-track → seed first_monster_kill progress.
-  await step('POST /admin/users/:id/achievement-track — seed progress', async () => {
-    const r = await http(`/api/admin/users/${state.userId}/achievement-track`, {
-      method: 'POST',
-      body: { achievementKey: ACHIEVEMENT_KEY },
-    });
-    assertStatus(r, 200, 'admin achievement-track');
-    assert(r.body?.ok, `admin achievement-track: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
-  });
-
-  // 17. Admin logout + restore player cookies.
-  await step('admin logout + restore player', async () => {
-    const r = await http('/api/_auth/logout', { method: 'POST' });
-    assertStatus(r, [200, 204], 'admin logout');
-    restoreCookies(playerSnapshot);
-  });
-
-  // 18. GET /character/achievements — verify completedAt != null for ACHIEVEMENT_KEY.
-  await step('GET /character/achievements — completedAt != null', async () => {
-    const r = await http('/api/character/achievements');
-    assertStatus(r, 200, 'GET /character/achievements positive');
-    const achievements = r.body?.data?.achievements;
-    assert(Array.isArray(achievements), 'achievements not array');
-    const target = achievements.find((a) => a.achievementKey === ACHIEVEMENT_KEY);
-    assert(target, `achievement '${ACHIEVEMENT_KEY}' not found`);
-    assert(target.completedAt !== null, `completedAt should not be null, got ${target.completedAt}`);
-    assert(target.claimedAt === null, `claimedAt should be null before claim, got ${target.claimedAt}`);
-  });
-
-  // Snapshot currency BEFORE claim.
-  const beforeClaim = await fetchCharCurrencies();
-
-  // 19. POST /character/achievement/claim — claim rewards.
-  await step('POST /character/achievement/claim — claim rewards', async () => {
-    const r = await http('/api/character/achievement/claim', {
-      method: 'POST',
-      body: { achievementKey: ACHIEVEMENT_KEY },
-    });
-    assertStatus(r, 200, 'POST /character/achievement/claim positive');
-    assert(r.body?.ok, `claim: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
-    const rewards = r.body?.data?.rewards;
-    assert(rewards, 'claim: missing rewards');
-    assert(typeof rewards.linhThach === 'number' && rewards.linhThach > 0, `claim: rewards.linhThach > 0, got ${rewards.linhThach}`);
-  });
-
-  // 20. GET /character/state — verify linhThach increased.
-  await step('GET /character/state — linhThach increased sau claim', async () => {
-    const after = await fetchCharCurrencies();
-    const beforeNum = BigInt(beforeClaim.linhThach);
-    const afterNum = BigInt(after.linhThach);
-    assert(afterNum > beforeNum, `linhThach should increase: before=${beforeClaim.linhThach}, after=${after.linhThach}`);
-  });
-
-  // 21. POST /character/achievement/claim again → ALREADY_CLAIMED 409.
-  await step('POST /character/achievement/claim — ALREADY_CLAIMED 409', async () => {
-    const r = await http('/api/character/achievement/claim', {
-      method: 'POST',
-      body: { achievementKey: ACHIEVEMENT_KEY },
-    });
-    assertStatus(r, 409, 'POST /character/achievement/claim duplicate');
-    assertErrorCode(r, 'ALREADY_CLAIMED', 'POST /character/achievement/claim duplicate');
-  });
-
-  // 22. Anti-FE-self-grant: currency unchanged sau ALREADY_CLAIMED.
-  await step('anti-FE-self-grant — currency unchanged sau ALREADY_CLAIMED', async () => {
-    const after = await fetchCharCurrencies();
-    const claimAfter = await fetchCharCurrencies();
-    // Currency should not change after idempotent retry.
-    const postClaimBigInt = BigInt(after.linhThach);
-    const retryBigInt = BigInt(claimAfter.linhThach);
-    assert(
-      postClaimBigInt === retryBigInt,
-      `linhThach should be unchanged after ALREADY_CLAIMED retry: post-claim=${after.linhThach}, retry=${claimAfter.linhThach}`,
-    );
   });
 
   // -----------------------------------------------------------------------------

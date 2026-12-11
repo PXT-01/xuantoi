@@ -52,12 +52,13 @@
  * Sử dụng:
  *   pnpm smoke:all                    # full set
  *   pnpm smoke:all --only=health,auth # subset
+ *   pnpm smoke:all --isolated-local    # test API + Redis on loopback
  *   SMOKE_API_BASE=http://localhost:3000 pnpm smoke:all
  */
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { flushAuthRateLimits } from './flush-auth-rate-limits.mjs';
+import { canResetLocalSmokeRates, flushAuthRateLimits } from './flush-auth-rate-limits.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -120,7 +121,7 @@ const STEP_TIMEOUT_MS = Number(process.env.SMOKE_ALL_TIMEOUT_MS ?? 60_000);
 const AVAILABLE_SUITES = [...ALL_SUITES, ...OPT_IN_SUITES];
 
 function parseArgs(argv) {
-  const opts = { only: null };
+  const opts = { only: null, isolatedLocal: false };
   for (const a of argv.slice(2)) {
     if (a.startsWith('--only=')) {
       const list = a
@@ -139,10 +140,12 @@ function parseArgs(argv) {
         process.exit(2);
       }
       opts.only = list;
+    } else if (a === '--isolated-local') {
+      opts.isolatedLocal = true;
     } else if (a === '--help' || a === '-h') {
       // eslint-disable-next-line no-console
       console.log(
-        `Usage: pnpm smoke:all [--only=${AVAILABLE_SUITES.map((s) => s.name).join(',')}]`,
+        `Usage: pnpm smoke:all [--isolated-local] [--only=${AVAILABLE_SUITES.map((s) => s.name).join(',')}]`,
       );
       // eslint-disable-next-line no-console
       console.log(
@@ -182,6 +185,9 @@ function runStep(name, script) {
 
 async function main() {
   const opts = parseArgs(process.argv);
+  if (opts.isolatedLocal && !canResetLocalSmokeRates()) {
+    throw new Error('--isolated-local requires a local API and an isolated local Redis outside production');
+  }
   const suites = opts.only
     ? AVAILABLE_SUITES.filter((s) => opts.only.includes(s.name))
     : ALL_SUITES;
@@ -193,6 +199,10 @@ async function main() {
   for (const suite of suites) {
     // eslint-disable-next-line no-console
     console.log(`\n[smoke:all] === ${suite.name} ===`);
+    if (opts.isolatedLocal) {
+      const reset = await flushAuthRateLimits({ scope: 'local-suite' });
+      if (reset.skipped) throw new Error(`Cannot reset isolated Redis: ${reset.reason}`);
+    }
     const result = await runStep(suite.name, suite.script);
     results.push(result);
   }

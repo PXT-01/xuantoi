@@ -7,25 +7,30 @@ import {
 } from '@prisma/client';
 import {
   bossByKey,
+  HAC_LAM_TRIAL_KEY,
+  HAU_SON_DUNGEON_KEY,
+  HAU_SON_SEARCH_COSTS,
   monsterByKey,
-  questByKey,
   realmByKey,
   STORY_DUNGEONS,
   storyDungeonByKey,
+  storyTrialConfigByKey,
+  storyTrialMonster,
   computeStoryDungeonStatus,
   type BossDef,
   type MonsterDef,
-  type QuestDef,
   type QuestStateForStoryDungeon,
   type StoryDungeonAvailabilityStatus,
   type StoryDungeonRewardHint,
   type StoryDungeonTemplateDef,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { QuestService } from '../quest/quest.service';
 import { Phase33StoryService } from '../story-v2/story-v2.service';
+import { CombatError, CombatService, type EncounterView } from '../combat/combat.service';
 
 /**
  * Phase 12.8.A + 12.8.B — Story Dungeon API service.
@@ -38,15 +43,11 @@ import { Phase33StoryService } from '../story-v2/story-v2.service';
  *
  * Phase 12.8.B runtime path:
  *   - `startRun(userId, key)` — server-authoritative gate (quest + minRealm
- *     + oneTime). Idempotent retry (cùng templateKey + ACTIVE) trả về run hiện
- *     có thay vì create duplicate.
+ *     + oneTime). Retry trả lại lượt đang chơi hoặc lượt giới hạn một lần đang chờ thưởng.
  *   - `advance(userId, runId)` — kill 1 monster theo `currentStep` index;
  *     fail-soft `QuestService.track('kill','monster',...)` cho mỗi
  *     monster.key + questTargetIds (mirror DungeonRunService.nextEncounter).
- *   - `clear(userId, runId)` — verify đã hết monsterKeys + transition
- *     ACTIVE→CLEARED + auto-advance quest step (set
- *     `stepProgress[requiredQuestStep]=count` + auto-COMPLETE quest nếu
- *     mọi step done). Re-clear không double-progress (CAS guard).
+ *   - `clear(userId, runId)` ghi trạng thái CLEARED và mục tiêu quest trong cùng transaction.
  *   - `claim(userId, runId)` — atomic transaction: CAS `claimedAt=null`
  *     guard + grant currency/items/exp via `CurrencyService.applyTx` +
  *     `InventoryService.grantTx` + `tx.character.update({ exp })` với
@@ -75,10 +76,14 @@ export class StoryDungeonError extends Error {
       | 'DUNGEON_LOCKED'
       | 'DUNGEON_ALREADY_CLEARED'
       | 'ALREADY_IN_RUN'
+      | 'ALREADY_IN_FIGHT'
       | 'RUN_NOT_FOUND'
       | 'RUN_NOT_OWNED'
       | 'RUN_NOT_ACTIVE'
       | 'RUN_STEP_INVALID'
+      | 'RUN_COMBAT_REQUIRED'
+      | 'RUN_SEARCH_UNAVAILABLE'
+      | 'SEARCH_RESOURCE_LOW'
       | 'RUN_NOT_CLEARED'
       | 'RUN_ALREADY_CLAIMED'
       | 'RUN_NO_REWARD',
@@ -120,6 +125,7 @@ export interface StoryDungeonView {
   rewardHint: StoryDungeonRewardHint | null;
   oneTime: boolean;
   status: StoryDungeonAvailabilityStatus;
+  combatTrial?: true;
 }
 
 /**
@@ -147,6 +153,7 @@ export interface StoryDungeonRunView {
   claimedAt: string | null;
   /** Reward catalog snapshot — FE render preview claim button. */
   rewardHint: StoryDungeonRewardHint | null;
+  encounter?: EncounterView;
 }
 
 export interface StoryDungeonClaimResult {
@@ -162,7 +169,7 @@ export interface StoryDungeonClaimResult {
 }
 
 interface CharCtx {
-  characterId: string;
+  claimedTemplateKeys: Set<string>;
   realmOrder: number;
   questStateByKey: Map<string, QuestStateForStoryDungeon>;
   questStepProgressByKey: Map<string, Record<string, number>>;
@@ -222,9 +229,10 @@ function buildView(
   status: StoryDungeonAvailabilityStatus,
 ): StoryDungeonView {
   const monsters: StoryDungeonMonsterPreview[] = [];
-  for (const mk of template.monsterKeys) {
+  const combatTrial = storyTrialConfigByKey(template.key);
+  for (const mk of combatTrial ? [combatTrial.monsterKey] : template.monsterKeys) {
     const m = monsterByKey(mk);
-    if (m) monsters.push(monsterPreview(m));
+    if (m) monsters.push(monsterPreview(combatTrial ? storyTrialMonster(m, combatTrial) : m));
   }
   const boss = template.bossKey ? bossByKey(template.bossKey) : undefined;
   return {
@@ -246,6 +254,7 @@ function buildView(
     rewardHint: template.rewardHint ?? null,
     oneTime: template.oneTime,
     status,
+    ...(combatTrial ? { combatTrial: true } : {}),
   };
 }
 
@@ -264,6 +273,7 @@ export class StoryDungeonService {
     @Optional()
     @Inject(Phase33StoryService)
     private readonly phase33Story?: Phase33StoryService,
+    @Optional() private readonly combat?: CombatService,
   ) {}
 
   // ──────────────────────────────────────────────────────────────────────
@@ -286,12 +296,23 @@ export class StoryDungeonService {
     return buildView(template, this.computeStatus(template, ctx));
   }
 
+  async getPreparation(userId: string, key: string) {
+    if (key !== HAC_LAM_TRIAL_KEY || !this.combat) throw new StoryDungeonError('DUNGEON_NOT_FOUND');
+    try {
+      return await this.combat.previewStoryTrial(userId, key);
+    } catch (error) {
+      if (error instanceof CombatError && (error.code === 'NO_CHARACTER' || error.code === 'DUNGEON_NOT_FOUND')) {
+        throw new StoryDungeonError(error.code);
+      }
+      throw error;
+    }
+  }
+
   /**
    * Phase 12.8.C — surface ACTIVE / CLEARED-but-unclaimed run cho FE list
    * UI biết "tôi đang trong run nào" + render run panel inline khi reload
    * trang. Trả `null` nếu không có run cần xử lý:
-   *  - run đã CLAIMED / FAILED → coi như không còn (FE không cần render
-   *    panel runtime).
+   *  - run đã CLAIMED không cần panel; trận chính tuyến FAILED mới nhất có thể thử lại.
    *  - 1 character chỉ có tối đa 1 ACTIVE run (`startRun` invariant
    *    `ALREADY_IN_RUN`); nếu có nhiều CLEARED chưa claim → ưu tiên cái
    *    `startedAt` mới nhất.
@@ -300,7 +321,7 @@ export class StoryDungeonService {
    */
   async getActiveRun(userId: string): Promise<StoryDungeonRunView | null> {
     const characterId = await this.requireCharacterId(userId);
-    const run = await this.prisma.storyDungeonRun.findFirst({
+    let run = await this.prisma.storyDungeonRun.findFirst({
       where: {
         characterId,
         status: {
@@ -309,10 +330,23 @@ export class StoryDungeonService {
       },
       orderBy: { startedAt: 'desc' },
     });
+    if (!run) {
+      const latest = await this.prisma.storyDungeonRun.findFirst({
+        where: {
+          characterId,
+          templateKey: { in: STORY_DUNGEONS.filter((template) => template.enabled &&
+            storyTrialConfigByKey(template.key)).map((template) => template.key) },
+        },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (latest?.status === StoryDungeonRunStatus.FAILED) run = latest;
+    }
     if (!run) return null;
     const template = storyDungeonByKey(run.templateKey);
     if (!template) return null;
-    return this.toView(run, template);
+    const encounter = storyTrialConfigByKey(template.key)
+      ? await this.combat?.getStoryTrialEncounter(this.prisma, run) : undefined;
+    return this.toView(run, template, encounter);
   }
 
   // ──────────────────────────────────────────────────────────────────────
@@ -339,67 +373,49 @@ export class StoryDungeonService {
       throw new StoryDungeonError('DUNGEON_NOT_FOUND');
     }
 
-    const ctx = await this.loadCtx(userId);
-    const status = this.computeStatus(template, ctx);
-    if (status === 'locked') {
-      throw new StoryDungeonError('DUNGEON_LOCKED');
-    }
-
-    if (template.oneTime) {
-      const claimed = await this.prisma.storyDungeonRun.findFirst({
-        where: {
-          characterId: ctx.characterId,
-          templateKey: template.key,
-          claimedAt: { not: null },
-        },
-        select: { id: true },
-      });
-      if (claimed) {
+    const characterId = await this.requireCharacterId(userId);
+    return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
+      const ctx = await this.loadCtx(userId, tx);
+      if (this.computeStatus(template, ctx) === 'locked') {
+        throw new StoryDungeonError('DUNGEON_LOCKED');
+      }
+      if (template.oneTime && ctx.claimedTemplateKeys.has(template.key)) {
         throw new StoryDungeonError('DUNGEON_ALREADY_CLEARED');
       }
-    }
 
-    // Idempotent retry: ACTIVE run cùng template → trả về luôn.
-    const existingActiveSame = await this.prisma.storyDungeonRun.findFirst({
-      where: {
-        characterId: ctx.characterId,
-        templateKey: template.key,
-        status: StoryDungeonRunStatus.ACTIVE,
-      },
-      orderBy: { startedAt: 'desc' },
+      const existing = await tx.storyDungeonRun.findFirst({
+        where: {
+          characterId,
+          templateKey: template.key,
+          status: {
+            in: template.oneTime
+              ? [StoryDungeonRunStatus.ACTIVE, StoryDungeonRunStatus.CLEARED]
+              : [StoryDungeonRunStatus.ACTIVE],
+          },
+        },
+        orderBy: { startedAt: 'desc' },
+      });
+      if (existing) return this.openRunTx(tx, existing, template);
+
+      const otherActive = await tx.storyDungeonRun.findFirst({
+        where: { characterId, status: StoryDungeonRunStatus.ACTIVE },
+        select: { id: true },
+      });
+      if (otherActive) throw new StoryDungeonError('ALREADY_IN_RUN');
+      if (template.monsterKeys.length === 0) throw new StoryDungeonError('DUNGEON_NOT_FOUND');
+
+      const run = await tx.storyDungeonRun.create({
+        data: {
+          characterId,
+          templateKey: template.key,
+          status: StoryDungeonRunStatus.ACTIVE,
+          currentStep: 0,
+          killedMonsters: [],
+        },
+      });
+      return this.openRunTx(tx, run, template);
     });
-    if (existingActiveSame) {
-      return this.toView(existingActiveSame, template);
-    }
-
-    // ACTIVE run nhưng khác templateKey → block (1 active story dungeon at a
-    // time, mirror DungeonRun semantics).
-    const existingActiveOther = await this.prisma.storyDungeonRun.findFirst({
-      where: {
-        characterId: ctx.characterId,
-        status: StoryDungeonRunStatus.ACTIVE,
-      },
-      select: { id: true },
-    });
-    if (existingActiveOther) {
-      throw new StoryDungeonError('ALREADY_IN_RUN');
-    }
-
-    if (template.monsterKeys.length === 0) {
-      // Catalog invariant — defensive.
-      throw new StoryDungeonError('DUNGEON_NOT_FOUND');
-    }
-
-    const run = await this.prisma.storyDungeonRun.create({
-      data: {
-        characterId: ctx.characterId,
-        templateKey: template.key,
-        status: StoryDungeonRunStatus.ACTIVE,
-        currentStep: 0,
-        killedMonsters: [] as Prisma.InputJsonValue,
-      },
-    });
-    return this.toView(run, template);
   }
 
   /**
@@ -431,6 +447,7 @@ export class StoryDungeonService {
 
     const template = storyDungeonByKey(run.templateKey);
     if (!template) throw new StoryDungeonError('DUNGEON_NOT_FOUND');
+    if (storyTrialConfigByKey(template.key)) throw new StoryDungeonError('RUN_COMBAT_REQUIRED');
 
     const idx = run.currentStep;
     if (idx >= template.monsterKeys.length) {
@@ -509,33 +526,75 @@ export class StoryDungeonService {
     if (run.characterId !== characterId) {
       throw new StoryDungeonError('RUN_NOT_OWNED');
     }
-    if (run.status !== StoryDungeonRunStatus.ACTIVE) {
-      throw new StoryDungeonError('RUN_NOT_ACTIVE');
-    }
-
     const template = storyDungeonByKey(run.templateKey);
     if (!template) throw new StoryDungeonError('DUNGEON_NOT_FOUND');
+    const combatTrial = storyTrialConfigByKey(template.key);
+    if (combatTrial && run.status === StoryDungeonRunStatus.CLEARED) {
+      const encounter = await this.combat?.getStoryTrialEncounter(this.prisma, run);
+      return this.toView(run, template, encounter);
+    }
+    if (run.status !== StoryDungeonRunStatus.ACTIVE) throw new StoryDungeonError('RUN_NOT_ACTIVE');
 
     if (run.currentStep < template.monsterKeys.length) {
+      if (combatTrial) throw new StoryDungeonError('RUN_COMBAT_REQUIRED');
       throw new StoryDungeonError('RUN_STEP_INVALID');
     }
 
-    const upd = await this.prisma.storyDungeonRun.updateMany({
-      where: { id: run.id, status: StoryDungeonRunStatus.ACTIVE },
-      data: {
-        status: StoryDungeonRunStatus.CLEARED,
-        clearedAt: new Date(),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
+      const upd = await tx.storyDungeonRun.updateMany({
+        where: { id: run.id, status: StoryDungeonRunStatus.ACTIVE },
+        data: {
+          status: StoryDungeonRunStatus.CLEARED,
+          clearedAt: new Date(),
+        },
+      });
+      if (upd.count !== 1) throw new StoryDungeonError('RUN_NOT_ACTIVE');
+
+      await this.quests?.recordStoryDungeonClear(characterId, template, tx);
+      const fresh = await tx.storyDungeonRun.findUniqueOrThrow({ where: { id: run.id } });
+      return this.toView(fresh, template);
     });
-    if (upd.count !== 1) throw new StoryDungeonError('RUN_NOT_ACTIVE');
+  }
 
-    // Quest auto-advance — fail-soft. Race-safe vì CAS ở trên đảm bảo 1
-    // winner / runId. Re-clear không thể double-progress vì status đã
-    // CLEARED, second updateMany count=0 → RUN_NOT_ACTIVE throw trước đây.
-    await this.applyQuestStepAdvance(characterId, template);
-
-    const fresh = await this.prisma.storyDungeonRun.findUnique({ where: { id: run.id } });
-    return this.toView(fresh!, template);
+  async searchBackMountain(
+    userId: string,
+    runId: string,
+    path: keyof typeof HAU_SON_SEARCH_COSTS,
+  ): Promise<StoryDungeonRunView> {
+    const characterId = await this.requireCharacterId(userId);
+    const template = storyDungeonByKey(HAU_SON_DUNGEON_KEY)!;
+    return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
+      const run = await tx.storyDungeonRun.findUnique({ where: { id: runId } });
+      if (!run) throw new StoryDungeonError('RUN_NOT_FOUND');
+      if (run.characterId !== characterId) throw new StoryDungeonError('RUN_NOT_OWNED');
+      if (run.templateKey !== template.key) throw new StoryDungeonError('RUN_SEARCH_UNAVAILABLE');
+      if (run.status === StoryDungeonRunStatus.CLEARED || run.status === StoryDungeonRunStatus.CLAIMED) {
+        return this.toView(run, template);
+      }
+      if (run.status !== StoryDungeonRunStatus.ACTIVE) throw new StoryDungeonError('RUN_NOT_ACTIVE');
+      if (run.currentStep < template.monsterKeys.length) {
+        const cost = HAU_SON_SEARCH_COSTS[path];
+        const payment: Prisma.CharacterUpdateManyArgs = 'mp' in cost
+          ? { where: { id: characterId, mp: { gte: cost.mp } }, data: { mp: { decrement: cost.mp } } }
+          : { where: { id: characterId, stamina: { gte: cost.stamina } }, data: { stamina: { decrement: cost.stamina } } };
+        const spent = await tx.character.updateMany(payment);
+        if (spent.count !== 1) throw new StoryDungeonError('SEARCH_RESOURCE_LOW');
+      }
+      const changed = await tx.storyDungeonRun.updateMany({
+        where: { id: run.id, status: StoryDungeonRunStatus.ACTIVE },
+        data: {
+          status: StoryDungeonRunStatus.CLEARED,
+          clearedAt: new Date(),
+          currentStep: template.monsterKeys.length,
+        },
+      });
+      if (changed.count !== 1) throw new StoryDungeonError('RUN_NOT_ACTIVE');
+      await this.quests?.recordStoryDungeonClear(characterId, template, tx);
+      const fresh = await tx.storyDungeonRun.findUniqueOrThrow({ where: { id: runId } });
+      return this.toView(fresh, template);
+    });
   }
 
   /**
@@ -582,6 +641,7 @@ export class StoryDungeonService {
 
     return this.prisma.$transaction(async (tx) => {
       const claimedAt = new Date();
+      await lockCharacter(tx, characterId);
       const upd = await tx.storyDungeonRun.updateMany({
         where: {
           id: run.id,
@@ -660,10 +720,42 @@ export class StoryDungeonService {
   // Internal helpers
   // ──────────────────────────────────────────────────────────────────────
 
+  private async openRunTx(
+    tx: Prisma.TransactionClient,
+    run: StoryDungeonRun,
+    template: StoryDungeonTemplateDef,
+  ): Promise<StoryDungeonRunView> {
+    if (!storyTrialConfigByKey(template.key)) return this.toView(run, template);
+    if (run.status === StoryDungeonRunStatus.CLEARED) {
+      const encounter = await this.combat?.getStoryTrialEncounter(tx, run);
+      return this.toView(run, template, encounter);
+    }
+    // A legacy run that defeated its final opponent already earned this clear.
+    if (run.currentStep >= template.monsterKeys.length) {
+      const cleared = await tx.storyDungeonRun.update({
+        where: { id: run.id },
+        data: { status: StoryDungeonRunStatus.CLEARED, clearedAt: new Date() },
+      });
+      await this.quests?.recordStoryDungeonClear(run.characterId, template, tx);
+      return this.toView(cleared, template);
+    }
+    if (!this.combat) throw new StoryDungeonError('RUN_COMBAT_REQUIRED');
+    try {
+      const encounter = await this.combat.startStoryTrialTx(tx, run);
+      return this.toView(run, template, encounter);
+    } catch (error) {
+      if (error instanceof CombatError && error.code === 'ALREADY_IN_FIGHT') {
+        throw new StoryDungeonError(error.code);
+      }
+      throw error;
+    }
+  }
+
   private computeStatus(
     template: StoryDungeonTemplateDef,
     ctx: CharCtx,
   ): StoryDungeonAvailabilityStatus {
+    if (template.oneTime && ctx.claimedTemplateKeys.has(template.key)) return 'cleared';
     return computeStoryDungeonStatus(template, {
       realmOrder: ctx.realmOrder,
       questStateByKey: ctx.questStateByKey,
@@ -671,17 +763,23 @@ export class StoryDungeonService {
     });
   }
 
-  private async loadCtx(userId: string): Promise<CharCtx> {
-    const char = await this.prisma.character.findUnique({
+  private async loadCtx(userId: string, db: Prisma.TransactionClient = this.prisma): Promise<CharCtx> {
+    const char = await db.character.findUnique({
       where: { userId },
       select: { id: true, realmKey: true },
     });
     if (!char) throw new StoryDungeonError('NO_CHARACTER');
     const realmOrder = realmByKey(char.realmKey)?.order ?? 0;
-    const rows = await this.prisma.questProgress.findMany({
-      where: { characterId: char.id },
-      select: { questKey: true, status: true, stepProgress: true },
-    });
+    const [rows, claimedRuns] = await Promise.all([
+      db.questProgress.findMany({
+        where: { characterId: char.id },
+        select: { questKey: true, status: true, stepProgress: true },
+      }),
+      db.storyDungeonRun.findMany({
+        where: { characterId: char.id, claimedAt: { not: null } },
+        select: { templateKey: true },
+      }),
+    ]);
     const questStateByKey = new Map<string, QuestStateForStoryDungeon>();
     const questStepProgressByKey = new Map<string, Record<string, number>>();
     for (const r of rows) {
@@ -702,7 +800,7 @@ export class StoryDungeonService {
       questStepProgressByKey.set(r.questKey, readStepProgressJson(r.stepProgress));
     }
     return {
-      characterId: char.id,
+      claimedTemplateKeys: new Set(claimedRuns.map((run) => run.templateKey)),
       realmOrder,
       questStateByKey,
       questStepProgressByKey,
@@ -718,104 +816,20 @@ export class StoryDungeonService {
     return char.id;
   }
 
-  /**
-   * Phase 12.8.B — quest auto-advance khi clear story dungeon.
-   *
-   * Logic:
-   *  - Nếu template có `requiredQuestStep`, set `stepProgress[step.id]=step.count`
-   *    (idempotent — re-clear không double).
-   *  - Nếu mọi step trong quest đã done → auto-COMPLETE quest (mirror
-   *    `QuestService.transitionToCompleted` pattern). Service trực tiếp
-   *    updateMany `status: ACCEPTED → COMPLETED + completedAt`.
-   *  - Fail-soft cho mọi nhánh "quest đã CLAIMED/COMPLETED" — re-clear hoặc
-   *    flow legacy không gây 500.
-   */
-  private async applyQuestStepAdvance(
-    characterId: string,
-    template: StoryDungeonTemplateDef,
-  ): Promise<void> {
-    const def = questByKey(template.requiredQuestKey);
-    if (!def) return;
-
-    const row = await this.prisma.questProgress.findUnique({
-      where: {
-        characterId_questKey: {
-          characterId,
-          questKey: template.requiredQuestKey,
-        },
-      },
-      select: { id: true, status: true, stepProgress: true },
-    });
-    // Quest chưa từng accept/seed — KHÔNG tạo row mới (tránh phá flow Quest
-    // service chính). Player phải accept quest trước qua quest UI.
-    if (!row) return;
-    // Quest đã CLAIMED/COMPLETED — không touch (avoid double-reward path
-    // hoặc revert state). Chỉ ACCEPTED mới được advance step.
-    if (row.status !== 'ACCEPTED') return;
-
-    const stepIdToBump = template.requiredQuestStep;
-    const progress = readStepProgressJson(row.stepProgress);
-
-    if (stepIdToBump) {
-      const stepDef = def.steps.find((s) => s.id === stepIdToBump);
-      if (stepDef) {
-        const cur = progress[stepDef.id] ?? 0;
-        if (cur < stepDef.count) {
-          progress[stepDef.id] = stepDef.count;
-          await this.prisma.questProgress.updateMany({
-            where: { id: row.id, status: 'ACCEPTED' },
-            data: { stepProgress: progress as Prisma.InputJsonValue },
-          });
-        }
-      }
-    }
-
-    // Auto-COMPLETE nếu mọi step đã done.
-    if (this.allStepsDone(def, progress)) {
-      await this.transitionToCompleted(row.id);
-    }
-  }
-
-  private allStepsDone(def: QuestDef, progress: Record<string, number>): boolean {
-    for (const step of def.steps) {
-      if ((progress[step.id] ?? 0) < step.count) return false;
-    }
-    return true;
-  }
-
-  private async transitionToCompleted(progressId: string): Promise<void> {
-    const upd = await this.prisma.questProgress.updateMany({
-      where: { id: progressId, status: 'ACCEPTED' },
-      data: { status: 'COMPLETED', completedAt: new Date() },
-    });
-    if (upd.count !== 1) return;
-    // Mirror QuestService.transitionToCompleted: bump storyChapter cho main
-    // quest. Tách riêng khỏi claim để chapter tiến cả khi player chưa claim.
-    const row = await this.prisma.questProgress.findUnique({
-      where: { id: progressId },
-      select: { characterId: true, questKey: true },
-    });
-    if (!row) return;
-    const def = questByKey(row.questKey);
-    if (!def || def.kind !== 'main') return;
-    const targetChapter = def.requiredRealmOrder + 1;
-    await this.prisma.character.updateMany({
-      where: { id: row.characterId, storyChapter: { lt: targetChapter } },
-      data: { storyChapter: targetChapter },
-    });
-  }
-
   private toView(
     run: StoryDungeonRun,
     template: StoryDungeonTemplateDef,
+    encounter?: EncounterView | null,
   ): StoryDungeonRunView {
-    const totalSteps = template.monsterKeys.length;
-    const idx = run.currentStep;
+    const totalSteps = encounter ? encounter.dungeon.monsters.length : template.monsterKeys.length;
+    const idx = encounter ? encounter.monsterIndex : run.currentStep;
     const currentMonsterKey =
       run.status === StoryDungeonRunStatus.ACTIVE && idx < totalSteps
         ? template.monsterKeys[idx]
         : null;
-    const currentMonster = currentMonsterKey ? monsterByKey(currentMonsterKey) ?? null : null;
+    const currentMonster = encounter
+      ? run.status === StoryDungeonRunStatus.ACTIVE ? encounter.monster : null
+      : currentMonsterKey ? monsterByKey(currentMonsterKey) ?? null : null;
     return {
       id: run.id,
       templateKey: run.templateKey,
@@ -828,6 +842,7 @@ export class StoryDungeonService {
       clearedAt: run.clearedAt ? run.clearedAt.toISOString() : null,
       claimedAt: run.claimedAt ? run.claimedAt.toISOString() : null,
       rewardHint: template.rewardHint ?? null,
+      ...(encounter ? { encounter } : {}),
     };
   }
 }

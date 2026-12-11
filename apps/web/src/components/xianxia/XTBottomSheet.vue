@@ -20,6 +20,7 @@
  * sect-tint helper).
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { revealGamePanel, useGameMotion } from '@/lib/gameMotion';
 
 type Height = 'auto' | 'half' | 'tall' | string;
 type Tone = 'jade' | 'gold' | 'seal' | 'violet' | 'cyan' | 'sect';
@@ -68,6 +69,7 @@ const emit = defineEmits<{
 }>();
 
 const sheetRef = ref<HTMLDivElement | null>(null);
+useGameMotion(sheetRef, () => props.open && 'open', revealGamePanel);
 const restoreEl = ref<HTMLElement | null>(null);
 
 const sheetMaxHeight = computed<string>(() => {
@@ -395,15 +397,11 @@ onBeforeUnmount(() => {
 .xt-bsheet-leave-active {
   transition: opacity var(--xt-motion-base, 220ms) ease;
 }
-.xt-bsheet-enter-active .xt-bottom-sheet,
 .xt-bsheet-leave-active .xt-bottom-sheet {
   transition: transform var(--xt-motion-slow, 360ms) var(--xt-ease-soft, cubic-bezier(0.32, 0.72, 0.24, 1));
 }
 .xt-bsheet-enter-from {
   opacity: 0;
-}
-.xt-bsheet-enter-from .xt-bottom-sheet {
-  transform: translateY(100%);
 }
 .xt-bsheet-leave-to {
   opacity: 0;
@@ -415,11 +413,9 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .xt-bsheet-enter-active,
   .xt-bsheet-leave-active,
-  .xt-bsheet-enter-active .xt-bottom-sheet,
   .xt-bsheet-leave-active .xt-bottom-sheet {
     transition: opacity 120ms ease;
   }
-  .xt-bsheet-enter-from .xt-bottom-sheet,
   .xt-bsheet-leave-to .xt-bottom-sheet {
     transform: none;
   }
@@ -427,11 +423,9 @@ onBeforeUnmount(() => {
 
 html[data-motion='off'] .xt-bsheet-enter-active,
 html[data-motion='off'] .xt-bsheet-leave-active,
-html[data-motion='off'] .xt-bsheet-enter-active .xt-bottom-sheet,
 html[data-motion='off'] .xt-bsheet-leave-active .xt-bottom-sheet {
   transition: opacity 100ms ease;
 }
-html[data-motion='off'] .xt-bsheet-enter-from .xt-bottom-sheet,
 html[data-motion='off'] .xt-bsheet-leave-to .xt-bottom-sheet {
   transform: none;
 }

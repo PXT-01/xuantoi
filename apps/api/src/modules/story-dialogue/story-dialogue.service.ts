@@ -16,6 +16,7 @@ import {
   type StoryDialogueNodeDef,
   type StoryFlagValue,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { NpcAffinityService } from '../npc-affinity/npc-affinity.service';
@@ -248,6 +249,12 @@ function evaluateCondition(cond: StoryDialogueCondition, ctx: CharCtx): boolean 
       const cur = ctx.questStatusByKey.get(cond.questKey) ?? 'NOT_STARTED';
       return questStatusMatchesCondition(cond, cur);
     }
+    case 'quest_step': {
+      const step = questByKey(cond.questKey)?.steps.find((step) => step.id === cond.stepId);
+      if (!step) return false;
+      const progress = ctx.questStepProgressByKey.get(cond.questKey)?.[cond.stepId] ?? 0;
+      return (progress >= step.count) === cond.done;
+    }
     case 'flag_equals':
       return flagValueEquals(ctx.flags[cond.flagKey], cond.value);
     case 'flag_set':
@@ -286,6 +293,8 @@ function summarizeConditionForReason(cond: StoryDialogueCondition): string {
       return `realm_min:${cond.realmOrder}`;
     case 'quest_status':
       return `quest_status:${cond.questKey}=${cond.status}`;
+    case 'quest_step':
+      return `quest_step:${cond.questKey}.${cond.stepId}=${cond.done}`;
     case 'flag_equals':
       return `flag_equals:${cond.flagKey}=${String(cond.value)}`;
     case 'flag_set':
@@ -327,7 +336,7 @@ function buildChoiceView(
 ): StoryDialogueChoiceView {
   const condResult = evaluateAllConditions(choice.conditions, ctx);
   const hasGrantEffect = (choice.effects ?? []).some(
-    (e) => e.kind === 'give_reward' || e.kind === 'advance_quest_step',
+    (e) => e.kind === 'give_reward' || e.kind === 'advance_quest_step' || e.kind === 'change_affinity',
   );
   const parentSeen = ctx.seen.includes(parentNode.id);
   const alreadyApplied = parentSeen && hasGrantEffect;
@@ -353,12 +362,14 @@ function buildChoiceView(
 }
 
 function buildNodeView(node: StoryDialogueNodeDef, ctx: CharCtx): StoryDialogueNodeView {
+  const dialogueText =
+    node.textByChoice?.find(({ condition }) => evaluateCondition(condition, ctx)) ?? node;
   return {
     nodeId: node.id,
     npcKey: node.npcKey,
     questKey: node.questKey ?? null,
-    text: node.text,
-    textEn: node.textEn,
+    text: dialogueText.text,
+    textEn: dialogueText.textEn,
     seen: ctx.seen.includes(node.id),
     previousChoiceKey: ctx.choices[node.id] ?? null,
     choices: node.choices.map((c) => buildChoiceView(c, node, ctx)),
@@ -507,6 +518,7 @@ export class StoryDialogueService {
 
     // Apply effects atomic.
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, ctx.characterId);
       // Re-load row fresh inside tx (for race-safe seen/flags update).
       const charRow = await tx.character.findUnique({
         where: { id: ctx.characterId },
@@ -519,6 +531,9 @@ export class StoryDialogueService {
       });
       if (!charRow) throw new StoryDialogueError('NO_CHARACTER');
       const seen = new Set(readJsonArray(charRow.storyDialogueSeen));
+      if (hasGrantEffect && seen.has(node.id)) {
+        throw new StoryDialogueError('ALREADY_APPLIED');
+      }
       const flags: Record<string, StoryFlagValue> = { ...readJsonFlagMap(charRow.storyFlags) };
       const choices: Record<string, string> = {
         ...readJsonChoiceMap(charRow.storyDialogueChoices),
@@ -599,19 +614,25 @@ export class StoryDialogueService {
             const progress = readStepProgressJson(row.stepProgress);
             const cur = progress[stepDef.id] ?? 0;
             const next = Math.min(stepDef.count, cur + amount);
-            if (next !== cur) {
-              progress[stepDef.id] = next;
-              await tx.questProgress.updateMany({
-                where: { id: row.id, status: 'ACCEPTED' },
-                data: { stepProgress: progress as Prisma.InputJsonValue },
-              });
-            }
-            // Auto-complete khi tất cả step done.
+            progress[stepDef.id] = next;
             const allDone = def.steps.every((s) => (progress[s.id] ?? 0) >= s.count);
-            if (allDone) {
-              await tx.questProgress.updateMany({
-                where: { id: row.id, status: 'ACCEPTED' },
-                data: { status: 'COMPLETED', completedAt: new Date() },
+            const updated = await tx.questProgress.updateMany({
+              where: {
+                id: row.id,
+                status: 'ACCEPTED',
+                stepProgress: { equals: row.stepProgress === null ? Prisma.JsonNull : row.stepProgress },
+              },
+              data: {
+                stepProgress: progress as Prisma.InputJsonValue,
+                ...(allDone ? { status: 'COMPLETED' as const, completedAt: new Date() } : {}),
+              },
+            });
+            if (updated.count !== 1) throw new StoryDialogueError('ALREADY_APPLIED');
+            if (allDone && def.kind === 'main') {
+              const chapter = def.requiredRealmOrder + 1;
+              await tx.character.updateMany({
+                where: { id: ctx.characterId, storyChapter: { lt: chapter } },
+                data: { storyChapter: chapter },
               });
             }
             applied.push(e);

@@ -403,6 +403,11 @@ defineExpose({ refresh });
       </p>
     </div>
 
+    <router-link v-else-if="run.arenaMode" :to="{ path: '/explore/san-hop-luc', query: { focus: 'arena-boss', run: run.id } }"
+                 class="inline-block text-amber-200 underline" data-testid="coop-boss-open-arena">
+      {{ t('exploration.areas.san-hop-luc') }}
+    </router-link>
+
     <!-- Active run -->
     <div
       v-else

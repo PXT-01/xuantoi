@@ -6,6 +6,9 @@ import { createI18n } from 'vue-i18n';
 import DailyLoopPanel from '@/components/DailyLoopPanel.vue';
 import { useGameStore } from '@/stores/game';
 import { useBadgesStore } from '@/stores/badges';
+import { useQuestStore } from '@/stores/quest';
+import enMessages from '@/i18n/en.json';
+import viMessages from '@/i18n/vi.json';
 import type { CharacterStatePayload } from '@xuantoi/shared';
 
 // Mock dailyLogin API
@@ -70,22 +73,24 @@ function buildRouter() {
       { path: '/home', component: { template: '<div/>' } },
       { path: '/cultivation', component: { template: '<div/>' } },
       { path: '/missions', component: { template: '<div/>' } },
+      { path: '/quests', component: { template: '<div/>' } },
       { path: '/boss', component: { template: '<div/>' } },
       { path: '/mail', component: { template: '<div/>' } },
       { path: '/breakthrough', component: { template: '<div/>' } },
+      { path: '/tribulation', component: { template: '<div/>' } },
       { path: '/sect-war', component: { template: '<div/>' } },
     ],
   });
 }
 
-function buildI18n() {
+function buildI18n(locale: 'vi' | 'en' = 'vi') {
   return createI18n({
     legacy: false,
-    locale: 'vi',
+    locale,
     fallbackLocale: 'vi',
     missingWarn: false,
     fallbackWarn: false,
-    messages: { vi: {} },
+    messages: { vi: viMessages, en: enMessages },
   });
 }
 
@@ -136,7 +141,7 @@ describe('DailyLoopPanel', () => {
     expect(item.classes()).toContain('xt-daily-loop__item--active');
   });
 
-  it('shows daily login as claimable when canClaimToday=true', async () => {
+  it('renders the localized daily login title and reward when claimable', async () => {
     getDailyLoginStatusMock.mockResolvedValueOnce({
       todayDateLocal: '2026-05-17',
       canClaimToday: true,
@@ -144,7 +149,7 @@ describe('DailyLoopPanel', () => {
       nextRewardLinhThach: '500',
     });
     const router = buildRouter();
-    const i18n = buildI18n();
+    const i18n = buildI18n('en');
     const game = useGameStore();
     game.character = buildCharacter();
     const w = mount(DailyLoopPanel, {
@@ -155,6 +160,8 @@ describe('DailyLoopPanel', () => {
     const item = w.find('[data-testid="daily-loop-item-daily-login"]');
     expect(item.exists()).toBe(true);
     expect(item.classes()).toContain('xt-daily-loop__item--claimable');
+    expect(item.get('.xt-daily-loop__item-title').text()).toBe('Daily Check-in');
+    expect(item.get('.xt-daily-loop__reward').text()).toBe('Day 3 streak · +500 spirit stones');
   });
 
   it('shows daily login as completed when already claimed', async () => {
@@ -264,13 +271,13 @@ describe('DailyLoopPanel', () => {
     expect(w.find('[data-testid="daily-loop-item-sect"]').exists()).toBe(false);
   });
 
-  it('shows breakthrough activity when breakthroughReady', async () => {
+  it.each(['/breakthrough', '/tribulation'])('uses the suggested breakthrough route %s', async (route) => {
     const router = buildRouter();
     const i18n = buildI18n();
     const game = useGameStore();
     game.character = buildCharacter();
     const badges = useBadgesStore();
-    badges.actions = [{ key: 'BREAKTHROUGH_READY', priority: 1, params: {}, route: '/breakthrough' }];
+    badges.actions = [{ key: 'BREAKTHROUGH_READY', priority: 1, params: {}, route }];
     const w = mount(DailyLoopPanel, {
       global: { plugins: [router, i18n] },
     });
@@ -279,6 +286,9 @@ describe('DailyLoopPanel', () => {
     const item = w.find('[data-testid="daily-loop-item-breakthrough"]');
     expect(item.exists()).toBe(true);
     expect(item.classes()).toContain('xt-daily-loop__item--claimable');
+    await item.get('[data-testid="daily-loop-go-breakthrough"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe(route);
   });
 
   it('Go button navigates to correct route', async () => {
@@ -296,6 +306,37 @@ describe('DailyLoopPanel', () => {
     expect(goBtn.exists()).toBe(true);
     await goBtn.trigger('click');
     expect(pushSpy).toHaveBeenCalledWith('/cultivation');
+  });
+
+  it('opens quests when a completed quest has a reward to claim', async () => {
+    const router = buildRouter();
+    const i18n = buildI18n();
+    useGameStore().character = buildCharacter();
+    useQuestStore().quests = [
+      {
+        key: 'first_quest',
+        name: 'First quest',
+        description: '',
+        kind: 'main',
+        realmKey: 'phamnhan',
+        requiredRealmOrder: 0,
+        giverNpcKey: 'npc_example',
+        chainKey: null,
+        prerequisiteQuestKey: null,
+        status: 'COMPLETED',
+        steps: [],
+        completable: true,
+        acceptedAt: null,
+        completedAt: null,
+        claimedAt: null,
+        rewards: {},
+      },
+    ];
+    const w = mount(DailyLoopPanel, { global: { plugins: [router, i18n] } });
+    await router.isReady();
+    await w.get('[data-testid="daily-loop-go-quests"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/quests');
   });
 
   it('shows activity count badge in header', async () => {

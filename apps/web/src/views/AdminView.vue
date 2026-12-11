@@ -478,7 +478,7 @@ async function refreshAudit(): Promise<void> {
 
 async function toggleBan(u: AdminUserRow): Promise<void> {
   if (!canTargetUser({ actorUserId: auth.user?.id, targetUserId: u.id }).allowed) {
-    toast.push({ type: 'error', text: t('errors.CANNOT_TARGET_SELF') });
+    toast.push({ type: 'error', text: t('admin.errors.CANNOT_TARGET_SELF') });
     return;
   }
   const action = u.banned ? t('admin.users.actionUnlock') : t('admin.users.actionLock');
@@ -504,7 +504,7 @@ async function changeRole(u: AdminUserRow, role: Role): Promise<void> {
       type: 'error',
       text:
         guard.reason === 'SELF_TARGET'
-          ? t('errors.CANNOT_TARGET_SELF')
+          ? t('admin.errors.CANNOT_TARGET_SELF')
           : t('admin.noPermission'),
     });
     // Force-refresh để revert select về role cũ trên UI.
@@ -526,7 +526,7 @@ async function changeRole(u: AdminUserRow, role: Role): Promise<void> {
 
 function openGrant(u: AdminUserRow): void {
   if (!canTargetUser({ actorUserId: auth.user?.id, targetUserId: u.id }).allowed) {
-    toast.push({ type: 'error', text: t('errors.CANNOT_TARGET_SELF') });
+    toast.push({ type: 'error', text: t('admin.errors.CANNOT_TARGET_SELF') });
     return;
   }
   grantOpen.value = u.id;
@@ -554,7 +554,7 @@ async function submitGrant(): Promise<void> {
 
 function openRevoke(u: AdminUserRow): void {
   if (isSelfTarget(auth.user?.id, u.id)) {
-    toast.push({ type: 'error', text: t('errors.CANNOT_TARGET_SELF') });
+    toast.push({ type: 'error', text: t('admin.errors.CANNOT_TARGET_SELF') });
     return;
   }
   revokeOpen.value = u.id;

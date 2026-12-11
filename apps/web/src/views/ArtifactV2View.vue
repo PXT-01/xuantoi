@@ -384,7 +384,7 @@ function fmtPercent(v: number): string {
           <li
             v-for="row in filteredOwned"
             :key="row.id"
-            class="artifact-v2__card"
+            class="xt-material-panel xt-scroll-card artifact-v2__card"
             :data-testid="`artifact-v2-card-${row.id}`"
           >
             <header>

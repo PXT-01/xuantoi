@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
+import { reactive } from 'vue';
 import { createI18n } from 'vue-i18n';
 import { setActivePinia, createPinia } from 'pinia';
 import type { InventoryView, RefineResult } from '@/api/inventory';
 import type { ItemDef } from '@xuantoi/shared';
+import { itemByKey } from '@xuantoi/shared';
 
 /**
  * InventoryView smoke tests (session 9j task C / K3.2): cover onMounted
@@ -53,8 +55,10 @@ vi.mock('@/api/skill', async () => {
 });
 
 const routerReplaceMock = vi.fn();
+const routeQuery: { item?: string } = {};
 vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplaceMock }),
+  useRoute: () => ({ query: routeQuery }),
 }));
 
 const toastPushMock = vi.fn();
@@ -70,10 +74,11 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => authState,
 }));
 
-const gameState = {
+const gameState = reactive({
   bindSocket: vi.fn(),
   fetchState: vi.fn().mockResolvedValue(undefined),
-};
+  character: null as { realmKey: string; realmStage: number; exp: string; expNext: string } | null,
+});
 vi.mock('@/stores/game', () => ({
   useGameStore: () => gameState,
 }));
@@ -255,10 +260,21 @@ function makeRefineResult(over: Partial<RefineResult> = {}): RefineResult {
 }
 
 function mountView() {
-  return mount(InventoryViewComponent, { global: { plugins: [i18n] } });
+  return mount(InventoryViewComponent, {
+    global: {
+      plugins: [i18n],
+      stubs: {
+        RouterLink: {
+          props: ['to'],
+          template: '<a :href="typeof to === \'string\' ? to : undefined"><slot /></a>',
+        },
+      },
+    },
+  });
 }
 
 beforeEach(() => {
+  routeQuery.item = undefined;
   setActivePinia(createPinia());
   listInventoryMock.mockReset();
   equipItemMock.mockReset();
@@ -277,6 +293,7 @@ beforeEach(() => {
   gameState.bindSocket.mockReset();
   gameState.fetchState.mockReset();
   gameState.fetchState.mockResolvedValue(undefined);
+  gameState.character = null;
 });
 
 describe('InventoryView — onMounted routing', () => {
@@ -629,6 +646,29 @@ describe('InventoryView — unequip flow', () => {
 });
 
 describe('InventoryView — use flow', () => {
+  it('opens the exact story reward and refreshes breakthrough readiness after using it', async () => {
+    routeQuery.item = 'co_thien_dan';
+    const item = itemByKey('co_thien_dan')!;
+    const pill = makeInv({ id: 'owned-pill', itemKey: item.key, item });
+    gameState.character = { realmKey: 'phamnhan', realmStage: 1, exp: '250', expNext: '650' };
+    gameState.fetchState.mockImplementationOnce(async () => undefined).mockImplementationOnce(async () => {
+      gameState.character = { realmKey: 'phamnhan', realmStage: 1, exp: '750', expNext: '650' };
+    });
+    listInventoryMock.mockResolvedValue([makeInv(), pill]);
+    useItemMock.mockResolvedValue([makeInv()]);
+
+    const view = mountView();
+    await flushPromises();
+    const guide = view.get('[data-testid="inventory-focused-pill"]');
+    expect(guide.text()).toContain(item.name);
+    await guide.get('[data-testid="inventory-use-focused"]').trigger('click');
+    await flushPromises();
+    expect(useItemMock.mock.calls).toEqual([['owned-pill']]);
+    expect(guide.find('[data-testid="inventory-use-focused"]').exists()).toBe(false);
+    expect(guide.get('[data-testid="inventory-pill-cultivation"]').attributes('href')).toBe('/breakthrough');
+    view.unmount();
+  });
+
   it('click Dùng → useItem + toast success + list cập nhật (qty giảm)', async () => {
     const pill = makeInv({
       id: 'i_pill',
@@ -1464,6 +1504,45 @@ describe('InventoryView — Phase 11.4.C combine flow', () => {
       type: 'error',
       text: 'Không đủ linh thạch.',
     });
+  });
+});
+
+describe('InventoryView — large bags', () => {
+  it('bounds mounted rows and keeps the full filtered inventory reachable', async () => {
+    const pill = itemByKey('huyet_chi_dan')!;
+    listInventoryMock.mockResolvedValue(Array.from({ length: 80 }, (_, index) =>
+      makeInv({
+        id: `bag-${index}`,
+        itemKey: pill.key,
+        item: { ...pill, name: `Món ${index + 1}` },
+        locked: index === 79,
+      }),
+    ));
+    const view = mountView();
+    await flushPromises();
+
+    const rows = () => view.findAll('[data-testid="inventory-lock-toggle"]');
+    const pageSelect = () => view.get<HTMLSelectElement>('[data-testid="inventory-page-select"]');
+    expect(rows()).toHaveLength(36);
+    expect(view.get('[data-testid="inventory-page-prev"]').attributes('disabled')).toBeDefined();
+
+    await view.get('[data-testid="inventory-page-next"]').trigger('click');
+    expect(pageSelect().element.value).toBe('2');
+    expect(rows()).toHaveLength(36);
+
+    await pageSelect().setValue('3');
+    expect(rows()).toHaveLength(8);
+    expect(view.get('[data-testid="inventory-page-next"]').attributes('disabled')).toBeDefined();
+
+    const lockedOnly = view.get('[data-testid="inventory-show-locked-only"]');
+    await lockedOnly.setValue(true);
+    expect(rows()).toHaveLength(1);
+    expect(view.text()).toContain('Món 80');
+
+    await lockedOnly.setValue(false);
+    expect(rows()).toHaveLength(36);
+    expect(pageSelect().element.value).toBe('1');
+    view.unmount();
   });
 });
 

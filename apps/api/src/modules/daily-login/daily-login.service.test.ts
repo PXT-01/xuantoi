@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
+import type { LiveOpsEventSchedulerService } from '../liveops-event-scheduler/liveops-event-scheduler.service';
 import {
   DAILY_LOGIN_LINH_THACH,
   DailyLoginError,
@@ -45,6 +46,21 @@ describe('DailyLoginService — helpers', () => {
 });
 
 describe('DailyLoginService — status()', () => {
+  it('previews and pays exactly 120 with the twenty percent bonus', async () => {
+    const u = await makeUserChar(prisma, { linhThach: 0n });
+    const now = new Date('2026-04-29T01:00:00.000Z');
+    const liveOps = {
+      getRuntimeModifiers: async () => [
+        { eventKey: 'checkin_bonus', type: 'DAILY_LOGIN_BONUS', multiplier: 1.2 },
+      ],
+    } as unknown as LiveOpsEventSchedulerService;
+    const service = new DailyLoginService(prisma, new CurrencyService(prisma), undefined, liveOps);
+    expect(await service.status(u.userId, now)).toMatchObject({ nextRewardLinhThach: '120' });
+    expect(await service.claim(u.userId, now)).toMatchObject({ linhThachDelta: '120' });
+    const saved = await prisma.currencyLedger.findFirstOrThrow({ where: { characterId: u.characterId } });
+    expect(saved.delta).toBe(120n);
+  });
+
   it('character mới chưa claim → canClaimToday=true, currentStreak=0', async () => {
     const u = await makeUserChar(prisma);
     const s = await svc.status(u.userId);

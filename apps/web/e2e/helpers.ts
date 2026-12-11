@@ -28,6 +28,19 @@ export function apiBase(): string {
   return process.env.E2E_API_BASE ?? API_BASE_DEFAULT;
 }
 
+export async function selectExplorationLandmark(
+  page: Page, key: string, input: 'click' | 'tap' = 'click',
+): Promise<void> {
+  const marker = page.getByTestId('exploration-landmark-' + key);
+  if (await marker.getAttribute('tabindex') !== '-1') {
+    await marker[input]();
+    return;
+  }
+  const directory = page.getByTestId('exploration-directory');
+  await directory.locator('summary')[input]();
+  await directory.getByTestId('exploration-directory-' + key)[input]();
+}
+
 export type SectKey = 'thanh_van' | 'huyen_thuy' | 'tu_la';
 
 export interface OnboardOptions {
@@ -343,36 +356,32 @@ export async function adminSeedTalent(
 }
 
 /**
- * Phase 11 nâng cao §5 PR3 E2E seed harness — admin grant-exp để đẩy
- * character đến peak realm (stage=9 + exp ≥ cost(9)) deterministic.
- *
- * Mirror pattern `adminSeedTalent`: separate `APIRequestContext` cho admin
- * cookie jar không đụng player session. Reuse PR #383 admin seed harness
- * `POST /admin/users/:id/grant-exp` — service tự auto-advance stages 1..8
- * (consume cost mỗi stage) và dừng ở stage 9 với residual exp ≥ cost(9).
- *
- * Bootstrap requirement: `pnpm --filter @xuantoi/api bootstrap` phải tạo
- * `admin@example.com` (hoặc env `E2E_ADMIN_EMAIL`/`E2E_ADMIN_PASSWORD` override).
- *
- * Default `expDelta='200000'` đủ cho fresh `luyenkhi` char: cumulative cost
- * stage 1..8 = 55031 → residual 144969 ≥ cost(9) 23613 → peak achievable.
- *
- * Throws nếu admin login fail (chưa bootstrap), `grant-exp` fail (PR #383
- * endpoint chưa migrate), hoặc response ok=false.
+ * Grant the EXP required by a test. The player advances through the
+ * regular breakthrough API.
  */
-export interface AdminSeedBreakthroughPeakOptions {
-  /** EXP delta string (BigInt-as-string). Default `'200000'` (luyenkhi peak). */
-  expDelta?: string;
-  /** Audit reason. Default `'e2e Phase 11 nâng cao §5 PR3 breakthrough peak seed'`. */
-  reason?: string;
+export async function adminGrantExp(
+  targetUserId: string,
+  exp: bigint,
+  reason: string,
+): Promise<void> {
+  await withAdminContext('adminGrantExp', async (ctx) => {
+    const grantRes = await ctx.post(`/api/admin/users/${targetUserId}/grant-exp`, {
+      data: { exp: exp.toString(), reason },
+    });
+    await expectOk(grantRes, `admin/users/${targetUserId}/grant-exp`);
+  });
 }
 
-export async function adminSeedBreakthroughPeak(
-  targetUserId: string,
-  opts: AdminSeedBreakthroughPeakOptions = {},
-): Promise<void> {
-  const expDelta = opts.expDelta ?? '200000';
-  const reason = opts.reason ?? 'e2e Phase 11 nâng cao §5 PR3 breakthrough peak seed';
+export async function adminSetRealm(targetUserId: string, realmKey: string, reason: string): Promise<void> {
+  await withAdminContext('adminSetRealm', async (ctx) => {
+    const setRealm = await ctx.post(`/api/admin/users/${targetUserId}/set-realm`, {
+      data: { realmKey, realmStage: 1, reason },
+    });
+    await expectOk(setRealm, `admin/users/${targetUserId}/set-realm`);
+  });
+}
+
+async function withAdminContext(action: string, run: (ctx: APIRequestContext) => Promise<void>): Promise<void> {
   const email = process.env.E2E_ADMIN_EMAIL ?? ADMIN_EMAIL_DEFAULT;
   const password = process.env.E2E_ADMIN_PASSWORD ?? ADMIN_PASSWORD_DEFAULT;
   const base = apiBase();
@@ -387,16 +396,13 @@ export async function adminSeedBreakthroughPeak(
       loginBody?.data?.user?.role !== 'ADMIN'
     ) {
       throw new Error(
-        `[e2e helpers] adminSeedBreakthroughPeak: admin login failed (status=${loginRes.status()}, ` +
+        `[e2e helpers] ${action}: admin login failed (status=${loginRes.status()}, ` +
           `role=${loginBody?.data?.user?.role}). Bootstrap admin@example.com? ` +
           `body=${JSON.stringify(loginBody).slice(0, 200)}`,
       );
     }
 
-    const grantRes = await ctx.post(`${base}/api/admin/users/${targetUserId}/grant-exp`, {
-      data: { exp: expDelta, reason },
-    });
-    await expectOk(grantRes, `admin/users/${targetUserId}/grant-exp`);
+    await run(ctx);
   } finally {
     await ctx.dispose().catch(() => undefined);
   }

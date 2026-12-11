@@ -151,6 +151,7 @@ export * from './admin-mail';
 export * from './story-chapters-quyen-ii-iv';
 export * from './story-quest-expansion';
 export * from './story-quest-dialogues';
+export * from './story-v2-runtime-targets';
 
 // ─── Phase 34.0 — 7-Day Onboarding Questline ───────────────────────────────
 export * from './onboarding-7-day';

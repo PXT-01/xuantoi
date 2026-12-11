@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import * as api from '@/api/storyDungeon';
+import { performAction, type EncounterView, type StoryTrialChoice } from '@/api/combat';
+import { extractApiErrorCode } from '@/lib/apiError';
 
 /**
  * Phase 12.8.C — Story Dungeon FE store (catalog + runtime).
@@ -28,8 +30,7 @@ const SUBMIT_CLAIM = 'claim';
 
 function extractErrorCode(e: unknown): string {
   return (
-    (e as { code?: string }).code ??
-    (e as { error?: { code?: string } }).error?.code ??
+    extractApiErrorCode(e) ??
     'UNKNOWN_ERROR'
   );
 }
@@ -109,10 +110,50 @@ export const useStoryDungeonStore = defineStore('storyDungeon', () => {
     submittingKey.value = templateKey;
     submittingError.value = null;
     try {
-      await api.startStoryDungeon(templateKey);
+      const run = await api.startStoryDungeon(templateKey);
+      if (run?.encounter) activeRun.value = run;
       await load();
     } catch (e) {
       submittingError.value = extractErrorCode(e);
+      throw e;
+    } finally {
+      submittingKey.value = null;
+    }
+  }
+
+  async function actInTrial(choice: StoryTrialChoice): Promise<EncounterView | undefined> {
+    const run = activeRun.value;
+    const encounter = run?.encounter;
+    if (!run || !encounter?.trial || encounter.status !== 'ACTIVE' || submittingKey.value) return;
+    submittingKey.value = 'combat';
+    submittingError.value = null;
+    try {
+      const next = await performAction(encounter.id, { ...choice, expectedTurn: encounter.trial.turns });
+      activeRun.value = { ...run, encounter: next };
+      if (next.status !== 'ACTIVE') await load();
+      return next;
+    } catch (e) {
+      submittingError.value = extractErrorCode(e);
+      await load();
+      throw e;
+    } finally {
+      submittingKey.value = null;
+    }
+  }
+
+  async function search(path: api.StoryDungeonSearchPath): Promise<api.StoryDungeonRunView> {
+    const run = activeRun.value;
+    if (!run) throw notActiveRunError();
+    submittingKey.value = 'search';
+    submittingError.value = null;
+    try {
+      const cleared = await api.searchStoryDungeon(run.id, path);
+      activeRun.value = cleared;
+      await load();
+      return cleared;
+    } catch (e) {
+      submittingError.value = extractErrorCode(e);
+      await load();
       throw e;
     } finally {
       submittingKey.value = null;
@@ -223,6 +264,8 @@ export const useStoryDungeonStore = defineStore('storyDungeon', () => {
     load,
     start,
     advance,
+    actInTrial,
+    search,
     clear,
     claim,
     clearLastClaimResult,

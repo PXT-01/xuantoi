@@ -20,6 +20,7 @@ import type {
   MyPartyDungeonRoomResponse,
   PartyDungeonRewardClaimDto,
   PartyDungeonRunDetailResponse,
+  PartyDungeonStation,
 } from '@xuantoi/shared';
 import { apiClient } from './client';
 
@@ -37,9 +38,9 @@ function unwrap<T>(env: Envelope<T>): T {
   return env.data;
 }
 
-export async function getMyPartyDungeonRoom(): Promise<MyPartyDungeonRoomResponse> {
+export async function getMyPartyDungeonRoom(field = false): Promise<MyPartyDungeonRoomResponse> {
   const { data } = await apiClient.get<Envelope<MyPartyDungeonRoomResponse>>(
-    '/party/dungeon/room',
+    field ? '/party/dungeon/room?field=1' : '/party/dungeon/room',
   );
   return unwrap(data);
 }
@@ -55,10 +56,18 @@ export async function getPartyDungeonRunDetail(
 
 export async function createPartyDungeonRoom(
   dungeonKey: string,
+  fieldMode = false,
 ): Promise<MyPartyDungeonRoomResponse> {
   const { data } = await apiClient.post<Envelope<MyPartyDungeonRoomResponse>>(
     '/party/dungeon/rooms',
-    { dungeonKey },
+    { dungeonKey, ...(fieldMode ? { fieldMode: true } : {}) },
+  );
+  return unwrap(data);
+}
+
+export async function securePartyDungeonStation(roomId: string, station: PartyDungeonStation): Promise<MyPartyDungeonRoomResponse> {
+  const { data } = await apiClient.post<Envelope<MyPartyDungeonRoomResponse>>(
+    '/party/dungeon/field/stations', { roomId, station },
   );
   return unwrap(data);
 }

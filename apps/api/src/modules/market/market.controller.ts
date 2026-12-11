@@ -143,6 +143,7 @@ export class MarketController {
         fail(code, HttpStatus.NOT_FOUND);
       // eslint-disable-next-line no-fallthrough
       case 'ITEM_EQUIPPED':
+      case 'ITEM_NOT_TRADABLE':
       case 'INVALID_QTY':
       case 'INVALID_PRICE':
       case 'PRICE_TOO_LOW':

@@ -137,4 +137,19 @@ describe('useNpcStore.openDialogue / refreshActiveDialogue', () => {
     await s.refreshActiveDialogue();
     expect(fetchNpcDialogueMock).not.toHaveBeenCalled();
   });
+
+  it('keeps the current conversation when the previous NPC response arrives late', async () => {
+    let completePrevious!: (dialogue: NpcDialogueView) => void;
+    fetchNpcDialogueMock
+      .mockReturnValueOnce(new Promise<NpcDialogueView>((resolve) => { completePrevious = resolve; }))
+      .mockResolvedValueOnce(STUB_DIALOGUE_REFRESH);
+    const s = useNpcStore();
+    const pending = s.openDialogue('npc_x');
+    s.closeDialogue();
+    await s.openDialogue('npc_y');
+    completePrevious(STUB_DIALOGUE);
+    await pending;
+    expect(s.activeNpcKey).toBe('npc_y');
+    expect(s.activeDialogue).toEqual(STUB_DIALOGUE_REFRESH);
+  });
 });

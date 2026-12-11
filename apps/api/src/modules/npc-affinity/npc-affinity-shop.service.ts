@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { CurrencyKind } from '@prisma/client';
+import { CurrencyKind, type Prisma } from '@prisma/client';
 import {
   AFFINITY_TIERS,
   NPC_AFFINITY_SHOPS,
@@ -17,6 +17,7 @@ import {
   type NpcHiddenUnlockView,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { CurrencyService, CurrencyError } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
 import { startOfLocalDay } from '../combat/combat.service';
@@ -182,6 +183,7 @@ export class NpcAffinityShopService {
       if (!view) continue; // catalog drift — skip silent.
 
       const purchased = await this.countPurchasedInWindow(
+        this.prisma,
         characterId,
         npcKey,
         entry,
@@ -233,11 +235,7 @@ export class NpcAffinityShopService {
    *   3. CurrencyService.applyTx (-cost) — throw INSUFFICIENT_FUNDS nếu thiếu.
    *   4. InventoryService.grantTx — grant qty.
    *
-   * Race condition: 2 concurrent buy cùng item, cùng cửa sổ →
-   *   - count A == count B (snapshot trước khi insert).
-   *   - Cả 2 spend OK, cả 2 grant OK → ledger sum vượt limit 1 đơn vị.
-   *   Acceptable for MVP (mirror ShopService); rate-limit + dailyLimit nhỏ
-   *   giữ overshoot bounded.
+   * Khoá nhân vật trước khi kiểm tra giới hạn để các lần mua liên tiếp dùng cùng sổ giao dịch.
    */
   async buy(input: BuyShopItemInput): Promise<BuyShopItemResult> {
     const qty = input.qty ?? 1;
@@ -280,37 +278,31 @@ export class NpcAffinityShopService {
 
     const now = input.now ?? new Date();
     const tz = getNpcShopResetTz();
-    const purchased = await this.countPurchasedInWindow(
-      input.characterId,
-      input.npcKey,
-      entry,
-      now,
-      tz,
-    );
-
-    if (entry.stockType === 'daily' && typeof entry.dailyLimit === 'number') {
-      if (purchased + qty > entry.dailyLimit) {
-        throw new NpcAffinityShopError(
-          'DAILY_LIMIT_REACHED',
-          `${entry.dailyLimit}/day, used=${purchased}`,
-        );
-      }
-    } else if (entry.stockType === 'weekly' && typeof entry.weeklyLimit === 'number') {
-      if (purchased + qty > entry.weeklyLimit) {
-        throw new NpcAffinityShopError(
-          'WEEKLY_LIMIT_REACHED',
-          `${entry.weeklyLimit}/week, used=${purchased}`,
-        );
-      }
-    }
-
+    const limit =
+      entry.stockType === 'daily'
+        ? entry.dailyLimit ?? null
+        : entry.stockType === 'weekly'
+          ? entry.weeklyLimit ?? null
+          : null;
     const totalCost = entry.cost * qty;
     const currencyKind: CurrencyKind =
       entry.currency === 'TIEN_NGOC' ? CurrencyKind.TIEN_NGOC : CurrencyKind.LINH_THACH;
     const refId = `${input.npcKey}:${input.itemKey}`;
 
+    let purchasedAfter: number;
     try {
-      await this.prisma.$transaction(async (tx) => {
+      purchasedAfter = await this.prisma.$transaction(async (tx) => {
+        await lockCharacter(tx, input.characterId);
+        const purchased = await this.countPurchasedInWindow(
+          tx, input.characterId, input.npcKey, entry, now, tz,
+        );
+        if (limit !== null && purchased + qty > limit) {
+          const daily = entry.stockType === 'daily';
+          throw new NpcAffinityShopError(
+            daily ? 'DAILY_LIMIT_REACHED' : 'WEEKLY_LIMIT_REACHED',
+            `${limit}/${daily ? 'day' : 'week'}, used=${purchased}`,
+          );
+        }
         await this.currency.applyTx(tx, {
           characterId: input.characterId,
           currency: currencyKind,
@@ -343,6 +335,7 @@ export class NpcAffinityShopService {
             },
           },
         );
+        return purchased + qty;
       });
     } catch (err) {
       if (err instanceof CurrencyError && err.code === 'INSUFFICIENT_FUNDS') {
@@ -351,13 +344,6 @@ export class NpcAffinityShopService {
       throw err;
     }
 
-    const purchasedAfter = purchased + qty;
-    const limit =
-      entry.stockType === 'daily'
-        ? entry.dailyLimit ?? null
-        : entry.stockType === 'weekly'
-          ? entry.weeklyLimit ?? null
-          : null;
     const remaining = limit === null ? null : Math.max(0, limit - purchasedAfter);
 
     return {
@@ -407,6 +393,7 @@ export class NpcAffinityShopService {
    * Mirror `ShopService.buy` daily aggregate; weekly query thêm cho stockType=weekly.
    */
   private async countPurchasedInWindow(
+    db: Pick<Prisma.TransactionClient, 'itemLedger'>,
     characterId: string,
     npcKey: string,
     entry: NpcAffinityShopItemDef,
@@ -421,7 +408,7 @@ export class NpcAffinityShopService {
       windowStart = startOfLocalWeek(now, tz);
     }
     const refId = `${npcKey}:${entry.itemKey}`;
-    const agg = await this.prisma.itemLedger.aggregate({
+    const agg = await db.itemLedger.aggregate({
       where: {
         characterId,
         itemKey: entry.itemKey,

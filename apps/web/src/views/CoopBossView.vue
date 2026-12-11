@@ -77,6 +77,10 @@ function goToCombatHub(): void {
         {{ t('coopBoss.roleHint') }}
       </p>
       <nav class="flex flex-wrap gap-2 text-xs" data-testid="coop-boss-cross-nav">
+        <router-link :to="{ path: '/explore/san-hop-luc', query: { focus: 'arena-boss' } }"
+                     class="text-amber-300 hover:text-amber-100 underline" data-testid="coop-boss-go-arena">
+          {{ t('exploration.areas.san-hop-luc') }}
+        </router-link>
         <span class="text-ink-400">{{ t('coopBoss.crossNav.label') }}:</span>
         <router-link
           to="/party"
@@ -108,10 +112,10 @@ function goToCombatHub(): void {
       data-testid="coop-boss-no-character"
     >
       <p class="text-ink-300 text-lg">
-        {{ t('coopBoss.noCharacter', 'Bạn cần tạo nhân vật trước khi tham gia Co-op Boss') }}
+        {{ t('coopBoss.noCharacter') }}
       </p>
       <MButton data-testid="coop-boss-create-char" @click="router.push('/onboarding')">
-        {{ t('coopBoss.createCharacter', 'Tạo Nhân Vật') }}
+        {{ t('coopBoss.createCharacter') }}
       </MButton>
     </section>
 
@@ -126,14 +130,14 @@ function goToCombatHub(): void {
         data-testid="coop-boss-info"
       >
         <h4 class="text-xs uppercase tracking-widest text-ink-200">
-          {{ t('coopBoss.info.title', 'Cách Thức Hoạt Động') }}
+          {{ t('coopBoss.info.title') }}
         </h4>
         <ul class="text-xs text-ink-300 space-y-1 list-disc list-inside">
-          <li>{{ t('coopBoss.info.step1', 'Leader tổ đội chọn boss và tạo trận.') }}</li>
-          <li>{{ t('coopBoss.info.step2', 'Thành viên tham gia và ghi nhận sát thương.') }}</li>
-          <li>{{ t('coopBoss.info.step3', 'Leader kết thúc trận khi boss bị hạ.') }}</li>
-          <li>{{ t('coopBoss.info.step4', 'Phần thưởng phân theo mức đóng góp (MVP/HIGH/NORMAL/LOW).') }}</li>
-          <li>{{ t('coopBoss.info.step5', 'Nhấn Nhận Thưởng để nhận — server xác minh 1 lần duy nhất.') }}</li>
+          <li>{{ t('coopBoss.info.step1') }}</li>
+          <li>{{ t('coopBoss.info.step2') }}</li>
+          <li>{{ t('coopBoss.info.step3') }}</li>
+          <li>{{ t('coopBoss.info.step4') }}</li>
+          <li>{{ t('coopBoss.info.step5') }}</li>
         </ul>
       </section>
     </template>
@@ -141,13 +145,13 @@ function goToCombatHub(): void {
     <!-- Navigation -->
     <section class="flex flex-wrap gap-3 mt-6" data-testid="coop-boss-actions">
       <MButton data-testid="coop-boss-back" @click="goToPartyHub">
-        {{ t('coopBoss.backToParty', '← Về Tổ Đội') }}
+        {{ t('coopBoss.backToParty') }}
       </MButton>
       <MButton data-testid="coop-boss-to-boss" @click="goToBoss">
-        {{ t('coopBoss.goToBoss', '⚔ World Boss') }}
+        {{ t('coopBoss.goToBoss') }}
       </MButton>
       <MButton data-testid="coop-boss-to-combat" @click="goToCombatHub">
-        {{ t('coopBoss.goToCombat', '🗺 Chiến Trường') }}
+        {{ t('coopBoss.goToCombat') }}
       </MButton>
     </section>
   </AppShell>

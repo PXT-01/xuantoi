@@ -39,8 +39,8 @@ import { SocialService } from '../social/social.service';
  *   - 1 user tối đa 1 session ACTIVE/PENDING tại 1 thời điểm.
  *
  * KHÔNG sửa cultivation processor — bonus chỉ áp tại complete.
- * Follow-up: wire processor để buff live-during-tick (xem
- * `docs/social/phase-35-1-friend-co-cultivation-plan.md` §11).
+ * Follow-up: wire processor để buff live-during-tick. API hiện tại ở
+ * `docs/API.md` (Co-Cultivation).
  */
 
 export class CoCultivationError extends Error {

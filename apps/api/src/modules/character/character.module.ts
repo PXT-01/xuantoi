@@ -31,6 +31,7 @@ import { AlchemyService } from './alchemy.service';
 import { PrismaService } from '../../common/prisma.service';
 import { AuthModule } from '../auth/auth.module';
 import { RealtimeModule } from '../realtime/realtime.module';
+import { MissionModule } from '../mission/mission.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { FeatureFlagModule } from '../feature-flag/feature-flag.module';
 import {
@@ -68,6 +69,7 @@ const profileLimiterProvider = {
     AuthModule,
     RealtimeModule,
     forwardRef(() => InventoryModule),
+    forwardRef(() => MissionModule),
     forwardRef(() => OnboardingQuestModule),
     FeatureFlagModule,
   ],

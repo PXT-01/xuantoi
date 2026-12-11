@@ -91,7 +91,7 @@ export function expCostForStage(
   const realm =
     typeof realmOrKey === 'string' ? realmByKey(realmOrKey) ?? null : realmOrKey;
   if (!realm) return null;
-  const idx = Math.min(Math.max(stage, 1), 9) - 1;
+  const idx = Math.min(Math.max(stage, 1), realm.stages) - 1;
   const f = Number(realm.expCost) * Math.pow(1.4, idx);
   return BigInt(Math.round(f));
 }
@@ -101,6 +101,33 @@ export function nextRealm(currentKey: string): RealmDef | null {
   const cur = realmByKey(currentKey);
   if (!cur) return null;
   return REALMS.find((r) => r.order === cur.order + 1) ?? null;
+}
+
+/** Spend EXP on sub-stages and stop at the current realm's peak. */
+export function advanceRealmStages(realmKey: string, realmStage: number, exp: bigint) {
+  const realm = realmByKey(realmKey);
+  if (!realm) return { realmStage, exp, advanced: false };
+
+  let stage = Math.min(realmStage, realm.stages);
+  let advanced = false;
+  while (stage < realm.stages) {
+    const cost = expCostForStage(realm, stage);
+    if (exp < cost) break;
+    exp -= cost;
+    stage += 1;
+    advanced = true;
+  }
+  return { realmStage: stage, exp, advanced };
+}
+
+/** A realm transition is available only at the configured peak with enough EXP. */
+export function readyRealmTransition(realmKey: string, realmStage: number, exp: bigint | string) {
+  const from = realmByKey(realmKey);
+  if (!from || realmStage < from.stages) return null;
+  const to = nextRealm(realmKey);
+  if (!to) return null;
+  const cost = expCostForStage(from, from.stages);
+  return BigInt(exp) >= cost ? { from, to, cost } : null;
 }
 
 /**

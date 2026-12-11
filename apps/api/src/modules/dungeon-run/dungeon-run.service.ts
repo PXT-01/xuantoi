@@ -23,6 +23,7 @@ import {
   type RolledLoot,
   type TerritoryRegionBuffDef,
 } from '@xuantoi/shared';
+import { lockCharacter } from '../../common/character-lock';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -320,20 +321,23 @@ export class DungeonRunService {
     // fallback COMPLETED + chưa claim (player còn cần click claim button qua
     // UI — FE chỉ render activeRun nên BE phải expose COMPLETED unclaimed run
     // ở đây). CLAIMED/ABANDONED runs KHÔNG return (đã đóng vòng đời).
-    let active = await this.prisma.dungeonRun.findFirst({
-      where: { characterId: char.id, status: DungeonRunStatus.ACTIVE },
-      orderBy: { startedAt: 'desc' },
-    });
-    if (!active) {
-      active = await this.prisma.dungeonRun.findFirst({
-        where: {
-          characterId: char.id,
-          status: DungeonRunStatus.COMPLETED,
-          claimedAt: null,
-        },
-        orderBy: { completedAt: 'desc' },
-      });
-    }
+    const [active] = await this.prisma.$queryRaw<DungeonRun[]>`
+      WITH active AS (
+        SELECT * FROM "DungeonRun"
+        WHERE "characterId" = ${char.id} AND status = 'ACTIVE'
+        ORDER BY "startedAt" DESC
+        LIMIT 1
+      )
+      SELECT * FROM active
+      UNION ALL
+      (
+        SELECT * FROM "DungeonRun"
+        WHERE "characterId" = ${char.id} AND status = 'COMPLETED' AND "claimedAt" IS NULL
+          AND NOT EXISTS (SELECT 1 FROM active)
+        ORDER BY "completedAt" DESC
+        LIMIT 1
+      )
+    `;
     return {
       available,
       activeRun: active ? this.toView(active) : null,
@@ -346,59 +350,60 @@ export class DungeonRunService {
    * → DUNGEON_DAILY_LIMIT_REACHED → STAMINA_LOW → ALREADY_IN_RUN → create.
    */
   async startRun(userId: string, templateKey: string): Promise<DungeonRunView> {
-    const char = await this.prisma.character.findUnique({
-      where: { userId },
-      select: { id: true, realmKey: true, stamina: true },
-    });
-    if (!char) throw new DungeonRunError('NO_CHARACTER');
+    const owner = await this.prisma.character.findUnique({ where: { userId }, select: { id: true } });
+    if (!owner) throw new DungeonRunError('NO_CHARACTER');
 
     const dungeon = dungeonByKey(templateKey);
     if (!dungeon) throw new DungeonRunError('DUNGEON_NOT_FOUND');
 
-    const required = realmByKey(dungeon.recommendedRealm);
-    const requiredOrder = required?.order ?? 0;
-    const playerRealm = realmByKey(char.realmKey);
-    const playerOrder = playerRealm?.order ?? -1;
-    if (playerOrder < requiredOrder) {
-      throw new DungeonRunError('DUNGEON_LOCKED_REALM');
-    }
-
-    if (typeof dungeon.dailyLimit === 'number' && dungeon.dailyLimit > 0) {
-      const tz = getDungeonRunResetTz();
-      const dayStart = startOfLocalDay(new Date(), tz);
-      const todayCount = await this.prisma.dungeonRun.count({
-        where: {
-          characterId: char.id,
-          templateKey,
-          startedAt: { gte: dayStart },
-        },
-      });
-      if (todayCount >= dungeon.dailyLimit) {
-        throw new DungeonRunError('DUNGEON_DAILY_LIMIT_REACHED');
-      }
-    }
-
-    if (char.stamina < dungeon.staminaEntry) {
-      throw new DungeonRunError('STAMINA_LOW');
-    }
-
-    const existingActive = await this.prisma.dungeonRun.findFirst({
-      where: { characterId: char.id, status: DungeonRunStatus.ACTIVE },
-      select: { id: true },
-    });
-    if (existingActive) throw new DungeonRunError('ALREADY_IN_RUN');
-
-    // Validate dungeon catalog: ít nhất 1 monster + monster resolve được.
-    if (dungeon.monsters.length === 0) {
-      throw new DungeonRunError('DUNGEON_NOT_FOUND');
-    }
-    const firstMonster = monsterByKey(dungeon.monsters[0]);
-    if (!firstMonster) throw new DungeonRunError('DUNGEON_NOT_FOUND');
-
-    // Atomic: trừ stamina + create run trong cùng transaction (anti-race
-    // ALREADY_IN_RUN window). Nếu stamina raced (concurrent action khác
-    // tiêu stamina), updateMany count=0 → throw STAMINA_LOW.
     const run = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, owner.id);
+      const char = await tx.character.findUnique({
+        where: { id: owner.id },
+        select: { id: true, realmKey: true, stamina: true },
+      });
+      if (!char) throw new DungeonRunError('NO_CHARACTER');
+
+      const required = realmByKey(dungeon.recommendedRealm);
+      const requiredOrder = required?.order ?? 0;
+      const playerRealm = realmByKey(char.realmKey);
+      const playerOrder = playerRealm?.order ?? -1;
+      if (playerOrder < requiredOrder) {
+        throw new DungeonRunError('DUNGEON_LOCKED_REALM');
+      }
+
+      if (typeof dungeon.dailyLimit === 'number' && dungeon.dailyLimit > 0) {
+        const tz = getDungeonRunResetTz();
+        const dayStart = startOfLocalDay(new Date(), tz);
+        const todayCount = await tx.dungeonRun.count({
+          where: {
+            characterId: char.id,
+            templateKey,
+            startedAt: { gte: dayStart },
+          },
+        });
+        if (todayCount >= dungeon.dailyLimit) {
+          throw new DungeonRunError('DUNGEON_DAILY_LIMIT_REACHED');
+        }
+      }
+
+      if (char.stamina < dungeon.staminaEntry) {
+        throw new DungeonRunError('STAMINA_LOW');
+      }
+
+      const existingActive = await tx.dungeonRun.findFirst({
+        where: { characterId: char.id, status: DungeonRunStatus.ACTIVE },
+        select: { id: true },
+      });
+      if (existingActive) throw new DungeonRunError('ALREADY_IN_RUN');
+
+      // Validate dungeon catalog: ít nhất 1 monster + monster resolve được.
+      if (dungeon.monsters.length === 0) {
+        throw new DungeonRunError('DUNGEON_NOT_FOUND');
+      }
+      const firstMonster = monsterByKey(dungeon.monsters[0]);
+      if (!firstMonster) throw new DungeonRunError('DUNGEON_NOT_FOUND');
+
       const upd = await tx.character.updateMany({
         where: { id: char.id, stamina: { gte: dungeon.staminaEntry } },
         data: { stamina: { decrement: dungeon.staminaEntry } },
@@ -418,7 +423,7 @@ export class DungeonRunService {
 
     // Phase 44.1 — onboarding auto-track. Fire-and-forget.
     if (this.onboarding) {
-      void this.onboarding.notifyAction(char.id, 'DUNGEON_ENTER');
+      void this.onboarding.notifyAction(owner.id, 'DUNGEON_ENTER');
     }
 
     return this.toView(run);
@@ -466,57 +471,41 @@ export class DungeonRunService {
     const nowIso = new Date().toISOString();
     const killed = readKilledMonsters(run.killedMonsters);
 
-    // Phase 12.3 — per-encounter random loot drop. Phase 12.4: ưu tiên
-    // `monster.lootTable` (boss/elite override) → fallback `DUNGEON_LOOT[dungeon.key]`.
-    // Roll TRƯỚC CAS update để snapshot loot vào `killedMonsters` JSON cùng
-    // atomic write. Nếu CAS fail (race khác đã advance) → roll bị huỷ luôn,
-    // không grant. Nếu CAS pass nhưng `inventory.grant` throw sau đó → killed
-    // entry vẫn ghi loot đã roll, ledger row mất (fail-soft tránh block flow).
     const monsterLoot = rollMonsterLoot(monsterKey, 2);
     const loot = monsterLoot.length > 0 ? monsterLoot : rollDungeonLoot(dungeon.key, 2);
     const killedEntry: DungeonRunKilledEntry = { monsterKey, killedAt: nowIso };
     if (loot.length > 0) killedEntry.loot = loot;
     killed.push(killedEntry);
 
-    // CAS guard: chỉ advance nếu vẫn ACTIVE + encounterIndex chưa thay đổi.
-    const upd = await this.prisma.dungeonRun.updateMany({
-      where: { id: run.id, status: DungeonRunStatus.ACTIVE, encounterIndex: idx },
-      data: {
-        encounterIndex: nextIndex,
-        killedMonsters: killed as unknown as Prisma.InputJsonValue,
-        status: isLast ? DungeonRunStatus.COMPLETED : DungeonRunStatus.ACTIVE,
-        completedAt: isLast ? new Date() : null,
-      },
-    });
-    if (upd.count !== 1) throw new DungeonRunError('RUN_NOT_ACTIVE');
+    const fresh = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      // CAS guard: chỉ advance nếu vẫn ACTIVE + encounterIndex chưa thay đổi.
+      const upd = await tx.dungeonRun.updateMany({
+        where: { id: run.id, status: DungeonRunStatus.ACTIVE, encounterIndex: idx },
+        data: {
+          encounterIndex: nextIndex,
+          killedMonsters: killed as unknown as Prisma.InputJsonValue,
+          status: isLast ? DungeonRunStatus.COMPLETED : DungeonRunStatus.ACTIVE,
+          completedAt: isLast ? new Date() : null,
+        },
+      });
+      if (upd.count !== 1) throw new DungeonRunError('RUN_NOT_ACTIVE');
 
-    // Grant loot sau CAS — đảm bảo 1 winner / encounter advance ghi đúng 1 ledger
-    // row. Reason `DUNGEON_LOOT` + refType `DungeonRun` + refId run.id. KHÔNG
-    // idempotent (mirror combat.service `COMBAT_LOOT`). Fail-soft try/catch tránh
-    // break flow nếu InventoryService throw — encounter đã advance không thể
-    // rollback ở point này (CAS đã consume).
-    if (loot.length > 0) {
-      try {
-        await this.inventory.grant(char.id, loot, {
+      if (loot.length > 0) {
+        await this.inventory.grantTx(tx, char.id, loot, {
           reason: 'DUNGEON_LOOT',
           refType: 'DungeonRun',
           refId: run.id,
           extra: { dungeonKey: dungeon.key, encounterIndex: idx },
         });
-      } catch {
-        // fail-soft: loot grant lỗi không fail next() — encounter advance bền
-        // vững. Killed entry vẫn ghi loot đã roll cho FE display purposes;
-        // ItemLedger row mất là cost chấp nhận được (mirror combat.service).
       }
-    }
 
-    // Phase 26.2 — Drop Economy V2 material grant per encounter. Source =
-    // BODY_DUNGEON / ALCHEMY_DUNGEON / DUNGEON theo dungeon category (suy
-    // ra từ dungeon key prefix `body_*` / `alchemy_*`). Boss cuối dùng
-    // monsterType DUNGEON_BOSS, encounter thường dùng NORMAL/ELITE từ
-    // `monster.monsterType` legacy mapping.
-    if (this.dropEconomy) {
-      try {
+      // Phase 26.2 — Drop Economy V2 material grant per encounter. Source =
+      // BODY_DUNGEON / ALCHEMY_DUNGEON / DUNGEON theo dungeon category (suy
+      // ra từ dungeon key prefix `body_*` / `alchemy_*`). Boss cuối dùng
+      // monsterType DUNGEON_BOSS, encounter thường dùng NORMAL/ELITE từ
+      // `monster.monsterType` legacy mapping.
+      if (this.dropEconomy) {
         const playerOrder = realmByKey(char.realmKey)?.order ?? 0;
         const sourceOrder =
           realmByKey(dungeon.recommendedRealm)?.order ?? playerOrder;
@@ -524,7 +513,7 @@ export class DungeonRunService {
         const baseType = inferDropMonsterType(monster.monsterType);
         const monsterType = isLast && baseType !== 'BOSS' ? 'DUNGEON_BOSS' : baseType;
         const source: DropSource = pickDungeonDropSource(dungeon.key);
-        const dropMaterials = await this.dropEconomy.rollAndGrant(char.id, {
+        const dropMaterials = await this.dropEconomy.rollAndGrantTx(tx, char.id, {
           playerRealmOrder: playerOrder,
           sourceTier,
           monsterType,
@@ -534,24 +523,18 @@ export class DungeonRunService {
           refId: run.id,
         });
         if (dropMaterials.length > 0) {
-          // Snapshot drop materials vào killed entry (mirror legacy loot
-          // snapshot — FE chỉ render, KHÔNG tự cộng inventory).
-          const last = killed[killed.length - 1];
-          if (last) {
-            last.loot = [
-              ...(last.loot ?? []),
-              ...dropMaterials.map((d) => ({ itemKey: d.itemKey, qty: d.qty })),
-            ];
-            await this.prisma.dungeonRun.update({
-              where: { id: run.id },
-              data: { killedMonsters: killed as unknown as Prisma.InputJsonValue },
-            });
-          }
+          killedEntry.loot = [
+            ...(killedEntry.loot ?? []),
+            ...dropMaterials.map(({ itemKey, qty }) => ({ itemKey, qty })),
+          ];
+          await tx.dungeonRun.update({
+            where: { id: run.id },
+            data: { killedMonsters: killed as unknown as Prisma.InputJsonValue },
+          });
         }
-      } catch {
-        // fail-soft
       }
-    }
+      return tx.dungeonRun.findUniqueOrThrow({ where: { id: run.id } });
+    });
 
     // Phase 12 PR-6 — quest kill step tracking, fail-soft. Mirror
     // `combat.service` flow: track `monster.key` + mọi `questTargetIds[*]`
@@ -604,8 +587,7 @@ export class DungeonRunService {
       }
     }
 
-    const fresh = await this.prisma.dungeonRun.findUnique({ where: { id: run.id } });
-    return this.toView(fresh!);
+    return this.toView(fresh);
   }
 
   /**

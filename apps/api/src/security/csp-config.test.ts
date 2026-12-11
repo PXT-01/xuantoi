@@ -227,6 +227,16 @@ describe('buildCspDirectives — report-only', () => {
     });
     expect(r.reportUri).toBe('https://sentry.io/csp-report/123');
   });
+
+  it.each([
+    'http://reports.example.test/csp',
+    '//reports.example.test/csp',
+    'https://user:password@reports.example.test/csp',
+    'https://reports.example.test/csp#fragment',
+    'https://reports.example.test/csp; script-src *',
+  ])('ignores an invalid CSP report destination %s', (reportUri) => {
+    expect(buildCspDirectives({ CSP_REPORT_URI: reportUri }).reportUri).toBeNull();
+  });
 });
 
 describe('serializeCspHeader', () => {

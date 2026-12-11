@@ -26,8 +26,12 @@
  *
  * KHÔNG log secret: chỉ dùng dữ liệu shape (id / count / scope name).
  */
-import { PrismaClient } from '@prisma/client';
-import IORedis from 'ioredis';
+import { createRequire } from 'node:module';
+
+const requireFromApi = createRequire(new URL('../apps/api/package.json', import.meta.url));
+const { PrismaClient } = requireFromApi('@prisma/client');
+const IORedis = requireFromApi('ioredis');
+const { missionsByPeriod } = requireFromApi('@xuantoi/shared');
 
 const ALL_SCOPES = [
   'currency',
@@ -251,6 +255,9 @@ async function checkSystemGiftDuplicate(prisma) {
  * cả linh thạch + tiên ngọc).
  */
 async function checkRewardLogDuplicate(prisma) {
+  const dailyMissionKeys = missionsByPeriod('DAILY').map(({ key }) => key);
+  const weeklyMissionKeys = missionsByPeriod('WEEKLY').map(({ key }) => key);
+  const resetTz = process.env.MISSION_RESET_TZ?.trim() || 'Asia/Ho_Chi_Minh';
   const dupes = await prisma.$queryRaw`
     SELECT
       "characterId",
@@ -258,12 +265,18 @@ async function checkRewardLogDuplicate(prisma) {
       "reason",
       "refType",
       "refId",
-      COUNT(*)::int AS c
+      COUNT(*)::int AS c,
+      CASE
+        WHEN "reason" = 'MISSION_CLAIM' AND "refId" = ANY(${dailyMissionKeys}::text[])
+          THEN date_trunc('day', timezone(${resetTz}, "createdAt" AT TIME ZONE 'UTC'))
+        WHEN "reason" = 'MISSION_CLAIM' AND "refId" = ANY(${weeklyMissionKeys}::text[])
+          THEN date_trunc('week', timezone(${resetTz}, "createdAt" AT TIME ZONE 'UTC'))
+      END AS mission_bucket
     FROM "CurrencyLedger"
     WHERE "reason" = ANY(${CLAIM_ONLY_LEDGER_REASONS}::text[])
       AND "refType" IS NOT NULL
       AND "refId" IS NOT NULL
-    GROUP BY "characterId", "currency", "reason", "refType", "refId"
+    GROUP BY "characterId", "currency", "reason", "refType", "refId", mission_bucket
     HAVING COUNT(*) > 1
     LIMIT 50
   `;

@@ -12,6 +12,8 @@ import {
   expCostForStage,
   getCultivationMethodDef,
   nextRealm,
+  readyRealmTransition,
+  realmByKey,
   titleForRealmMilestone,
   tribulationRequiredForBreakthrough,
   type BreakthroughChanceBreakdown,
@@ -19,6 +21,8 @@ import {
   type ElementKey,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
+import { MissionService } from '../mission/mission.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { AchievementService } from './achievement.service';
 import { BuffService } from './buff.service';
@@ -73,7 +77,7 @@ class DomainError extends Error {
  */
 export class BreakthroughError extends Error {
   constructor(
-    public code: 'NO_CHARACTER' | 'NOT_AT_PEAK' | 'INVALID_RNG',
+    public code: 'NO_CHARACTER' | 'NOT_AT_PEAK' | 'INVALID_RNG' | 'TRIBULATION_REQUIRED',
   ) {
     super(code);
   }
@@ -151,6 +155,9 @@ export class CharacterService {
     private readonly cultivationMethodV2?: CultivationMethodV2Service,
     @Optional()
     private readonly onboarding?: OnboardingQuestService,
+    @Optional()
+    @Inject(forwardRef(() => MissionService))
+    private readonly missions?: MissionService,
   ) {}
 
   async findByUser(userId: string) {
@@ -215,7 +222,7 @@ export class CharacterService {
         data: {
           userId,
           name: input.name,
-          realmKey: 'luyenkhi',
+          realmKey: 'phamnhan',
           realmStage: 1,
           level: 1,
           ...stats,
@@ -252,27 +259,6 @@ export class CharacterService {
       if (this.characterSkill) {
         await this.characterSkill.grantStarterIfMissing(c.id);
       }
-      // Phase 11.9.C-3 — auto-unlock realm milestone title
-      // `realm_luyenkhi_initiate` cho character mới (luyenkhi là realm khởi
-      // đầu, mọi nhân vật unlock 1 lần). Fail-soft: title unlock lỗi KHÔNG
-      // fail onboard core path (giống breakthrough Phase 11.9.C). Idempotent
-      // qua `CharacterTitleUnlock` composite UNIQUE — retry-safe.
-      if (this.titles) {
-        const titleDef = titleForRealmMilestone('luyenkhi');
-        if (titleDef) {
-          try {
-            await this.titles.unlockTitle(
-              c.id,
-              titleDef.key,
-              'realm_milestone',
-            );
-          } catch (err) {
-            this.logger.warn(
-              `onboard: failed to auto-unlock title ${titleDef.key} for char ${c.id}: ${(err as Error).message}`,
-            );
-          }
-        }
-      }
       const fresh = await this.prisma.character.findUnique({
         where: { id: c.id },
         include: { sect: true, user: true },
@@ -308,55 +294,50 @@ export class CharacterService {
     return state;
   }
 
-  /**
-   * Đột phá khi đạt đỉnh (trọng 9). Yêu cầu exp >= cost(stage=9).
-   *
-   * Phase 14.3.A — gate `TRIBULATION_REQUIRED`: nếu `nextRealm()` transition
-   * có `TribulationDef` trong catalog (`tribulationRequiredForBreakthrough`),
-   * route này KHÔNG advance realm — throw `TRIBULATION_REQUIRED` để FE
-   * redirect player sang `POST /character/tribulation`. Đảm bảo player
-   * không bypass kiếp bằng manual breakthrough endpoint.
-   *
-   * Low-tier transitions (phamnhan→luyenkhi, luyenkhi→truc_co, truc_co→kim_dan)
-   * KHÔNG có catalog entry → gate pass-through, behavior cũ giữ nguyên.
-   */
+  private async readCharacterForBreakthrough(tx: Prisma.TransactionClient, userId: string) {
+    const owner = await tx.character.findUnique({ where: { userId }, select: { id: true } });
+    if (!owner) return null;
+    await lockCharacter(tx, owner.id);
+    return tx.character.findUnique({ where: { id: owner.id }, include: { sect: true, user: true } });
+  }
+
+  /** Advance to the next realm, delegating tribulation transitions to the tribulation service. */
   async breakthrough(userId: string): Promise<CharacterStatePayload> {
-    const c = await this.prisma.character.findUnique({ where: { userId } });
-    if (!c) throw new DomainError('NO_CHARACTER');
-
-    if (c.realmStage < 9) throw new DomainError('NOT_AT_PEAK');
-    const cost = expCostForStage(c.realmKey, 9);
-    if (cost === null || c.exp < cost) throw new DomainError('NOT_AT_PEAK');
-
-    const next = nextRealm(c.realmKey);
-    if (tribulationRequiredForBreakthrough(c.realmKey, next?.key)) {
-      throw new DomainError('TRIBULATION_REQUIRED');
-    }
-    const newRealm = next ? next.key : c.realmKey;
-    const newStage = next ? 1 : 9;
-
-    const updated = await this.prisma.character.update({
-      where: { userId },
-      data: {
-        realmKey: newRealm,
-        realmStage: newStage,
-        exp: c.exp - cost,
-        // mở rộng dung lượng HP/MP khi vượt cảnh — tăng 20%.
-        hpMax: Math.round(c.hpMax * 1.2),
-        mpMax: Math.round(c.mpMax * 1.2),
-        hp: Math.round(c.hpMax * 1.2),
-        mp: Math.round(c.mpMax * 1.2),
-      },
-      include: { sect: true, user: true },
+    const { updated, missionChanges } = await this.prisma.$transaction(async (tx) => {
+      const c = await this.readCharacterForBreakthrough(tx, userId);
+      if (!c) throw new DomainError('NO_CHARACTER');
+      const transition = readyRealmTransition(c.realmKey, c.realmStage, c.exp);
+      if (!transition) throw new DomainError('NOT_AT_PEAK');
+      if (tribulationRequiredForBreakthrough(c.realmKey, transition.to.key)) {
+        throw new DomainError('TRIBULATION_REQUIRED');
+      }
+      const hpMax = Math.round(c.hpMax * 1.2);
+      const mpMax = Math.round(c.mpMax * 1.2);
+      const updated = await tx.character.update({
+        where: { id: c.id },
+        data: {
+          realmKey: transition.to.key,
+          realmStage: 1,
+          exp: c.exp - transition.cost,
+          hpMax,
+          mpMax,
+          hp: hpMax,
+          mp: mpMax,
+        },
+        include: { sect: true, user: true },
+      });
+      const missionChanges = await this.missions?.trackRealmBreakthroughTx(tx, c.id, updated.realmKey) ?? [];
+      return { updated, missionChanges };
     });
+
+    this.missions?.publishProgress(userId, updated.id, missionChanges);
 
     // Phase 11.9.C — auto-unlock realm milestone title sau breakthrough thành
     // công. Fail-soft: title unlock lỗi KHÔNG fail breakthrough (cosmetic
     // flavor, không phải core path). Idempotent qua `unlockTitle` composite
-    // UNIQUE `(characterId, titleKey)`. Bỏ qua nếu realm không thay đổi
-    // (`!next` = đã đạt cao nhất) hoặc realm mới không có title milestone.
-    if (this.titles && next) {
-      const titleDef = titleForRealmMilestone(newRealm);
+    // UNIQUE `(characterId, titleKey)`.
+    if (this.titles) {
+      const titleDef = titleForRealmMilestone(updated.realmKey);
       if (titleDef) {
         try {
           await this.titles.unlockTitle(
@@ -378,10 +359,7 @@ export class CharacterService {
     // `TribulationService` SUCCESS path (Phase 11.10.G). Manual peak
     // breakthrough trước đó KHÔNG fire BREAKTHROUGH → 4 catalog achievement
     // BREAKTHROUGH miss khi player click button đột phá thủ công ở stage 9.
-    // Skip nếu `!next` (đã đạt cao nhất, không advance realm).
-    // MissionService.track defer (cross-module wire MissionModule →
-    // CharacterModule cycle, scope larger Phase 11.10.G-3).
-    if (next && this.achievements) {
+    if (this.achievements) {
       try {
         await this.achievements.trackEvent(updated.id, 'BREAKTHROUGH', 1);
       } catch (err) {
@@ -434,17 +412,14 @@ export class CharacterService {
     idempotencyKey?: string,
   ): Promise<BreakthroughAttemptOutcome> {
     const outcome = await this.prisma.$transaction(async (tx) => {
-      const c = await tx.character.findUnique({
-        where: { userId },
-        include: { sect: true, user: true },
-      });
+      const c = await this.readCharacterForBreakthrough(tx, userId);
       if (!c) throw new BreakthroughError('NO_CHARACTER');
-
-      // Realm gate: peak (stage 9) + đủ EXP cost — giống `breakthrough()`.
-      if (c.realmStage < 9) throw new BreakthroughError('NOT_AT_PEAK');
-      const cost = expCostForStage(c.realmKey, 9);
-      if (cost === null || c.exp < cost) {
-        throw new BreakthroughError('NOT_AT_PEAK');
+      const transition = readyRealmTransition(c.realmKey, c.realmStage, c.exp);
+      if (!transition) throw new BreakthroughError('NOT_AT_PEAK');
+      const { from, to, cost } = transition;
+      const peakStage = from.stages;
+      if (tribulationRequiredForBreakthrough(from.key, to.key)) {
+        throw new BreakthroughError('TRIBULATION_REQUIRED');
       }
 
       // Compute breakdown — pure shared formula. Defensive narrow string →
@@ -466,7 +441,8 @@ export class CharacterService {
       const rootPurityNorm = (c.rootPurity ?? 0) / 100;
 
       const breakdown = computeBreakthroughChance({
-        realmStage: c.realmStage,
+        realmStage: peakStage,
+        peakStage,
         expCurrent: c.exp,
         expCost: cost,
         rootPurity: rootPurityNorm,
@@ -496,12 +472,10 @@ export class CharacterService {
       });
       const attemptIndex = priorAttempts + 1;
 
-      const next = nextRealm(c.realmKey);
-
       if (result.success) {
         // === SUCCESS PATH === realm advance + restats (giống `breakthrough()`).
-        const newRealm = next ? next.key : c.realmKey;
-        const newStage = next ? 1 : 9;
+        const newRealm = to.key;
+        const newStage = 1;
         const newHpMax = Math.round(c.hpMax * 1.2);
         const newMpMax = Math.round(c.mpMax * 1.2);
 
@@ -523,7 +497,7 @@ export class CharacterService {
           data: {
             characterId: c.id,
             fromRealmKey: c.realmKey,
-            fromRealmStage: 9,
+            fromRealmStage: peakStage,
             toRealmKey: newRealm,
             toRealmStage: newStage,
             chance: breakdown.finalChance,
@@ -543,10 +517,11 @@ export class CharacterService {
           },
         });
 
+        const missionChanges = await this.missions?.trackRealmBreakthroughTx(tx, c.id, newRealm) ?? [];
         return {
           success: true as const,
           fromRealmKey: c.realmKey,
-          fromRealmStage: 9,
+          fromRealmStage: peakStage,
           toRealmKey: newRealm,
           toRealmStage: newStage,
           breakdown,
@@ -557,8 +532,7 @@ export class CharacterService {
           debuffKey: null,
           debuffExpiresAt: null,
           character: updated,
-          newRealm,
-          hadNext: next !== null,
+          missionChanges,
         };
       }
 
@@ -586,9 +560,9 @@ export class CharacterService {
         data: {
           characterId: c.id,
           fromRealmKey: c.realmKey,
-          fromRealmStage: 9,
+          fromRealmStage: peakStage,
           toRealmKey: c.realmKey,
-          toRealmStage: 9,
+          toRealmStage: peakStage,
           chance: breakdown.finalChance,
           baseChance: breakdown.baseChance,
           rootPurityBonus: breakdown.rootPurityBonus,
@@ -609,9 +583,9 @@ export class CharacterService {
       return {
         success: false as const,
         fromRealmKey: c.realmKey,
-        fromRealmStage: 9,
+        fromRealmStage: peakStage,
         toRealmKey: c.realmKey,
-        toRealmStage: 9,
+        toRealmStage: peakStage,
         breakdown,
         rngRoll,
         attemptIndex,
@@ -620,16 +594,15 @@ export class CharacterService {
         debuffKey: result.debuffKey,
         debuffExpiresAt: result.debuffExpiresAt,
         character: c,
-        newRealm: c.realmKey,
-        hadNext: false,
       };
     });
 
     // Post-tx side effects (success path only) — fail-soft như `breakthrough()`.
     // Tribulation success post-tx pattern (Phase 11.10.G).
-    if (outcome.success && outcome.hadNext) {
+    if (outcome.success) {
+      this.missions?.publishProgress(userId, outcome.character.id, outcome.missionChanges);
       if (this.titles) {
-        const titleDef = titleForRealmMilestone(outcome.newRealm);
+        const titleDef = titleForRealmMilestone(outcome.toRealmKey);
         if (titleDef) {
           try {
             await this.titles.unlockTitle(
@@ -734,17 +707,21 @@ export class CharacterService {
   }
 
   private toState(c: CharRow): CharacterStatePayload {
-    const expNext = expCostForStage(c.realmKey, c.realmStage);
+    const realm = realmByKey(c.realmKey);
+    const realmStage = realm ? Math.min(c.realmStage, realm.stages) : c.realmStage;
+    const expNext = realm && (realmStage < realm.stages || nextRealm(realm.key))
+      ? expCostForStage(realm, realmStage)
+      : 0n;
     const bodyRealm = getBodyRealmByKey(c.bodyRealmKey) ?? BODY_REALMS[0]!;
     const bodyExpNext = bodyExpCostForStage(bodyRealm, c.bodyStage);
     return {
       id: c.id,
       name: c.name,
       realmKey: c.realmKey,
-      realmStage: c.realmStage,
+      realmStage,
       level: c.level,
       exp: c.exp.toString(),
-      expNext: (expNext ?? 0n).toString(),
+      expNext: expNext.toString(),
       hp: c.hp,
       hpMax: c.hpMax,
       mp: c.mp,

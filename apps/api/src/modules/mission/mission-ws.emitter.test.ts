@@ -60,6 +60,28 @@ describe('MissionWsEmitter — throttle hành vi', () => {
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
+  it('publishes a claim immediately without reopening or extending the throttle window', () => {
+    const clock = { t: 1_000_000 };
+    const { emitter, spy } = makeEmitter(500, clock);
+    const claim = {
+      ...PAYLOAD,
+      changes: [{
+        ...PAYLOAD.changes[0],
+        currentAmount: 300,
+        completable: false,
+        claim: { windowEnd: '2026-11-29T17:00:00.000Z' },
+      }],
+    };
+    expect(emitter.pushProgress('user-1', PAYLOAD)).toBe(true);
+    clock.t += 100;
+    expect(emitter.pushProgress('user-1', claim)).toBe(true);
+    clock.t += 100;
+    expect(emitter.pushProgress('user-1', PAYLOAD)).toBe(false);
+    clock.t += 300;
+    expect(emitter.pushProgress('user-1', PAYLOAD)).toBe(true);
+    expect(spy.mock.calls.map(([, , payload]) => payload)).toEqual([PAYLOAD, claim, PAYLOAD]);
+  });
+
   it('throttle độc lập theo userId — user khác không bị chặn chéo', () => {
     const clock = { t: 1_000_000 };
     const { emitter, spy } = makeEmitter(500, clock);

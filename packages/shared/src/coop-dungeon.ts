@@ -172,7 +172,13 @@ export interface PartyDungeonRoomDto {
   canceledAt: string | null;
   /** Pointer tới PartyDungeonRun nếu đã start (null khi LOBBY). */
   currentRunId: string | null;
+  field?: PartyDungeonFieldProgress;
 }
+
+export const PARTY_DUNGEON_FIELD_KEY = 'son_coc';
+export const PARTY_DUNGEON_STATIONS = ['west', 'east'] as const;
+export type PartyDungeonStation = (typeof PARTY_DUNGEON_STATIONS)[number];
+export type PartyDungeonFieldProgress = Record<PartyDungeonStation, string | null>;
 
 export interface PartyDungeonParticipantDto {
   id: string;
@@ -238,6 +244,11 @@ export interface MyPartyDungeonRoomResponse {
   currentRun: PartyDungeonRunDto | null;
   /** Reward claim row của user hiện tại (null nếu chưa có run COMPLETED). */
   myReward: PartyDungeonRewardClaimDto | null;
+  fieldContext?: {
+    inParty: boolean;
+    leader: boolean;
+    pendingRewards: PartyDungeonRewardClaimDto[];
+  };
 }
 
 export interface PartyDungeonRunDetailResponse {

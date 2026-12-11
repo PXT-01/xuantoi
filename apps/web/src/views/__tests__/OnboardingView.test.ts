@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createI18n } from 'vue-i18n';
 import { setActivePinia, createPinia } from 'pinia';
+import { i18n as appI18n, setLocale } from '@/i18n';
 
 /**
  * OnboardingView smoke tests (session 9j task G / K3.5): cover onMounted
@@ -62,6 +63,7 @@ const i18n = createI18n({
         errors: { UNKNOWN: 'Có lỗi xảy ra.' },
       },
       onboarding: {
+        scene: 'Cửu Thiên Mộng Cảnh',
         alinhName: 'A Linh',
         alinhRole: 'Tiểu yêu dẫn đường',
         step1: {
@@ -377,5 +379,64 @@ describe('OnboardingView — Cửu Thiên Mộng Phase 3 polish', () => {
     expect(eyebrow.text()).toContain('Cửu Thiên Mộng Cảnh');
     // PR3.5 — bảo đảm không còn ký tự Hán nào trong eyebrow.
     expect(/[\u4e00-\u9fff]/.test(eyebrow.html())).toBe(false);
+  });
+});
+
+describe('OnboardingView — A Linh in the real locale catalogues', () => {
+  beforeEach(() => {
+    getCharacterMock.mockResolvedValue(null);
+  });
+
+  afterEach(async () => {
+    await setLocale('vi');
+    localStorage.removeItem('xt.locale');
+  });
+
+  it.each([
+    { language: 'vi', next: 'Tiếp tục', example: 'Mặc_Vân_Tử', realm: 'Phàm Nhân', npc: 'Lăng Vân Sinh' },
+    { language: 'en', next: 'Next', example: 'Mac_Van_Tu', realm: 'Mortal Realm', npc: 'Ling Yunsheng' },
+  ] as const)('walks a valid dao name to Hoa Thiên in $language', async ({ language, next, example, realm, npc }) => {
+    await setLocale(language);
+    const w = mount(OnboardingViewComponent, { global: { plugins: [appI18n] } });
+    await flushPromises();
+    const advance = () => w.findAll('button').find((button) => button.text() === next)!.trigger('click');
+
+    expect(w.text()).toContain(npc);
+    await advance();
+    const input = w.get('input[type="text"]');
+    expect(input.attributes('placeholder')).toBe(example);
+    await input.setValue(example);
+    expect(input.attributes('aria-invalid')).toBe('false');
+    await advance();
+
+    const sects = w.findAll('button[aria-pressed]');
+    expect(sects.map((button) => button.attributes('aria-pressed'))).toEqual(['true', 'false', 'false']);
+    await sects[1]!.trigger('click');
+    expect(sects[1]!.attributes('aria-pressed')).toBe('true');
+    await advance();
+
+    expect(w.text()).toContain(example);
+    expect(w.text()).toContain(realm);
+    expect(w.text()).toContain('Hoa Thiên Tuyển Đồ');
+    expect(w.text()).toContain(npc);
+    w.unmount();
+  });
+
+  it('switches to English without clearing the current step or name', async () => {
+    await setLocale('vi');
+    const w = mount(OnboardingViewComponent, { global: { plugins: [appI18n] } });
+    await flushPromises();
+    await w.findAll('button').find((button) => button.text() === 'Tiếp tục')!.trigger('click');
+    const input = w.get<HTMLInputElement>('input[type="text"]');
+    await input.setValue('DaoHuu');
+
+    await w.get<HTMLSelectElement>('[data-testid="onboarding-locale"]').setValue('en');
+    await vi.dynamicImportSettled();
+    await flushPromises();
+
+    expect(w.get('h2').text()).toBe('Choose Your Dao Name');
+    expect(input.element.value).toBe('DaoHuu');
+    expect(localStorage.getItem('xt.locale')).toBe('en');
+    w.unmount();
   });
 });

@@ -2,6 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { PrismaService } from '../../common/prisma.service';
 import { MailModule } from '../mail/mail.module';
+import { MarketV2Module } from '../market-v2/market-v2.module';
 import { OPS_QUEUE } from './ops.queue';
 import { OpsService } from './ops.service';
 import { OpsProcessor } from './ops.processor';
@@ -17,6 +18,7 @@ import { OpsProcessor } from './ops.processor';
     }),
     BullModule.registerQueue({ name: OPS_QUEUE }),
     MailModule,
+    MarketV2Module,
   ],
   providers: [OpsProcessor, OpsService, PrismaService],
   exports: [OpsService],

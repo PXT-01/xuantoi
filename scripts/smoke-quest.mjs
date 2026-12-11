@@ -237,9 +237,9 @@ async function main() {
     assert(r.status === 200, `expected 200, got ${r.status}`);
     assert(r.body?.ok === true, 'expected ok=true');
     assert(Array.isArray(r.body?.data?.quests), 'expected quests array');
-    // Onboard mặc định luyenkhi (test-helpers default) — sẽ thấy phamnhan + một số luyenkhi quest no-prereq.
     const list = r.body.data.quests;
     assert(list.length > 0, 'expected at least 1 quest visible');
+    assert(list.every((quest) => quest.realmKey === 'phamnhan'), 'fresh characters should see Phàm Nhân quests');
     // Shape contract: mỗi quest có key/name/status/steps.
     const sample = list[0];
     assert(typeof sample.key === 'string' && sample.key.length > 0, 'quest.key string');
@@ -256,7 +256,7 @@ async function main() {
 
   // 11.
   await step('POST /quests/accept truc_co_main_01 (locked realm) → 403 QUEST_LOCKED_REALM', async () => {
-    // truc_co_main_01 yêu cầu order >= 2; fresh char default luyenkhi (order 1).
+    // Trúc Cơ requires order 2 and newly created characters begin at Phàm Nhân.
     const r = await http('/api/quests/accept', { method: 'POST', body: { questKey: 'truc_co_main_01' } });
     assert(r.status === 403, `expected 403, got ${r.status}, body=${JSON.stringify(r.body)}`);
     assert(r.body?.error?.code === 'QUEST_LOCKED_REALM', `expected QUEST_LOCKED_REALM, got ${r.body?.error?.code}`);

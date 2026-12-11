@@ -5,11 +5,18 @@ import { NPCS } from './npcs';
 import { REALMS } from './realms';
 
 describe('PHASE21_SIDE_QUESTS catalog integrity', () => {
-  it('contains at least 40 side quests with unique keys', () => {
-    expect(PHASE21_SIDE_QUESTS).toHaveLength(160);
+  it('preserves all 160 existing side quests and adds one follow-up per chapter', () => {
+    expect(PHASE21_SIDE_QUESTS).toHaveLength(168);
     const keys = PHASE21_SIDE_QUESTS.map((q) => q.key);
     expect(new Set(keys).size).toBe(keys.length);
     expect(keys.every((key) => key.startsWith('phase21_side_'))).toBe(true);
+    for (let index = 1; index <= 160; index += 1) {
+      expect(keys).toContain('phase21_side_' + String(index).padStart(3, '0'));
+    }
+    const followUps = PHASE21_SIDE_QUESTS.slice(160);
+    expect(followUps.map((quest) => quest.chapterKey)).toEqual(
+      STORY_CHAPTERS.map((chapter) => chapter.chapterKey),
+    );
   });
 
   it('all entries are side quests with mini-story fields', () => {

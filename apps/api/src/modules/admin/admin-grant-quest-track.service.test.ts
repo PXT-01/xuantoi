@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { questByKey } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { CharacterService } from '../character/character.service';
@@ -37,11 +38,11 @@ afterAll(async () => {
 /**
  * Admin grant-quest-track — Phase 12 Story PR-5 main storyline Chapter 1
  * playable harness. Test bypass-track step kill cho `phamnhan_grind_01`
- * (kill 10 son_thu, no prereq) — admin track 10 → COMPLETED. Cover
+ * (kill son_thu, no prereq) — admin track vượt ngưỡng → COMPLETED. Cover
  * positive flow + validation + RBAC + audit log.
  */
 describe('AdminService.grantQuestTrack', () => {
-  it('positive flow: accept phamnhan_grind_01 → admin track kill son_thu × 10 → COMPLETED', async () => {
+  it('completes phamnhan_grind_01 and caps admin-tracked kills at the quest goal', async () => {
     const adminU = await makeUserChar(prisma, { role: 'ADMIN' });
     const player = await makeUserChar(prisma);
 
@@ -69,7 +70,8 @@ describe('AdminService.grantQuestTrack', () => {
     expect(row!.status).toBe('COMPLETED');
     expect(row!.completedAt).not.toBeNull();
     const progress = row!.stepProgress as Record<string, number>;
-    expect(progress.step_01).toBe(10);
+    const goal = questByKey('phamnhan_grind_01')!.steps.find(({ id }) => id === 'step_01')!;
+    expect(progress.step_01).toBe(goal.count);
   });
 
   it('partial track (3 lần × amount 1) → counter cộng dồn, chưa COMPLETED', async () => {

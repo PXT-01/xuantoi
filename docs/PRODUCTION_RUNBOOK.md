@@ -158,7 +158,7 @@ API consume:
 
 ## 6. Data Integrity Check
 
-Xem chi tiết: [`docs/DATA_INTEGRITY_CHECKS.md`](./DATA_INTEGRITY_CHECKS.md).
+Xem phạm vi quét và cách đọc kết quả trong [`ECONOMY_INTEGRITY_AUDIT.md`](./ECONOMY_INTEGRITY_AUDIT.md).
 
 Tóm tắt:
 
@@ -176,14 +176,14 @@ PR này. Mọi rollback / fix phải qua migration explicit + admin grant.
 
 ## 7. Smoke Test Runner
 
-Xem chi tiết: [`docs/QA_REGRESSION_CHECKLIST.md`](./QA_REGRESSION_CHECKLIST.md).
+Xem [các bước kiểm tra trước phát hành](./QA_CHECKLIST.md#kiểm-tra-vận-hành-trước-phát-hành).
 
 ```bash
 pnpm smoke:health     # health endpoints only
 pnpm smoke:auth       # auth flow
 pnpm smoke:admin      # admin login + read-only endpoints
 pnpm smoke:economy    # ledger invariants nền
-pnpm smoke:all        # 4 suites trên (60s timeout/suite)
+pnpm smoke:all        # các nhóm smoke theo thứ tự của runner
 ```
 
 CI gate: workflow `e2e-smoke` chạy Playwright + smoke runtime trước

@@ -148,14 +148,7 @@ export class BodyCultivationService {
       const req = computeBodyBreakthroughRequirement(bodyRealm.order, next.order);
       if (c.bodyExp < req.bodyExpCost) throw new BodyCultivationError('INSUFFICIENT_EXP');
 
-      const inventoryRows = await tx.inventoryItem.findMany({
-        where: { characterId: c.id, equippedSlot: null },
-        select: { itemKey: true, qty: true },
-      });
-      const counts = new Map<string, number>();
-      for (const row of inventoryRows) {
-        counts.set(row.itemKey, (counts.get(row.itemKey) ?? 0) + row.qty);
-      }
+      const counts = await this.bodyInventoryCounts(c.id, tx);
       for (const material of req.materials) {
         if ((counts.get(material.itemKey) ?? 0) < material.qty) {
           throw new BodyCultivationError('MISSING_MATERIALS');
@@ -256,7 +249,7 @@ export class BodyCultivationService {
   ): Promise<Map<string, number>> {
     const db = tx ?? this.prisma;
     const rows = await db.inventoryItem.findMany({
-      where: { characterId, equippedSlot: null },
+      where: { characterId, equippedSlot: null, locked: false },
       select: { itemKey: true, qty: true },
     });
     const counts = new Map<string, number>();

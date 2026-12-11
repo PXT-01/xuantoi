@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../../common/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { AchievementService } from './achievement.service';
@@ -16,7 +16,7 @@ import {
   expCostForStage,
   titleForRealmMilestone,
 } from '@xuantoi/shared';
-import { makeUserChar, wipeAll } from '../../test-helpers';
+import { makeMissionService, makeUserChar, wipeAll } from '../../test-helpers';
 
 const TEST_DATABASE_URL =
   process.env.TEST_DATABASE_URL ??
@@ -464,21 +464,64 @@ describe('Phase 14.3.A — breakthrough() TRIBULATION_REQUIRED gate', () => {
     await expect(chars.breakthrough(fix.userId)).rejects.toThrow('NOT_AT_PEAK');
   });
 
-  it('hu_khong_chi_ton (realm cuối, không nextRealm) → KHÔNG advance, giữ nguyên realm', async () => {
-    const cost = expCostForStage('hu_khong_chi_ton', 9);
-    if (cost === null) return;
+  it.each([1, 9])('rejects both breakthroughs at the final realm with stored stage %i', async (realmStage) => {
+    const exp = 10n ** 12n;
     const fix = await makeUserChar(prisma, {
       realmKey: 'hu_khong_chi_ton',
-      realmStage: 9,
-      exp: cost,
+      realmStage,
+      exp,
+      hpMax: 1000,
+      mpMax: 500,
     });
-    const state = await chars.breakthrough(fix.userId);
-    expect(state.realmKey).toBe('hu_khong_chi_ton');
+    await expect(chars.breakthrough(fix.userId)).rejects.toMatchObject({ code: 'NOT_AT_PEAK' });
+    await expect(chars.attemptBreakthrough(fix.userId, () => 0)).rejects.toMatchObject({ code: 'NOT_AT_PEAK' });
+    const stored = await prisma.character.findUniqueOrThrow({ where: { id: fix.characterId } });
+    expect(stored).toMatchObject({ realmKey: 'hu_khong_chi_ton', realmStage, exp, hpMax: 1000, mpMax: 500 });
+    expect(await chars.findByUser(fix.userId)).toMatchObject({ realmStage: 1, expNext: '0' });
+    expect(await chars.listBreakthroughAttemptLogs(fix.characterId)).toEqual([]);
+  });
+
+  it('advances Pham Nhan at stage one and records the correct stage', async () => {
+    const fix = await makeUserChar(prisma, { realmKey: 'phamnhan', exp: 1001n });
+    const result = await chars.attemptBreakthrough(fix.userId, () => 0);
+    expect(result).toMatchObject({
+      success: true, fromRealmStage: 1, toRealmKey: 'luyenkhi', toRealmStage: 1,
+      character: { exp: '1' },
+    });
+    expect((await chars.listBreakthroughAttemptLogs(fix.characterId))[0]).toMatchObject({
+      fromRealmStage: 1, toRealmStage: 1,
+    });
+  });
+
+  it('requires tribulation for the advanced breakthrough endpoint', async () => {
+    const exp = expCostForStage('kim_dan', 9)!;
+    const fix = await makeUserChar(prisma, { realmKey: 'kim_dan', realmStage: 9, exp });
+    await expect(chars.attemptBreakthrough(fix.userId, () => 0)).rejects.toMatchObject({
+      code: 'TRIBULATION_REQUIRED',
+    });
+    expect(await chars.listBreakthroughAttemptLogs(fix.characterId)).toEqual([]);
+    expect(await chars.findByUser(fix.userId)).toMatchObject({ realmKey: 'kim_dan', exp: exp.toString() });
+  });
+
+  it('allows only one successful transition across concurrent breakthrough calls', async () => {
+    const exp = expCostForStage('luyenkhi', 9)!;
+    const fix = await makeUserChar(prisma, { realmKey: 'luyenkhi', realmStage: 9, exp, hpMax: 1000 });
+    const results = await Promise.allSettled([
+      chars.breakthrough(fix.userId),
+      chars.attemptBreakthrough(fix.userId, () => 0),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'NOT_AT_PEAK' },
+    });
+    expect(await chars.findByUser(fix.userId)).toMatchObject({
+      realmKey: 'truc_co', realmStage: 1, exp: '0', hpMax: 1200,
+    });
   });
 });
 
 describe('CharacterService.onboard with TitleService (Phase 11.9.C-3)', () => {
-  it('onboard tự auto-unlock title khởi đầu `realm_luyenkhi_initiate`', async () => {
+  it('starts at Phàm Nhân and awards the Luyện Khí title after breakthrough', async () => {
     const user = await prisma.user.create({
       data: {
         email: `onboard_title_${Date.now()}@test.local`,
@@ -495,7 +538,14 @@ describe('CharacterService.onboard with TitleService (Phase 11.9.C-3)', () => {
       name: `OnboardTitle_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
       sectKey: 'thanh_van',
     });
-
+    expect(state.realmKey).toBe('phamnhan');
+    expect(await prisma.characterTitleUnlock.count({ where: { characterId: state.id } })).toBe(0);
+    await prisma.character.update({
+      where: { id: state.id },
+      data: { exp: expCostForStage('phamnhan', 1)! },
+    });
+    const advanced = await charsWithTitles.breakthrough(user.id);
+    expect(advanced.realmKey).toBe('luyenkhi');
     const rows = await prisma.characterTitleUnlock.findMany({
       where: { characterId: state.id },
     });
@@ -739,6 +789,93 @@ describe('CharacterService.breakthrough BREAKTHROUGH achievement track (Phase 11
       where: { characterId: fix.characterId },
     });
     expect(rows).toHaveLength(0);
+  });
+});
+
+describe('CharacterService realm breakthrough mission progress', () => {
+  let missions: ReturnType<typeof makeMissionService>;
+  let charsWithMissions: CharacterService;
+
+  beforeEach(() => {
+    missions = makeMissionService(prisma);
+    charsWithMissions = new CharacterService(
+      prisma, new RealtimeService(), undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, missions,
+    );
+  });
+
+  it('records the first realm transition, then allows only one concurrent claim', async () => {
+    const fix = await makeUserChar(prisma, {
+      realmKey: 'phamnhan',
+      realmStage: 1,
+      exp: expCostForStage('phamnhan', 1)!,
+    });
+    const key = 'once_first_breakthrough';
+    const transitions = await Promise.allSettled([
+      charsWithMissions.breakthrough(fix.userId),
+      charsWithMissions.breakthrough(fix.userId),
+    ]);
+    expect(transitions.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(transitions.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'NOT_AT_PEAK' },
+    });
+    expect((await missions.listForUser(fix.userId)).find((row) => row.key === key))
+      .toMatchObject({ currentAmount: 1, completable: true, claimed: false });
+
+    const claims = await Promise.allSettled([missions.claim(fix.userId, key), missions.claim(fix.userId, key)]);
+    expect(claims.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(claims.find((result) => result.status === 'rejected')).toMatchObject({
+      reason: { code: 'ALREADY_CLAIMED' },
+    });
+    expect(await prisma.currencyLedger.count({
+      where: { characterId: fix.characterId, reason: 'MISSION_CLAIM', refId: key },
+    })).toBe(1);
+    expect(await prisma.inventoryItem.aggregate({
+      where: { characterId: fix.characterId, itemKey: 'thanh_lam_dan' },
+      _sum: { qty: true },
+    })).toEqual({ _sum: { qty: 2 } });
+  });
+
+  it('tracks only the attained tier after a successful RNG retry', async () => {
+    const fix = await makeUserChar(prisma, {
+      realmKey: 'luyenkhi', realmStage: 9, exp: expCostForStage('luyenkhi', 9)!,
+    });
+    const failed = await charsWithMissions.attemptBreakthrough(fix.userId, () => 0.99);
+    expect(failed.success).toBe(false);
+    expect(await prisma.missionProgress.count({ where: { characterId: fix.characterId } })).toBe(0);
+
+    const success = await charsWithMissions.attemptBreakthrough(fix.userId, () => 0);
+    expect(success).toMatchObject({ success: true, toRealmKey: 'truc_co' });
+    const rows = new Map((await missions.listForUser(fix.userId)).map((row) => [row.key, row.currentAmount]));
+    expect(rows.get('once_first_breakthrough')).toBe(1);
+    expect(rows.get('once_breakthrough_truc_co')).toBe(1);
+    expect(rows.get('once_breakthrough_kim_dan')).toBe(0);
+    expect(rows.get('once_breakthrough_nguyen_anh')).toBe(0);
+    expect(rows.get('once_breakthrough_hoa_than')).toBe(0);
+  });
+
+  it('rolls back the realm, attempt log, and mission changes together on failure', async () => {
+    const exp = expCostForStage('luyenkhi', 9)!;
+    const fix = await makeUserChar(prisma, { realmKey: 'luyenkhi', realmStage: 9, exp });
+    const record = missions.trackRealmBreakthroughTx.bind(missions);
+    const track = vi.spyOn(missions, 'trackRealmBreakthroughTx').mockImplementationOnce(async (...args) => {
+      await record(...args);
+      throw new Error('test mission write failure');
+    });
+    const notify = vi.spyOn(missions, 'publishProgress');
+
+    await expect(charsWithMissions.attemptBreakthrough(fix.userId, () => 0))
+      .rejects.toThrow('test mission write failure');
+    expect(await charsWithMissions.findByUser(fix.userId))
+      .toMatchObject({ realmKey: 'luyenkhi', realmStage: 9, exp: exp.toString() });
+    expect(await charsWithMissions.listBreakthroughAttemptLogs(fix.characterId)).toEqual([]);
+    expect(await prisma.missionProgress.count({ where: { characterId: fix.characterId } })).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+
+    await expect(charsWithMissions.attemptBreakthrough(fix.userId, () => 0))
+      .resolves.toMatchObject({ success: true });
+    expect(track).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 });
 

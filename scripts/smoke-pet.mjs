@@ -14,8 +14,9 @@
  *   9. POST /pets/boxes/pet_box_standard/open      → 409 (no ticket).
  *  10. Admin login → grant-item pet_ticket_standard ×1 → logout.
  *  11. POST /pets/boxes/pet_box_standard/open      → 200 + result shape.
- *  12. GET  /pets/collection                        → verify pet or shard granted.
- *  13. Logout + GET /pets/collection               → 401.
+ *  12. Repeat the same requestId                    → same result and log.
+ *  13. Read collection/shards/inventory            → verify grant and ticket debit.
+ *  14. Logout + GET /pets/collection               → 401.
  *
  * Chạy: pnpm smoke:pet
  *
@@ -31,6 +32,8 @@ const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
 const VERBOSE = process.env.SMOKE_VERBOSE === '1';
 const SECT_KEY = process.env.SMOKE_SECT_KEY ?? 'thanh_van';
+const STANDARD_BOX = 'pet_box_standard';
+const STANDARD_TICKET = 'pet_ticket_standard';
 const ADMIN_EMAIL = process.env.SMOKE_ADMIN_EMAIL ?? 'admin@example.com';
 const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD ?? 'change-me-bootstrap-pass';
 
@@ -206,8 +209,7 @@ async function main() {
     assertStatus(r, 200, 'pets/catalog public');
     assert(r.body?.ok === true, 'pets/catalog: ok !== true');
     const data = r.body?.data;
-    assert(data, 'pets/catalog: missing data');
-    assert(Array.isArray(data.pets), 'pets/catalog: data.pets phải array');
+    assert(Array.isArray(data) && data.length > 0, 'pets/catalog: data must be a nonempty array');
   });
 
   // 2. Register fresh user.
@@ -251,13 +253,10 @@ async function main() {
     const r = await http('/api/pets/catalog');
     assertStatus(r, 200, 'pets/catalog authed');
     assert(r.body?.ok === true, 'pets/catalog: ok !== true');
-    const pets = r.body?.data?.pets;
-    assert(Array.isArray(pets), 'pets phải array');
-    if (pets.length > 0) {
-      const p0 = pets[0];
-      assert(typeof p0.petKey === 'string', 'pet.petKey phải string');
-      assert(typeof p0.nameVi === 'string' || typeof p0.nameEn === 'string', 'pet.nameVi/nameEn phải string');
-    }
+    const pets = r.body?.data;
+    assert(Array.isArray(pets) && pets.length > 0, 'pets/catalog: data must be a nonempty array');
+    assert(typeof pets[0].petKey === 'string', 'pet.petKey phải string');
+    assert(typeof pets[0].nameVi === 'string' && typeof pets[0].nameEn === 'string', 'pet names must be strings');
   });
 
   // 6. GET /pets/collection → 200 + empty array.
@@ -265,7 +264,7 @@ async function main() {
     const r = await http('/api/pets/collection');
     assertStatus(r, 200, 'pets/collection fresh');
     assert(r.body?.ok === true, 'pets/collection: ok !== true');
-    const pets = r.body?.data?.pets;
+    const pets = r.body?.data;
     assert(Array.isArray(pets), 'pets phải array');
     assert(pets.length === 0, `fresh char pets phải empty, got ${pets.length}`);
   });
@@ -275,12 +274,12 @@ async function main() {
     const r = await http('/api/pets/boxes');
     assertStatus(r, 200, 'pets/boxes');
     assert(r.body?.ok === true, 'pets/boxes: ok !== true');
-    const boxes = r.body?.data?.boxes;
+    const boxes = r.body?.data;
     assert(Array.isArray(boxes), 'boxes phải array');
     assert(boxes.length > 0, 'boxes.length phải > 0');
-    const b0 = boxes[0];
-    assert(typeof b0.boxKey === 'string', 'box.boxKey phải string');
-    assert(typeof b0.nameVi === 'string' || typeof b0.nameEn === 'string', 'box.nameVi/nameEn phải string');
+    const standard = boxes.find((box) => box.boxKey === STANDARD_BOX);
+    assert(standard?.costPerOpen?.costType === 'TICKET' && standard.costPerOpen.amount === 1 &&
+      standard.costPerOpen.itemKey === STANDARD_TICKET, 'standard box ticket cost does not match the expected contract');
   });
 
   // 8. POST /pets/boxes/nonexistent/open → 400 PET_BOX_NOT_FOUND.
@@ -299,17 +298,17 @@ async function main() {
       method: 'POST',
       body: {},
     });
-    // Could be 409 INSUFFICIENT_QTY or similar cost-related error.
-    assertStatus(r, [400, 409], 'pet box no-ticket');
-    assert(
-      r.body?.error?.code === 'INSUFFICIENT_QTY' ||
-        r.body?.error?.code === 'PET_BOX_INVALID_COST' ||
-        r.body?.error?.code === 'INVALID_INPUT',
-      `expect INSUFFICIENT_QTY|PET_BOX_INVALID_COST|INVALID_INPUT, got ${r.body?.error?.code}`,
-    );
+    assertStatus(r, 409, 'pet box no-ticket');
+    assert(r.body?.error?.code === 'INSUFFICIENT_QTY', `expect INSUFFICIENT_QTY, got ${r.body?.error?.code}`);
   });
 
   // 10. Admin login → grant-item pet_ticket_standard ×1 → logout.
+  await step('POST /pets/boxes/pet_box_egg_mythic/open — 409 INSUFFICIENT_FUNDS', async () => {
+    const r = await http('/api/pets/boxes/pet_box_egg_mythic/open', { method: 'POST', body: {} });
+    assertStatus(r, 409, 'pet box open without currency');
+    assert(r.body?.error?.code === 'INSUFFICIENT_FUNDS', 'pet box open: expected INSUFFICIENT_FUNDS');
+  });
+
   /** @type {Map<string,string>} */
   let playerCookieSnap;
   await step('admin login → grant-item pet_ticket_standard ×1 → logout', async () => {
@@ -341,40 +340,65 @@ async function main() {
   });
 
   // 11. POST /pets/boxes/pet_box_standard/open → 200 + result shape.
-  await step('pets/boxes/pet_box_standard/open — 200 + result shape', async () => {
-    const r = await http('/api/pets/boxes/pet_box_standard/open', {
-      method: 'POST',
-      body: {},
+  const requestId = `smoke-pet-${state.characterId}`;
+  let opened;
+  async function openBox() {
+    const r = await http(`/api/pets/boxes/${STANDARD_BOX}/open`, {
+      method: 'POST', body: { requestId },
     });
-    assertStatus(r, 200, 'pet box open happy');
-    assert(r.body?.ok === true, `pet box open: ok=false, got ${JSON.stringify(r.body).slice(0, 300)}`);
-    const data = r.body?.data;
-    assert(data, 'pet box open: missing data');
-    // Result should have a result object with rarity, resultType, etc.
-    assert(data.result || data.results, 'pet box open: missing result/results');
+    assertStatus(r, 200, 'pet box open');
+    assert(r.body?.ok === true && r.body?.data, 'pet box open: missing data');
+    return r.body.data;
+  }
+
+  await step('pets/boxes/pet_box_standard/open — 200 + result shape', async () => {
+    opened = await openBox();
+    assert(opened.boxKey === STANDARD_BOX && typeof opened.logId === 'string', 'box outcome is missing its box/log id');
+    assert(typeof opened.rarity === 'string' && typeof opened.pityTriggered === 'boolean' && opened.countersAfter,
+      'box outcome is missing rarity or pity data');
+    assert(['PET', 'SHARD', 'MATERIAL', 'TICKET_REFUND'].includes(opened.resultType), 'invalid result type');
+    assert(typeof opened.resultKey === 'string' && Number.isInteger(opened.resultAmount) && opened.resultAmount > 0,
+      'invalid reward key or amount');
   });
 
-  // 12. GET /pets/collection — verify pet or shard granted.
-  await step('pets/collection — verify pet or shard granted sau box open', async () => {
+  await step('repeat requestId — replay the same box outcome once', async () => {
+    const replay = await openBox();
+    assert(opened && replay.logId === opened.logId && replay.rarity === opened.rarity &&
+      replay.resultType === opened.resultType && replay.resultKey === opened.resultKey &&
+      replay.resultAmount === opened.resultAmount, 'retry did not return the original box outcome');
+  });
+
+  // 13. Verify whichever catalog reward the server selected.
+  await step('pets/collection + shards + inventory — verify grant and ticket debit', async () => {
+    assert(opened, 'box outcome is required');
     const r = await http('/api/pets/collection');
     assertStatus(r, 200, 'pets/collection post-open');
     assert(r.body?.ok === true, 'pets/collection: ok !== true');
-    const pets = r.body?.data?.pets;
+    const pets = r.body?.data;
     assert(Array.isArray(pets), 'pets phải array');
-    // After opening 1 box, should have at least 1 pet or shard.
-    // Check shards too.
     const shardsR = await http('/api/pets/shards');
     assertStatus(shardsR, 200, 'pets/shards');
-    const shards = shardsR.body?.data?.shards;
-    assert(Array.isArray(shards), 'shards phải array');
-    // At least one of pets or shards should be non-empty.
-    assert(
-      pets.length > 0 || shards.length > 0,
-      `sau box open phải có pet hoặc shard, got pets=${pets.length} shards=${shards.length}`,
-    );
+    const shards = shardsR.body?.data;
+    assert(shardsR.body?.ok === true && Array.isArray(shards), 'pets/shards: expected data array');
+    const inv = await http('/api/inventory');
+    assertStatus(inv, 200, 'inventory');
+    const items = inv.body?.data?.items;
+    assert(inv.body?.ok === true && Array.isArray(items), 'inventory: expected data.items');
+    const itemQty = (key) => items.filter((item) => item.itemKey === key).reduce((qty, item) => qty + item.qty, 0);
+    assert(itemQty(STANDARD_TICKET) === (opened.resultKey === STANDARD_TICKET ? opened.resultAmount : 0),
+      'ticket balance does not match the purchase and any refund');
+    const ownedPet = pets.find((pet) => pet.id === opened.petInstanceId && pet.petKey === opened.resultKey);
+    if (opened.resultType === 'PET') {
+      assert(ownedPet && pets.length === 1, 'expected exactly one newly owned pet');
+    } else if (opened.resultType === 'SHARD') {
+      assert(shards.some((entry) => entry.petKey === opened.resultKey && entry.amount === opened.resultAmount),
+        'persisted shards do not match the reward');
+    } else {
+      assert(itemQty(opened.resultKey) === opened.resultAmount, 'persisted item does not match the reward');
+    }
   });
 
-  // 13. Logout + pets/collection → 401.
+  // 14. Logout + pets/collection → 401.
   await step('logout + pets/collection — 401 UNAUTHENTICATED post-logout', async () => {
     const logout = await http('/api/_auth/logout', { method: 'POST' });
     assertStatus(logout, [200, 204], 'logout');

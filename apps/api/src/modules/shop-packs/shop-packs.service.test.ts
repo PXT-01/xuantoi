@@ -170,6 +170,38 @@ describe('ShopPacksService', () => {
     ).rejects.toThrow('PURCHASE_LIMIT_REACHED');
   });
 
+  it('replays the second purchase key, including concurrent and next-window retries', async () => {
+    const f = await makeUserChar(prisma, { tienNgoc: 2000 });
+    const packId = 'event_ngu_hanh_material';
+    const first = await shopPacks.purchase(f.userId, { packId, idempotencyKey: 'material-one' }, NOW);
+    const input = { packId, idempotencyKey: 'material-two' };
+    const second = await Promise.all([
+      shopPacks.purchase(f.userId, input, NOW),
+      shopPacks.purchase(f.userId, input, NOW),
+    ]);
+    expect(second.map((result) => result.purchaseId)).toEqual([first.purchaseId, first.purchaseId]);
+    const nextWeek = new Date('2026-05-19T12:00:00.000Z');
+    await expect(shopPacks.purchase(f.userId, input, nextWeek))
+      .resolves.toMatchObject({ purchaseId: first.purchaseId });
+    expect(await prisma.character.findUniqueOrThrow({ where: { id: f.characterId } }))
+      .toMatchObject({ tienNgoc: 1400 });
+    expect(await prisma.shopPackPurchase.findMany({ where: { characterId: f.characterId, packId } }))
+      .toEqual([expect.objectContaining({ quantity: 2 })]);
+  });
+
+  it('recognizes an older purchase whose key exists only on the aggregate row', async () => {
+    const f = await makeUserChar(prisma, { tienNgoc: 900 });
+    const old = await prisma.shopPackPurchase.create({
+      data: {
+        characterId: f.characterId, packId: 'starter_growth', purchaseWindowKey: 'LIFETIME',
+        priceCurrency: 'tienNgoc', priceAmount: 100, idempotencyKey: 'legacy-starter-key',
+      },
+    });
+    await expect(shopPacks.purchase(f.userId, { packId: old.packId, idempotencyKey: old.idempotencyKey! }, NOW))
+      .resolves.toMatchObject({ purchaseId: old.id });
+    expect(await prisma.currencyLedger.count({ where: { characterId: f.characterId } })).toBe(0);
+  });
+
   it('admin grant works without currency deduction', async () => {
     const admin = await makeUserChar(prisma, { role: 'ADMIN', tienNgoc: 0 });
     const player = await makeUserChar(prisma, { tienNgoc: 0 });

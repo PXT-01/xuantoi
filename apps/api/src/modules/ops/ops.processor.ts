@@ -3,9 +3,11 @@ import { Logger } from '@nestjs/common';
 import type { Job } from 'bullmq';
 import { PrismaService } from '../../common/prisma.service';
 import { MailService } from '../mail/mail.service';
+import { AuctionService } from '../market-v2/auction.service';
 import {
   LOGIN_ATTEMPT_TTL_DAYS,
   MAIL_CLAIMED_TTL_DAYS,
+  OPS_FINALIZE_AUCTIONS,
   OPS_QUEUE,
   REFRESH_TOKEN_STALE_TTL_DAYS,
 } from './ops.queue';
@@ -27,11 +29,16 @@ export class OpsProcessor extends WorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
+    private readonly auctions: AuctionService,
   ) {
     super();
   }
 
   async process(job: Job): Promise<void> {
+    if (job.name === OPS_FINALIZE_AUCTIONS) {
+      await this.auctions.finalizeExpired();
+      return;
+    }
     if (job.name !== 'prune') return;
 
     const loginAttemptCutoff = new Date(

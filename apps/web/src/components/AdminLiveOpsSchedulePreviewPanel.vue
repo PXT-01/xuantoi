@@ -64,9 +64,9 @@ defineExpose({ refresh });
     <div
       class="px-4 py-2 text-xs uppercase tracking-widest text-ink-300 border-b border-ink-300/30 flex items-center justify-between"
     >
-      <span>{{ t('adminLiveOpsPreview.title') }}</span>
+      <span>{{ t('adminLiveOpsSchedule.title') }}</span>
       <span v-if="data" class="text-ink-300/70 normal-case tracking-normal">
-        {{ t('adminLiveOpsPreview.tz', { tz: data.tz }) }}
+        {{ t('adminLiveOpsSchedule.tz', { tz: data.tz }) }}
       </span>
     </div>
 
@@ -75,7 +75,7 @@ defineExpose({ refresh });
       class="p-4 text-sm text-ink-300"
       data-test="admin-liveops-schedule-preview-loading"
     >
-      {{ t('adminLiveOpsPreview.loading') }}
+      {{ t('adminLiveOpsSchedule.loading') }}
     </div>
     <div
       v-else-if="error"
@@ -84,8 +84,8 @@ defineExpose({ refresh });
     >
       {{
         t(
-          `adminLiveOpsPreview.errors.${error}`,
-          t('adminLiveOpsPreview.errors.UNKNOWN'),
+          `adminLiveOpsSchedule.errors.${error}`,
+          t('adminLiveOpsSchedule.errors.UNKNOWN'),
         )
       }}
       <button
@@ -94,7 +94,7 @@ defineExpose({ refresh });
         data-test="admin-liveops-schedule-preview-retry"
         @click="refresh"
       >
-        {{ t('adminLiveOpsPreview.retry') }}
+        {{ t('adminLiveOpsSchedule.retryBtn') }}
       </button>
     </div>
     <div
@@ -103,14 +103,14 @@ defineExpose({ refresh });
       data-test="admin-liveops-schedule-preview-content"
     >
       <div class="text-xs text-ink-300/80 flex items-center justify-between">
-        <span>{{ t('adminLiveOpsPreview.now', { iso: data.nowIso }) }}</span>
+        <span>{{ t('adminLiveOpsSchedule.now', { now: data.nowIso }) }}</span>
         <button
           type="button"
           class="px-2 py-0.5 rounded border border-sky-300/40 text-sky-200 text-xs"
           data-test="admin-liveops-schedule-preview-refresh"
           @click="refresh"
         >
-          {{ t('adminLiveOpsPreview.refresh') }}
+          {{ t('adminLiveOpsSchedule.refreshBtn') }}
         </button>
       </div>
 
@@ -118,7 +118,7 @@ defineExpose({ refresh });
       <section data-test="admin-liveops-schedule-preview-active">
         <div class="text-xs uppercase tracking-widest text-ink-300 mb-1">
           {{
-            t('adminLiveOpsPreview.activeHeader', {
+            t('adminLiveOpsSchedule.activeHeader', {
               n: data.activeEvents.length,
             })
           }}
@@ -128,7 +128,7 @@ defineExpose({ refresh });
           class="text-xs text-ink-300/60"
           data-test="admin-liveops-schedule-preview-active-empty"
         >
-          {{ t('adminLiveOpsPreview.activeEmpty') }}
+          {{ t('adminLiveOpsSchedule.noActive') }}
         </div>
         <ul v-else class="space-y-0.5 text-xs">
           <li
@@ -154,7 +154,7 @@ defineExpose({ refresh });
       <section data-test="admin-liveops-schedule-preview-upcoming">
         <div class="text-xs uppercase tracking-widest text-ink-300 mb-1">
           {{
-            t('adminLiveOpsPreview.upcomingHeader', {
+            t('adminLiveOpsSchedule.upcomingHeader', {
               n: data.upcomingEvents.length,
             })
           }}
@@ -164,7 +164,7 @@ defineExpose({ refresh });
           class="text-xs text-ink-300/60"
           data-test="admin-liveops-schedule-preview-upcoming-empty"
         >
-          {{ t('adminLiveOpsPreview.upcomingEmpty') }}
+          {{ t('adminLiveOpsSchedule.noUpcoming') }}
         </div>
         <ul v-else class="space-y-0.5 text-xs">
           <li
@@ -198,7 +198,7 @@ defineExpose({ refresh });
       <section data-test="admin-liveops-schedule-preview-boss-today">
         <div class="text-xs uppercase tracking-widest text-ink-300 mb-1">
           {{
-            t('adminLiveOpsPreview.bossTodayHeader', {
+            t('adminLiveOpsSchedule.bossTodayHeader', {
               n: data.bossScheduleToday.length,
             })
           }}
@@ -208,7 +208,7 @@ defineExpose({ refresh });
           class="text-xs text-ink-300/60"
           data-test="admin-liveops-schedule-preview-boss-today-empty"
         >
-          {{ t('adminLiveOpsPreview.bossTodayEmpty') }}
+          {{ t('adminLiveOpsSchedule.noBossToday') }}
         </div>
         <ul v-else class="space-y-0.5 text-xs">
           <li
@@ -250,7 +250,7 @@ defineExpose({ refresh });
       <section data-test="admin-liveops-schedule-preview-boss-week">
         <div class="text-xs uppercase tracking-widest text-ink-300 mb-1">
           {{
-            t('adminLiveOpsPreview.bossWeekHeader', {
+            t('adminLiveOpsSchedule.bossWeekHeader', {
               n: data.bossScheduleWeek.length,
             })
           }}
@@ -260,7 +260,7 @@ defineExpose({ refresh });
           class="text-xs text-ink-300/60"
           data-test="admin-liveops-schedule-preview-boss-week-empty"
         >
-          {{ t('adminLiveOpsPreview.bossWeekEmpty') }}
+          {{ t('adminLiveOpsSchedule.noBossWeek') }}
         </div>
         <div v-else class="space-y-1">
           <details
@@ -295,13 +295,11 @@ defineExpose({ refresh });
       <!-- Sect war week -->
       <section data-test="admin-liveops-schedule-preview-sectwar">
         <div class="text-xs uppercase tracking-widest text-ink-300 mb-1">
-          {{ t('adminLiveOpsPreview.sectWarHeader') }}
+          {{ t('adminLiveOpsSchedule.sectWarHeader') }}
         </div>
         <div class="text-xs text-ink-200/90">
           {{
-            t('adminLiveOpsPreview.sectWarRow', {
-              week: data.sectWar.season.weekKey,
-              tz: data.sectWar.season.timezone,
+            t('adminLiveOpsSchedule.sectWarRange', {
               start: data.sectWar.season.startsAtIso,
               end: data.sectWar.season.endsAtIso,
             })
@@ -309,7 +307,8 @@ defineExpose({ refresh });
         </div>
         <div class="text-xs text-ink-300/70 mt-1">
           {{
-            t('adminLiveOpsPreview.sectWarSummary', {
+            t('adminLiveOpsSchedule.sectWarSummary', {
+              week: data.sectWar.season.weekKey,
               sects: data.sectWar.status.totalSects,
               contributors: data.sectWar.status.totalContributors,
               contributions: data.sectWar.status.totalContributions,
@@ -324,7 +323,7 @@ defineExpose({ refresh });
       <section data-test="admin-liveops-schedule-preview-overrides">
         <div class="text-xs uppercase tracking-widest text-ink-300 mb-1">
           {{
-            t('adminLiveOpsPreview.overridesHeader', {
+            t('adminLiveOpsSchedule.overridesHeader', {
               n: data.overrides.length,
             })
           }}
@@ -334,7 +333,7 @@ defineExpose({ refresh });
           class="text-xs text-ink-300/60"
           data-test="admin-liveops-schedule-preview-overrides-empty"
         >
-          {{ t('adminLiveOpsPreview.overridesEmpty') }}
+          {{ t('adminLiveOpsSchedule.noOverrides') }}
         </div>
         <ul v-else class="space-y-0.5 text-xs">
           <li

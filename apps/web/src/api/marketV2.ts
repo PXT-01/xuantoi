@@ -53,12 +53,19 @@ export interface PriceSnapshotRow {
   avgPrice30d: string;
   minPrice: string;
   maxPrice: string;
-  volume24h: number;
-  volume7d: number;
+  volume24h: string;
+  volume7d: string;
   updatedAt: string;
 }
 
 // ── Player ─────────────────────────────────────────────────────────────
+
+function formatPrice(value: number | string): string {
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+    throw new Error('INVALID_INPUT');
+  }
+  return String(value);
+}
 
 export async function listAuctions(itemKey?: string): Promise<MarketAuctionRow[]> {
   const qs = itemKey ? `?itemKey=${encodeURIComponent(itemKey)}` : '';
@@ -81,14 +88,19 @@ export async function createAuction(input: {
   itemKey: string;
   quantity: number;
   currency: MarketCurrency;
-  startPrice: number;
-  minBidStep: number;
-  buyoutPrice?: number;
+  startPrice: number | string;
+  minBidStep: number | string;
+  buyoutPrice?: number | string;
   durationMinutes: number;
 }): Promise<MarketAuctionRow> {
   const { data } = await apiClient.post<Envelope<MarketAuctionRow>>(
     '/market-v2/auctions',
-    input,
+    {
+      ...input,
+      startPrice: formatPrice(input.startPrice),
+      minBidStep: formatPrice(input.minBidStep),
+      buyoutPrice: input.buyoutPrice === undefined ? undefined : formatPrice(input.buyoutPrice),
+    },
   );
   if (!data.ok || !data.data) throw new Error(data.error?.code ?? 'MARKET_CREATE_FAIL');
   return data.data;
@@ -96,11 +108,11 @@ export async function createAuction(input: {
 
 export async function placeBid(input: {
   auctionId: string;
-  bidAmount: number;
+  bidAmount: number | string;
 }): Promise<unknown> {
   const { data } = await apiClient.post<Envelope<unknown>>(
     `/market-v2/auctions/${input.auctionId}/bid`,
-    { bidAmount: input.bidAmount },
+    { bidAmount: formatPrice(input.bidAmount) },
   );
   if (!data.ok) throw new Error(data.error?.code ?? 'MARKET_BID_FAIL');
   return data.data;
@@ -165,12 +177,12 @@ export async function adminRefundClaim(input: {
   itemKey?: string;
   itemQty?: number;
   currency?: string;
-  amount?: number;
+  amount?: number | string;
   reason: string;
 }): Promise<ClaimBoxRow> {
   const { data } = await apiClient.post<Envelope<ClaimBoxRow>>(
     '/admin/market-v2/refund',
-    input,
+    { ...input, amount: input.amount === undefined ? undefined : formatPrice(input.amount) },
   );
   if (!data.ok || !data.data) throw new Error(data.error?.code ?? 'ADMIN_REFUND_FAIL');
   return data.data;

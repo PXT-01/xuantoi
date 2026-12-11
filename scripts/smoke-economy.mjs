@@ -708,7 +708,7 @@ async function main() {
   await step('mail-reward: admin search player + send reward mail', async () => {
     const search = await http(`/api/admin/users?q=${encodeURIComponent(state.email)}`);
     assertStatus(search, 200, 'admin search');
-    const target = search.body?.data?.users?.find((u) => u.email === state.email);
+    const target = search.body?.data?.rows?.find((u) => u.email === state.email);
     assert(target, `admin search: user ${state.email} not found`);
     const targetCharId = target.characterId ?? target.character?.id;
     assert(targetCharId, `admin search: characterId not found for ${state.email}`);
@@ -720,9 +720,9 @@ async function main() {
         subject: 'Smoke Economy Test Reward',
         body: 'Ledger chain verification mail.',
         senderName: 'Smoke',
-        rewardLinhThach: MAIL_REWARD_LT,
+        rewardLinhThach: String(MAIL_REWARD_LT),
         rewardTienNgoc: 0,
-        rewardExp: 0,
+        rewardExp: '0',
         rewardItems: [],
       },
     });

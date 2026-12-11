@@ -12,6 +12,7 @@ import { MailModule } from '../mail/mail.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { QuestModule } from '../quest/quest.module';
 import { MissionModule } from '../mission/mission.module';
+import { EconomyModule } from '../economy/economy.module';
 import { ArenaModule } from '../arena/arena.module';
 import { PrismaService } from '../../common/prisma.service';
 
@@ -30,6 +31,7 @@ import { PrismaService } from '../../common/prisma.service';
     InventoryModule,
     QuestModule,
     MissionModule,
+    EconomyModule,
     ArenaModule,
   ],
   controllers: [AdminController],

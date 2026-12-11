@@ -12,6 +12,7 @@ import { QuestService } from './modules/quest/quest.service';
 import { DungeonRunService } from './modules/dungeon-run/dungeon-run.service';
 import { RewardCapService } from './modules/economy/reward-cap.service';
 import { StoryDungeonService } from './modules/story-dungeon/story-dungeon.service';
+import { CombatService } from './modules/combat/combat.service';
 import { Phase33StoryService } from './modules/story-v2/story-v2.service';
 import { OnboardingQuestService } from './modules/onboarding-quest/onboarding-quest.service';
 import { TitleService } from './modules/character/title.service';
@@ -134,6 +135,7 @@ export async function wipeAll(prisma: PrismaService): Promise<void> {
   // Phase 13.2.B — Sect Season claim phải xoá trước Character/Sect (FK cascade
   // CHARACTER_ID; xoá explicit để rõ thứ tự + tránh edge case nếu future
   // migration đổi cascade).
+  await prisma.sectSeasonRewardGrant.deleteMany({});
   await prisma.sectSeasonClaim.deleteMany({});
   // Phase 13.1.B — Sect mission claims, shop purchases, contribution ledger,
   // liveops overrides phải xoá trước Character/Sect.
@@ -479,6 +481,7 @@ export function makeDungeonRunService(prisma: PrismaService): {
  */
 export function makeStoryDungeonService(prisma: PrismaService): {
   story: StoryDungeonService;
+  combat: CombatService;
   quests: QuestService;
   inventory: InventoryService;
   currency: CurrencyService;
@@ -490,8 +493,13 @@ export function makeStoryDungeonService(prisma: PrismaService): {
   // Phase 12.10.B — quest claim grant `rewards.affinity` qua NpcAffinityService.
   const npcAffinity = new NpcAffinityService(prisma, inventory);
   const quests = new QuestService(prisma, currency, inventory, npcAffinity);
-  const story = new StoryDungeonService(prisma, currency, inventory, quests);
-  return { story, quests, inventory, currency };
+  const missions = new MissionService(prisma, currency, inventory, new RewardCapService(prisma));
+  const combat = new CombatService(
+    prisma, realtime, chars, inventory, currency, missions,
+    undefined, undefined, undefined, undefined, undefined, quests,
+  );
+  const story = new StoryDungeonService(prisma, currency, inventory, quests, undefined, combat);
+  return { story, combat, quests, inventory, currency };
 }
 
 /**

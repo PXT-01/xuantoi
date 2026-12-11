@@ -1,6 +1,6 @@
 # CLAUDE.md — Xuân Tôi (slim)
 
-> Game tu tiên MUD. Monorepo pnpm. Full reference: `docs/ai/CLAUDE_FULL_REFERENCE.md`
+> Game tu tiên 2D và web. Monorepo pnpm. [Mục lục](docs/START_HERE.md)
 
 ## Stack
 
@@ -78,7 +78,7 @@ Real-time PvP, Pet gacha, Voice chat, Mobile native app, NFT/blockchain, Real-mo
 
 | Need | Read |
 |---|---|
-| Full reference | `docs/ai/CLAUDE_FULL_REFERENCE.md` |
+| Chạy local | [RUN_LOCAL.md](docs/RUN_LOCAL.md) |
 | Delivery rules | `docs/AI_WORKFLOW_RULES.md` |
 | Current state | `docs/AI_HANDOFF_REPORT.md` |
 | Roadmap | `docs/LONG_TERM_ROADMAP.md` |

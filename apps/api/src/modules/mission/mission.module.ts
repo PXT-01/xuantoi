@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { MissionController } from './mission.controller';
 import { MISSION_WS_EMITTER, MissionService } from './mission.service';
@@ -23,7 +23,7 @@ const missionWsEmitterProvider = {
 @Module({
   imports: [
     AuthModule,
-    CharacterModule,
+    forwardRef(() => CharacterModule),
     InventoryModule,
     RealtimeModule,
     EconomyModule,

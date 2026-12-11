@@ -19,6 +19,8 @@
  * `Object.assign(Error, { code })` cho FE catch theo code.
  */
 import type {
+  CoopArenaAction,
+  CoopArenaView,
   CoopBossContributionDto,
   CoopBossRewardClaimDto,
   CoopBossRewardPreview,
@@ -40,6 +42,23 @@ function unwrap<T>(env: Envelope<T>): T {
     throw Object.assign(new Error(err.message), { code: err.code });
   }
   return env.data;
+}
+
+export async function getCoopArena(runId?: string): Promise<CoopArenaView> {
+  const { data } = await apiClient.get<Envelope<CoopArenaView>>('/coop/boss/arena', { params: { run: runId } });
+  return unwrap(data);
+}
+
+export async function createCoopArena(): Promise<CoopArenaView> {
+  const { data } = await apiClient.post<Envelope<CoopArenaView>>('/coop/boss/arena', {});
+  return unwrap(data);
+}
+
+export async function actInCoopArena(runId: string, revision: number, action: CoopArenaAction): Promise<CoopArenaView> {
+  const { data } = await apiClient.post<Envelope<CoopArenaView>>(
+    `/coop/boss/runs/${encodeURIComponent(runId)}/arena`, { revision, action },
+  );
+  return unwrap(data);
 }
 
 export async function getMyCoopBossRun(): Promise<MyCoopBossRunResponse> {

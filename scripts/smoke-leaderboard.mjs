@@ -19,8 +19,9 @@
  *                                                      hiện trong power
  *                                                      LB).
  *   6. `GET /api/leaderboard/power`                   → 200, rows array
- *                                                      (≥1 — chứa user
- *                                                      mới onboard).
+ *                                                      (1–50; kiểm tra
+ *                                                      nhân vật mới theo
+ *                                                      ngưỡng xếp hạng).
  *                                                      Verify shape
  *                                                      cho row[0]
  *                                                      (rank=1,
@@ -141,6 +142,7 @@ const BASE = (process.env.SMOKE_API_BASE ?? 'http://localhost:3000').replace(/\/
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
 const VERBOSE = process.env.SMOKE_VERBOSE === '1';
 const SECT_KEY = process.env.SMOKE_SECT_KEY ?? 'thanh_van';
+const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const VALID_SECT_KEYS = new Set(['thanh_van', 'huyen_thuy', 'tu_la']);
 
@@ -311,6 +313,10 @@ function assertRanksSequential(rows, label) {
   }
 }
 
+function compareSameRealmPower(a, b) {
+  return a.realmStage - b.realmStage || a.power - b.power || a.level - b.level;
+}
+
 /**
  * Verify each row sorted desc theo composite key (compareFn).
  * `compareFn(prev, cur)` should return positive if prev > cur (sorted desc).
@@ -383,8 +389,8 @@ async function main() {
   });
 
   // 5. Onboard character — đảm bảo có ≥ 1 row trong power LB.
-  /** @type {string} */
-  let myCharId;
+  /** @type {{ id: string; realmKey: string; realmStage: number; power: number; level: number }} */
+  let myCharacter;
   /** @type {string} */
   let myCharName;
   await step('onboard — create character', async () => {
@@ -398,7 +404,9 @@ async function main() {
       throw new Error(`onboard: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     const c = r.body?.data?.character;
     assert(c?.id, 'onboard: missing character.id');
-    myCharId = c.id;
+    assert(c.realmKey === 'phamnhan', `onboard: expected Phàm Nhân, got ${c.realmKey}`);
+    assert([c.realmStage, c.power, c.level].every(Number.isFinite), 'onboard: missing rank stats');
+    myCharacter = c;
   });
 
   // 6. GET /power → 200, rows ≥ 1, shape verify, ranks sequential, sorted desc.
@@ -409,7 +417,7 @@ async function main() {
       throw new Error(`GET /power: ok=false body=${JSON.stringify(r.body).slice(0, 200)}`);
     const rows = r.body?.data?.rows;
     assert(Array.isArray(rows), 'GET /power: rows phải array');
-    assert(rows.length >= 1, `GET /power: rows.length >= 1 (chứa user mới onboard), got ${rows.length}`);
+    assert(rows.length >= 1 && rows.length <= DEFAULT_LIMIT, `GET /power: expected 1–${DEFAULT_LIMIT} rows, got ${rows.length}`);
 
     // Shape verify cho mỗi row.
     for (const row of rows) {
@@ -432,24 +440,23 @@ async function main() {
     //  realmStage trong cùng tier sẽ work cho fresh chars nếu cùng realmKey.)
     assertSortedDesc(
       rows,
-      (a, b) => {
-        // Cùng realmKey → so realmStage → power → level desc.
-        if (a.realmKey === b.realmKey) {
-          if (a.realmStage !== b.realmStage) return a.realmStage - b.realmStage;
-          if (a.power !== b.power) return a.power - b.power;
-          return a.level - b.level;
-        }
-        // Khác realmKey → KHÔNG verify (cần realmByKey().order — không expose).
-        return 1; // skip pair compare across realm.
-      },
+      (a, b) => a.realmKey === b.realmKey ? compareSameRealmPower(a, b) : 1,
       'GET /power sort',
     );
 
-    // User mới onboard phải xuất hiện trong rows.
-    const myRow = rows.find((r) => r.characterId === myCharId);
-    assert(myRow, `GET /power: character mới onboard (${myCharId}) phải xuất hiện trong rows`);
-    assert(myRow.name === myCharName, `GET /power: my row name expect '${myCharName}', got '${myRow.name}'`);
-    assert(myRow.sectKey === SECT_KEY, `GET /power: my row sectKey expect '${SECT_KEY}', got '${myRow.sectKey}'`);
+    const myRow = rows.find((r) => r.characterId === myCharacter.id);
+    if (myRow) {
+      assert(myRow.name === myCharName, `GET /power: my row name expect '${myCharName}', got '${myRow.name}'`);
+      assert(myRow.sectKey === SECT_KEY, `GET /power: my row sectKey expect '${SECT_KEY}', got '${myRow.sectKey}'`);
+      assert(myRow.realmKey === myCharacter.realmKey && compareSameRealmPower(myRow, myCharacter) === 0,
+        'GET /power: my row must match the character rank stats');
+    } else {
+      const cutoff = rows.at(-1);
+      // Phàm Nhân starts in the lowest realm. Equal scores can land on either side of the cutoff.
+      assert(rows.length === DEFAULT_LIMIT &&
+        (cutoff.realmKey !== myCharacter.realmKey || compareSameRealmPower(cutoff, myCharacter) >= 0),
+      `GET /power: character ${myCharacter.id} qualifies for this page and must appear`);
+    }
   });
 
   // 7. GET /power?limit=5 → rows.length ≤ 5.

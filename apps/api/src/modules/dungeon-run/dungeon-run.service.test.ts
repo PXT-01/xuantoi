@@ -82,9 +82,40 @@ describe('DungeonRunService.listForUser', () => {
     const afterClaim = await runs.listForUser(userId);
     expect(afterClaim.activeRun).toBeNull();
   });
+
+  it('selects the latest active entry first and falls back to unclaimed completion order', async () => {
+    const { userId, characterId } = await makeUserChar(prisma, { realmKey: 'luyenkhi' });
+    const entry = { characterId, templateKey: SON_COC_KEY };
+    const at = (day: number) => new Date(Date.UTC(2026, 0, day));
+    await prisma.dungeonRun.createMany({ data: [
+      { ...entry, id: 'old-active', status: 'ACTIVE', startedAt: at(1), completedAt: at(10) },
+      { ...entry, id: 'new-active', status: 'ACTIVE', startedAt: at(2) },
+      { ...entry, id: 'latest-finish', status: 'COMPLETED', startedAt: at(3), completedAt: at(7) },
+      { ...entry, id: 'later-start', status: 'COMPLETED', startedAt: at(4), completedAt: at(5) },
+      { ...entry, id: 'old-format', status: 'COMPLETED', startedAt: at(6) },
+      { ...entry, id: 'already-paid', status: 'COMPLETED', startedAt: at(7), completedAt: at(8), claimedAt: at(8) },
+      { ...entry, id: 'abandoned', status: 'ABANDONED', startedAt: at(9) },
+    ] });
+    expect((await runs.listForUser(userId)).activeRun?.id).toBe('new-active');
+
+    await prisma.dungeonRun.updateMany({ where: { characterId, status: 'ACTIVE' }, data: { status: 'ABANDONED' } });
+    expect((await runs.listForUser(userId)).activeRun?.id).toBe('old-format');
+
+    await prisma.dungeonRun.update({ where: { id: 'old-format' }, data: { status: 'CLAIMED', claimedAt: at(9) } });
+    expect((await runs.listForUser(userId)).activeRun?.id).toBe('latest-finish');
+  });
 });
 
 describe('DungeonRunService.startRun', () => {
+  it('allows only one simultaneous active run for the character', async () => {
+    const u = await makeUserChar(prisma, { stamina: 100 });
+    const outcomes = await Promise.allSettled([1, 2].map(() => runs.startRun(u.userId, SON_COC_KEY)));
+    expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await prisma.dungeonRun.count({ where: { characterId: u.characterId, status: 'ACTIVE' } })).toBe(1);
+    const character = await prisma.character.findUniqueOrThrow({ where: { id: u.characterId } });
+    expect(character.stamina).toBe(90);
+  });
+
   it('throws DUNGEON_NOT_FOUND cho key sai', async () => {
     const { userId } = await makeUserChar(prisma, { realmKey: 'luyenkhi' });
     await expect(runs.startRun(userId, 'fake_dungeon_xxx')).rejects.toThrow(

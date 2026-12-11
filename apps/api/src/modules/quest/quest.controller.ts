@@ -30,6 +30,7 @@ const ProgressInput = z.object({
   questKey: z.string().min(1).max(80),
   stepId: z.string().min(1).max(40),
   amount: z.number().int().positive().max(100).optional(),
+  choiceKey: z.string().min(1).max(80).optional(),
 });
 
 const ClaimInput = z.object({
@@ -146,6 +147,9 @@ export class QuestController {
         case 'QUEST_NOT_AVAILABLE':
         case 'QUEST_NOT_ACCEPTED':
         case 'QUEST_STEP_KIND_MISMATCH':
+        case 'QUEST_STEP_OUT_OF_ORDER':
+        case 'QUEST_CHOICE_REQUIRED':
+        case 'QUEST_ITEMS_REQUIRED':
         case 'QUEST_NOT_COMPLETED':
         case 'QUEST_ALREADY_CLAIMED':
           fail(e.code, HttpStatus.CONFLICT);

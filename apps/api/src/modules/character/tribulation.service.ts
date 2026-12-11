@@ -19,11 +19,11 @@ import {
   ELEMENT_MODIFIER_ABSOLUTE_CEIL,
   ELEMENT_MODIFIER_ABSOLUTE_FLOOR,
   ELEMENTS,
-  expCostForStage,
   getTribulationForBreakthrough,
   itemByKey,
   listTribulationSupportConsumables,
   nextRealm,
+  readyRealmTransition,
   resolveTribulationEncounterDef,
   simulateTribulation,
   summarizeTribulationPenaltyHint,
@@ -33,6 +33,7 @@ import {
   validateTribulationSupportSelection,
   type ElementKey,
   type ItemDef,
+  type MissionProgressChange,
   type PassiveTalentMods,
   type TribulationDef,
   type TribulationEncounterDef,
@@ -43,12 +44,19 @@ import {
   type TribulationSupportSelectionError,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { InventoryService } from '../inventory/inventory.service';
+import { MissionService } from '../mission/mission.service';
 import { AchievementService } from './achievement.service';
 import { BuffService } from './buff.service';
 import { CurrencyService } from './currency.service';
 import { TalentService } from './talent.service';
 import { TitleService } from './title.service';
+
+interface TribulationSettlement {
+  outcome: TribulationAttemptOutcome;
+  progress?: { userId: string; changes: MissionProgressChange[] };
+}
 
 /**
  * Phase 11.6.B Tribulation/Tâm Ma MVP runtime — server-authoritative deterministic kiếp.
@@ -115,6 +123,9 @@ export class TribulationService {
     @Optional()
     @Inject(forwardRef(() => InventoryService))
     private readonly inventory?: InventoryService,
+    @Optional()
+    @Inject(forwardRef(() => MissionService))
+    private readonly missions?: MissionService,
   ) {}
 
   /**
@@ -145,16 +156,21 @@ export class TribulationService {
       (e: TribulationSupportEntry) => e.key,
     );
 
-    const outcome = await this.prisma.$transaction(async (tx) => {
+    const settlement = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       return this.runAttemptInTx(tx, characterId, selectedKeys, rng, now);
     });
 
-    // Phase 11.10.G — fail-soft post-tx tracking. Tribulation success advance
-    // realm giống `CultivationProcessor` low-tier breakthrough; pair với
-    // `AchievementService.trackEvent('BREAKTHROUGH', 1)` để 4 achievement
-    // catalog `BREAKTHROUGH` (`achievements.ts` line 228..278) thực sự
-    // increment khi player clear realm cao qua tribulation.
-    if (outcome.success && this.achievements) {
+    return this.finishSettlement(characterId, settlement);
+  }
+
+  /** Publish progress only for a newly committed realm transition. */
+  async finishSettlement(characterId: string, settlement: TribulationSettlement): Promise<TribulationAttemptOutcome> {
+    const { outcome, progress } = settlement;
+    if (!progress) return outcome;
+
+    this.missions?.publishProgress(progress.userId, characterId, progress.changes);
+    if (this.achievements) {
       try {
         await this.achievements.trackEvent(characterId, 'BREAKTHROUGH', 1);
       } catch (e) {
@@ -176,8 +192,8 @@ export class TribulationService {
    * Caller responsibilities:
    *   - Pre-validate + dedupe + cap `selectedKeys` (already done by
    *     {@link validateTribulationSupportSelection}).
-   *   - Wrap in own `prisma.$transaction(...)`.
-   *   - Apply post-tx side effects (achievement track) outside this helper.
+   *   - Lock the character before checking the attempt or replay in the transaction.
+   *   - Call finishSettlement after commit.
    *
    * Behavior identical to original 1-method flow — preserved 1:1.
    */
@@ -185,8 +201,8 @@ export class TribulationService {
    * Phase 14.3.E.1 — public wrapper cho mini-battle service inject forced
    * outcome (win/lose) thay vì simulate RNG. Mọi side effect khác (consume
    * support items, currency reward, realm advance, attempt log, title /
-   * achievement) đều giữ 1:1 với simulate path. Caller phải đã wrap trong
-   * `$transaction`.
+   * achievement) đều giữ 1:1 với simulate path. Caller locks the character
+   * inside its transaction before reading the battle result.
    */
   async runAttemptInTxWithForcedOutcome(
     tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0],
@@ -195,7 +211,7 @@ export class TribulationService {
     forcedOutcome: { success: boolean; finalHp: number },
     rng: () => number,
     now: Date,
-  ): Promise<TribulationAttemptOutcome> {
+  ): Promise<TribulationSettlement> {
     return this.runAttemptInTx(tx, characterId, selectedKeys, rng, now, {
       forcedOutcome,
     });
@@ -210,25 +226,17 @@ export class TribulationService {
     options: {
       forcedOutcome?: { success: boolean; finalHp: number };
     } = {},
-  ): Promise<TribulationAttemptOutcome> {
+  ): Promise<TribulationSettlement> {
     {
       const character = await tx.character.findUnique({
         where: { id: characterId },
       });
       if (!character) throw new TribulationError('CHARACTER_NOT_FOUND');
 
-      // Realm gate: peak (stage 9) + đủ EXP cost — giống `breakthrough()`.
-      if (character.realmStage < 9) throw new TribulationError('NOT_AT_PEAK');
-      const cost = expCostForStage(character.realmKey, 9);
-      if (cost === null || character.exp < cost) {
-        throw new TribulationError('NOT_AT_PEAK');
-      }
-
-      // Catalog gate: phải có TribulationDef cho transition này. Nếu không
-      // (low-tier transition: phamnhan→luyenkhi v.v.), caller phải dùng
-      // `CharacterService.breakthrough()` low-risk thay vì service này.
-      const next = nextRealm(character.realmKey);
-      if (!next) throw new TribulationError('NO_NEXT_REALM');
+      if (!nextRealm(character.realmKey)) throw new TribulationError('NO_NEXT_REALM');
+      const transition = readyRealmTransition(character.realmKey, character.realmStage, character.exp);
+      if (!transition) throw new TribulationError('NOT_AT_PEAK');
+      const { to: next, cost } = transition;
       const def = getTribulationForBreakthrough(character.realmKey, next.key);
       if (!def) throw new TribulationError('NO_TRIBULATION_FOR_TRANSITION');
 
@@ -255,7 +263,7 @@ export class TribulationService {
       // rollback. Cả 2 đều atomic.
       for (const key of selectedKeys) {
         const owned = await tx.inventoryItem.findFirst({
-          where: { characterId, itemKey: key, equippedSlot: null, qty: { gt: 0 } },
+          where: { characterId, itemKey: key, equippedSlot: null, locked: false, qty: { gt: 0 } },
           select: { id: true },
         });
         if (!owned) throw new TribulationError('SUPPORT_ITEM_MISSING');
@@ -537,7 +545,8 @@ export class TribulationService {
           }
         }
 
-        return {
+        const changes = await this.missions?.trackRealmBreakthroughTx(tx, characterId, next.key) ?? [];
+        const outcome: TribulationAttemptOutcome = {
           success: true,
           tribulationKey: def.key,
           fromRealmKey: def.fromRealmKey,
@@ -559,6 +568,7 @@ export class TribulationService {
           supportTotalBonus: composedSupports.totalBonus,
           successChance: successChanceBreakdown,
         };
+        return { outcome, progress: { userId: character.userId, changes } };
       }
 
       // === FAIL PATH === penalty + cooldown + optional Tâm Ma debuff.
@@ -638,7 +648,7 @@ export class TribulationService {
         log.id,
       );
 
-      return {
+      const outcome: TribulationAttemptOutcome = {
         success: false,
         tribulationKey: def.key,
         fromRealmKey: def.fromRealmKey,
@@ -663,6 +673,7 @@ export class TribulationService {
         supportTotalBonus: composedSupports.totalBonus,
         successChance: successChanceBreakdown,
       };
+      return { outcome };
     }
   }
 
@@ -761,9 +772,7 @@ export class TribulationService {
     const def = getTribulationForBreakthrough(character.realmKey, next.key);
     if (!def) return null;
 
-    const cost = expCostForStage(character.realmKey, 9);
-    const atPeak =
-      character.realmStage >= 9 && cost !== null && character.exp >= cost;
+    const atPeak = readyRealmTransition(character.realmKey, character.realmStage, character.exp) !== null;
 
     const primaryElement: ElementKey | null =
       character.primaryElement &&
@@ -887,9 +896,7 @@ export class TribulationService {
     const tribDef = getTribulationForBreakthrough(character.realmKey, next.key);
     if (!tribDef) return null;
 
-    const cost = expCostForStage(character.realmKey, 9);
-    const atPeak =
-      character.realmStage >= 9 && cost !== null && character.exp >= cost;
+    const atPeak = readyRealmTransition(character.realmKey, character.realmStage, character.exp) !== null;
 
     const encounterDef = resolveTribulationEncounterDef(tribDef);
     const phaseCount = computeTribulationEncounterPhaseCount(tribDef);
@@ -987,19 +994,10 @@ export class TribulationService {
       });
       if (!character) throw new TribulationError('CHARACTER_NOT_FOUND');
 
-      // Realm gate (mirror `attemptTribulation`).
-      if (character.realmStage < 9) throw new TribulationError('NOT_AT_PEAK');
-      const cost = expCostForStage(character.realmKey, 9);
-      if (cost === null || character.exp < cost) {
-        throw new TribulationError('NOT_AT_PEAK');
-      }
-
-      const next = nextRealm(character.realmKey);
-      if (!next) throw new TribulationError('NO_NEXT_REALM');
-      const tribDef = getTribulationForBreakthrough(
-        character.realmKey,
-        next.key,
-      );
+      if (!nextRealm(character.realmKey)) throw new TribulationError('NO_NEXT_REALM');
+      const transition = readyRealmTransition(character.realmKey, character.realmStage, character.exp);
+      if (!transition) throw new TribulationError('NOT_AT_PEAK');
+      const tribDef = getTribulationForBreakthrough(character.realmKey, transition.to.key);
       if (!tribDef) throw new TribulationError('NO_TRIBULATION_FOR_TRANSITION');
 
       // Cooldown gate (set từ FAIL trước đó).
@@ -1014,7 +1012,7 @@ export class TribulationService {
       // its own tx — true authoritative consume happens at resolve time).
       for (const key of selectedKeys) {
         const owned = await tx.inventoryItem.findFirst({
-          where: { characterId, itemKey: key, equippedSlot: null, qty: { gt: 0 } },
+          where: { characterId, itemKey: key, equippedSlot: null, locked: false, qty: { gt: 0 } },
           select: { id: true },
         });
         if (!owned) throw new TribulationError('SUPPORT_ITEM_MISSING');
@@ -1067,15 +1065,16 @@ export class TribulationService {
    *   - Nếu state='pending' → run attempt logic (reuse `runAttemptInTx`),
    *     update encounter row sang 'resolved' + set `resolvedAttemptLogId`.
    *
-   * Race safety: multi-call concurrent → 1 call thắng update encounter
-   * row trước khi return; lock optimistic via state check inside tx.
+   * Read the encounter after acquiring the character lock so concurrent
+   * calls see the winning attempt and replay its log.
    */
   async resolveEncounter(
     characterId: string,
     rng: () => number = Math.random,
     now: Date = new Date(),
   ): Promise<TribulationAttemptOutcome> {
-    const outcome = await this.prisma.$transaction(async (tx) => {
+    const settlement = await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const encounter = await tx.tribulationEncounter.findFirst({
         where: { characterId },
         orderBy: { startedAt: 'desc' },
@@ -1092,7 +1091,7 @@ export class TribulationService {
           where: { id: encounter.resolvedAttemptLogId },
         });
         if (!log) throw new TribulationError('NO_PENDING_ENCOUNTER');
-        return this.reconstructOutcomeFromLog(log, encounter);
+        return { outcome: this.reconstructOutcomeFromLog(log, encounter) };
       }
 
       if (encounter.state !== 'pending') {
@@ -1114,24 +1113,14 @@ export class TribulationService {
         data: {
           state: 'resolved',
           resolvedAt: now,
-          resolvedAttemptLogId: result.logId,
+          resolvedAttemptLogId: result.outcome.logId,
         },
       });
 
       return result;
     });
 
-    if (outcome.success && this.achievements) {
-      try {
-        await this.achievements.trackEvent(characterId, 'BREAKTHROUGH', 1);
-      } catch (e) {
-        this.logger.warn(
-          `tribulation: achievement BREAKTHROUGH track failed (encounter) for char=${characterId}: ${(e as Error).message}`,
-        );
-      }
-    }
-
-    return outcome;
+    return this.finishSettlement(characterId, settlement);
   }
 
   /**

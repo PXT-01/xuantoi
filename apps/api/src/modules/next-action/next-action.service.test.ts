@@ -57,7 +57,7 @@ describe('NextActionService.forUser', () => {
     const actions = await svc.forUser(fx.userId);
     expect(actions).toHaveLength(1);
     expect(actions[0].key).toBe('CULTIVATE_IDLE');
-    expect(actions[0].route).toBe('/');
+    expect(actions[0].route).toBe('/cultivation');
   });
 
   it('không gợi ý CULTIVATE_IDLE khi đang cultivating', async () => {
@@ -90,7 +90,7 @@ describe('NextActionService.forUser', () => {
     await prisma.missionProgress.create({
       data: {
         characterId: fx.characterId,
-        missionKey: 'daily_cultivate_5min',
+        missionKey: 'daily_cultivate_600s',
         period: 'DAILY',
         currentAmount: 600,
         goalAmount: 600,
@@ -100,10 +100,10 @@ describe('NextActionService.forUser', () => {
     await prisma.missionProgress.create({
       data: {
         characterId: fx.characterId,
-        missionKey: 'daily_kill_3',
+        missionKey: 'daily_kill_monster_5',
         period: 'DAILY',
         currentAmount: 1,
-        goalAmount: 3,
+        goalAmount: 5,
         claimed: false,
       },
     });
@@ -226,6 +226,7 @@ describe('NextActionService.forUser', () => {
     const topup = actions.find((a) => a.key === 'TOPUP_PENDING');
     expect(topup).toBeDefined();
     expect(topup?.params).toEqual({ code: 'TOPUP-AB12' });
+    expect(topup?.route).toBe('/topup');
   });
 
   it('BREAKTHROUGH_READY khi realmStage 9 + exp >= expNext', async () => {
@@ -237,7 +238,17 @@ describe('NextActionService.forUser', () => {
       cultivating: true,
     });
     const actions = await svc.forUser(fx.userId);
-    expect(actions.map((a) => a.key)).toContain('BREAKTHROUGH_READY');
+    expect(actions.find((action) => action.key === 'BREAKTHROUGH_READY')?.route).toBe('/breakthrough');
+  });
+
+  it.each([
+    ['phamnhan', 1, '/breakthrough'],
+    ['kim_dan', 9, '/tribulation'],
+    ['hu_khong_chi_ton', 9, undefined],
+  ] as const)('selects the available transition for %s', async (realmKey, realmStage, route) => {
+    const fx = await makeUserChar(prisma, { realmKey, realmStage, exp: 10n ** 12n });
+    const actions = await svc.forUser(fx.userId);
+    expect(actions.find((action) => action.key === 'BREAKTHROUGH_READY')?.route).toBe(route);
   });
 
   it('không gợi ý BREAKTHROUGH khi realmStage < 9', async () => {
@@ -256,7 +267,7 @@ describe('NextActionService.forUser', () => {
     await prisma.missionProgress.create({
       data: {
         characterId: fx.characterId,
-        missionKey: 'daily_cultivate_5min',
+        missionKey: 'daily_cultivate_600s',
         period: 'DAILY',
         currentAmount: 600,
         goalAmount: 600,

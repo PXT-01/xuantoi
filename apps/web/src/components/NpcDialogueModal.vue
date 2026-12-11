@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, watch, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useNpcStore } from '@/stores/npc';
 import { useToastStore } from '@/stores/toast';
@@ -26,6 +26,7 @@ interface Props {
   npcName: string;
   /** Tóm tắt lore + faction để render header. */
   description: string;
+  focusOnOpen?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -40,6 +41,7 @@ const toast = useToastStore();
 const { t } = useI18n();
 
 const submittingChoice = ref<string | null>(null);
+const closeButton = ref<HTMLButtonElement | null>(null);
 
 const open = computed(() => props.npcKey !== null);
 const dialogue = computed(() => npcStore.activeDialogue);
@@ -118,8 +120,12 @@ watch(
   open,
   (val) => {
     if (typeof window === 'undefined') return;
-    if (val) window.addEventListener('keydown', onKeydown);
-    else window.removeEventListener('keydown', onKeydown);
+    if (val) {
+      window.addEventListener('keydown', onKeydown);
+      if (props.focusOnOpen) void nextTick(() => closeButton.value?.focus({ preventScroll: true }));
+    } else {
+      window.removeEventListener('keydown', onKeydown);
+    }
   },
   { immediate: true },
 );
@@ -152,6 +158,7 @@ onBeforeUnmount(() => {
             <p class="text-xs text-ink-300 italic">{{ description }}</p>
           </div>
           <button
+            ref="closeButton"
             type="button"
             class="text-ink-300 hover:text-ink-50 transition text-xl leading-none px-2"
             data-testid="npc-dialogue-close"

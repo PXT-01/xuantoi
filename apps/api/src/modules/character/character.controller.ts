@@ -417,6 +417,7 @@ export class CharacterController {
       if (e instanceof BreakthroughError) {
         if (e.code === 'NO_CHARACTER') fail('NO_CHARACTER', HttpStatus.NOT_FOUND);
         if (e.code === 'NOT_AT_PEAK') fail('NOT_AT_PEAK', HttpStatus.CONFLICT);
+        if (e.code === 'TRIBULATION_REQUIRED') fail('TRIBULATION_REQUIRED', HttpStatus.CONFLICT);
         if (e.code === 'INVALID_RNG') fail('INVALID_RNG', HttpStatus.BAD_REQUEST);
       }
       throw e;
@@ -2412,6 +2413,7 @@ function mapGemErrorStatus(code: GemError['code']): HttpStatus {
       return HttpStatus.NOT_FOUND;
     case 'NOT_EQUIPPABLE':
     case 'GEM_INCOMPATIBLE_SLOT':
+    case 'INVENTORY_ITEM_LOCKED':
     case 'NO_SOCKET_CAPACITY':
     case 'SOCKETS_FULL':
     case 'NO_NEXT_TIER':
@@ -2461,6 +2463,7 @@ function mapRefineErrorStatus(code: RefineError['code']): HttpStatus {
     case 'EQUIPMENT_NOT_FOUND':
       return HttpStatus.NOT_FOUND;
     case 'NOT_REFINABLE':
+    case 'INVENTORY_ITEM_LOCKED':
     case 'MAX_LEVEL_REACHED':
     case 'INSUFFICIENT_MATERIAL':
     case 'INSUFFICIENT_PROTECTION':
@@ -2482,6 +2485,7 @@ function mapEquipmentErrorStatus(code: EquipmentError['code']): HttpStatus {
     case 'INSUFFICIENT_FUNDS':
     case 'INSUFFICIENT_MATERIAL':
     case 'MAX_ENCHANT_REACHED':
+    case 'INVENTORY_ITEM_LOCKED':
     case 'ELEMENT_LOCKED':
       return HttpStatus.CONFLICT;
     default:

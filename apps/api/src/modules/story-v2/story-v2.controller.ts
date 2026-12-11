@@ -36,6 +36,7 @@ const ProgressInput = z.object({
   questKey: z.string().min(1).max(80),
   stepId: z.string().min(1).max(40),
   amount: z.number().int().positive().max(100).optional(),
+  choiceKey: z.string().min(1).max(80).optional(),
 });
 
 const DialoguePhaseQuery = z
@@ -225,6 +226,9 @@ export class Phase33StoryController {
         case 'STORY_V2_QUEST_NOT_COMPLETED':
         case 'STORY_V2_QUEST_ALREADY_CLAIMED':
         case 'STORY_V2_QUEST_STEP_KIND_NOT_SUPPORTED':
+        case 'STORY_V2_QUEST_STEP_OUT_OF_ORDER':
+        case 'STORY_V2_QUEST_ITEMS_REQUIRED':
+        case 'STORY_V2_QUEST_CHOICE_REQUIRED':
           fail(e.code, HttpStatus.CONFLICT);
       }
     }

@@ -2,6 +2,7 @@
   "app": {
     "title": "XT · Cultivation Path",
     "brand": "XT",
+    "fullBrand": "Xuân Tôi",
     "tagline": "Modern xianxia cultivation interface"
   },
   "common": {
@@ -127,7 +128,8 @@
     },
     "error": {
       "UNKNOWN": "Something went wrong. Please try again."
-    }
+    },
+    "actions": "Actions"
   },
   "locale": {
     "label": "Language",
@@ -267,6 +269,23 @@
     }
   },
   "home": {
+    "storyGuide": {
+      "label": "Main story",
+      "breakthrough": "Entering Qi Refinement",
+      "atPeak": "Your cultivation is ready for the Qi Refinement breakthrough.",
+      "needExp": "Use the Ancient Heaven Pill from the Back Mountain to prepare for the breakthrough.",
+      "openBreakthrough": "Break through",
+      "inventory": "Open inventory",
+      "tienGioi": "Volume II · Immortal Realm",
+      "tienGioiDetail": "After the Mortal Realm epilogue, begin the next volume at Tribulation realm.",
+      "openQuest": "Open journal",
+      "claim": "Claim reward",
+      "resume": "Resume trial",
+      "retryDungeon": "Try again",
+      "dungeonRewardReady": "Your trial reward is ready to collect.",
+      "volumeOne": "Volume I · Mortal Realm",
+      "enterDungeon": "Enter trial"
+    },
     "logout": "Leave",
     "wip": "Game shell work in progress — Topbar, Sidebar, ChatDock and GameHome.",
     "expLabel": "Spiritual Qi (EXP)",
@@ -300,7 +319,8 @@
       "claim": "Claim",
       "claiming": "Claiming…",
       "successToast": "Claimed +{amount} spirit stones (streak {streak}).",
-      "alreadyClaimedToast": "Already claimed today."
+      "alreadyClaimedToast": "Already claimed today.",
+      "claimError": "Couldn't claim the daily reward. Try again."
     },
     "lastTick": "Last tick: +{gain} EXP · {time}",
     "loadingChar": "Loading character…",
@@ -322,8 +342,8 @@
         "MAIL_UNCLAIMED": "{count} mail(s) with rewards waiting.",
         "MAIL_UNREAD": "{count} unread mail(s).",
         "BOSS_ACTIVE": "A boss is live: {name} Lv.{level}.",
-        "TOPUP_PENDING": "Top-up {code} is pending approval — check Settings.",
-        "CULTIVATE_IDLE": "You're not cultivating — tap ‘Cultivate’ to absorb qi."
+        "TOPUP_PENDING": "Top-up {code} is pending approval. Check its status on the Top-up page.",
+        "CULTIVATE_IDLE": "Start cultivating on the Cultivation page."
       }
     },
     "dailyLoop": {
@@ -424,20 +444,21 @@
     "desc": "You have wandered into the void."
   },
   "onboarding": {
+    "scene": "Dream of the Nine Heavens",
     "alinhName": "A Linh",
     "alinhRole": "Spirit Child Guide",
     "step1": {
-      "title": "Welcome to Dao Mon",
+      "title": "Entering Hoa Thiên",
       "lines": [
-        "I am A Linh, spirit child to the Heavenly Herald.",
-        "You have just crossed from the mortal world; we will start this cultivation journey together.",
-        "First, tell me the dao name you wish to bear."
+        "I am A Linh. I guide new disciples to Sect Master Ling Yunsheng.",
+        "Before you enter Hoa Thiên, choose a dao name and a starting sect."
       ]
     },
     "step2": {
       "title": "Choose Your Dao Name",
-      "label": "Dao name (3-16 characters, no whitespace)",
-      "placeholder": "e.g. Mac Van Tu",
+      "hint": "Use 3 to 16 characters. You can use letters, numbers, periods, and underscores.",
+      "label": "Dao name",
+      "placeholder": "Mac_Van_Tu",
       "errors": {
         "tooShort": "Dao name must be at least 3 characters.",
         "tooLong": "Dao name must be at most 16 characters.",
@@ -448,30 +469,313 @@
     "step3": {
       "title": "Pick Your Starting Sect",
       "lines": [
-        "Each sect has a distinct starting technique. Pick the one where you want to settle."
+        "Your sect determines your starting stats. Choose speed, staying power, or attack power."
       ],
       "sects": {
         "thanh_van": {
           "name": "Thanh Van Sect",
-          "desc": "Sword masters focused on bursty offense."
+          "desc": "Highest speed with strong attack power. Suits a fast fighting style."
         },
         "huyen_thuy": {
           "name": "Huyen Thuy Palace",
-          "desc": "Deep alchemy specialists; defense and healing."
+          "desc": "Highest health and qi. More room to withstand hits and use skills."
         },
         "tu_la": {
           "name": "Tu La Cult",
-          "desc": "Demonic and savage — blood for power."
+          "desc": "Highest attack power with the lowest health and qi."
         }
       }
     },
     "step4": {
       "title": "Set Out",
       "lines": [
-        "{name}, from this moment you officially enter Qi Refining Stage 1.",
-        "Press ‘Start Cultivation’ to absorb qi. Your realm will grow with time."
+        "{name}, your cultivation journey begins in the Mortal Realm.",
+        "On Home, open Hoa Thiên Tuyển Đồ, the entrance trial, to meet Ling Yunsheng."
       ],
       "submit": "Begin"
+    }
+  },
+  "exploration": {
+    "shortcuts": "Shortcuts",
+    "questLog": "Quests",
+    "harvest": "Harvest {destination}",
+    "mine": "Mine {destination}",
+    "gatherSuccess": "Received {qty} ? {item}.",
+    "gatherUsed": "This node has already been gathered today.",
+    "gatherFailed": "Could not gather the resource. Try again.",
+    "minimap": "Minimap · toggle overview",
+    "draftArt": "Temporary map · artwork in progress",
+    "worldRenderError": "The map could not open. Reload the page.",
+    "title": "Hoa Thiên Courtyard",
+    "entry": "Explore Hoa Thiên",
+    "areas": {
+      "hoa-thien": "Hoa Thiên Courtyard",
+      "son-coc": "Sơn Cốc Trail",
+      "hang-son-coc": "Sơn Cốc Cave",
+      "hau-son": "Back Mountain Spirit Spring",
+      "hac-lam": "Blackwood Trial",
+      "moc-huyen-lam": "Mystic Wood",
+      "kim-son-thien-lo": "Golden Mountain Forge",
+      "phuong-thi": "Foothill Market",
+      "dong-phu": "Homestead",
+      "sanh-tong-mon": "Sect Hall",
+      "tram-vien-chinh": "Expedition Camp",
+      "san-hop-luc": "Co-op Arena",
+      "ai-song-tran": "Twin Ward Pass"
+    },
+    "mapDirectory": "On the map",
+    "atlas": {
+      "title": "Regional map",
+      "destination": "Destination",
+      "follow": "Guide me",
+      "current": "You are in {area}",
+      "journey": "Travel to {area}",
+      "cancel": "Cancel route",
+      "statusUnavailable": "Could not load the trial requirements."
+    },
+    "returnToTrail": "Return to Sơn Cốc Trail",
+    "returnToMarket": "Return to Foothill Market",
+    "npcQuests": "Ask about quests",
+    "walkingTo": "Walking to {destination}…",
+    "controls": "Walk with WASD, the arrow keys, or a tap on the map. Get close, then press E or Interact.",
+    "directions": "Movement controls",
+    "direction": {
+      "up": "Walk up",
+      "left": "Walk left",
+      "down": "Walk down",
+      "right": "Walk right"
+    },
+    "landmarks": {
+      "wild-herb": "Spirit Herb",
+      "iron-vein": "Refined Iron Vein",
+      "secret-passage": "Hidden Passage to Blackwood",
+      "scripture-library": "Scripture Library",
+      "lang": "Ling Yunsheng",
+      "moc": "Mộc Thanh Y",
+      "guide": "A Linh",
+      "merchant": "Merchant",
+      "smith": "Blacksmith",
+      "alchemist": "Alchemist",
+      "scribe": "Steward",
+      "valley": "Sơn Cốc Valley",
+      "mountain": "Back Mountain",
+      "cultivation": "Meditation keeper",
+      "courtyard": "Hoa Thiên Courtyard",
+      "ranger": "Valley ranger",
+      "cave": "Sơn Cốc Cave Entrance",
+      "cave-exit": "Sơn Cốc Trail",
+      "son-thu": "Giant Mountain Rat",
+      "cave-arena": "Rocky clearing",
+      "blackwood": "Blackwood",
+      "hau-stream": "Stream trail",
+      "hau-tracks": "Footprint trail",
+      "hau-seed": "Nameless Seed",
+      "hac-prepare": "Preparation spot",
+      "hac-trial": "Silent Spirit",
+      "foothill-market": "Foothill Market",
+      "forest-road": "Road to Mystic Wood",
+      "forge-road": "Road to Golden Mountain",
+      "estate-road": "Homestead",
+      "homestead-fields": "Spirit Fields",
+      "homestead-garden": "Herb Garden",
+      "homestead-caretaker": "Homestead Keeper",
+      "sect-hall-gate": "Sect Hall",
+      "sect-board": "Contribution Board",
+      "sect-daily": "Duty Steward",
+      "sect-keeper": "Sect Registrar",
+      "sect-expedition": "Expedition Guard",
+      "expedition-gate": "Expedition Camp",
+      "expedition-party": "Party Steward",
+      "expedition-boss": "World Boss Board",
+      "coop-arena-gate": "Co-op Arena",
+      "arena-boss": "Crimson Earth Demon King",
+      "party-field-gate": "Twin Ward Pass",
+      "field-desk": "Valley Steward",
+      "field-west": "West Ward",
+      "field-east": "East Ward",
+      "field-cache": "Valley Cache",
+      "moc-trial": "Ancient Tree Spirit",
+      "kim-trial": "Silent Sky Assassin",
+      "van-kim-nuong": "Vạn Kim Nương",
+      "market-materials": "Materials vendor",
+      "market-pills": "Apothecary",
+      "market-gear": "Armorer"
+    },
+    "conversations": {
+      "sect-keeper": {
+        "line": "I keep the sect roster and help with sect matters.",
+        "action": "Open Sect"
+      },
+      "sect-expedition": {
+        "line": "You can look up the dungeons here.",
+        "action": "Open dungeons"
+      },
+      "homestead-caretaker": {
+        "line": "The Spirit Fields are on the left and the Herb Garden is on the right. I look after estate upgrades.",
+        "action": "Manage homestead"
+      },
+      "merchant": {
+        "line": "Heading into the valley? Check the stall for medicine and supplies before you leave.",
+        "action": "Browse supplies"
+      },
+      "smith": {
+        "line": "Put your sword and armor on the bench. We can check what you're wearing and see which pieces have room for an upgrade.",
+        "action": "Inspect equipment"
+      },
+      "alchemist": {
+        "line": "Bring me any Spirit Herbs you find. Check the recipes for missing ingredients before you light the furnace.",
+        "action": "View alchemy recipes"
+      },
+      "scribe": {
+        "line": "I keep the disciples' records. See which tasks you still owe and which rewards are ready to claim.",
+        "action": "Open missions"
+      },
+      "cultivation": {
+        "line": "The stone dais behind you is quiet enough to meditate. Check how far your cultivation has come.",
+        "action": "Open Cultivation"
+      },
+      "ranger": {
+        "line": "The mountain rat hides in the cave to the north. Check your stamina before entering. The path through the wooden gate leads back to Hoa Thiên.",
+        "action": "View Sơn Cốc dungeon"
+      },
+      "market-materials": {
+        "line": "I have Blood Crystal in stock. Bring it and Spirit Herbs to the furnace to make Bloodstanch Pills.",
+        "action": "Browse materials"
+      },
+      "market-pills": {
+        "line": "Before the next trial, check that you have enough pills to restore health and spirit.",
+        "action": "Browse pills"
+      },
+      "market-gear": {
+        "line": "I carry starter swords and armor. Open your inventory after buying to equip your choice.",
+        "action": "Browse gear"
+      }
+    },
+    "open": "Enter {destination}",
+    "challenge": "Approach {destination}",
+    "talk": "Talk to {destination}",
+    "approach": "Walk to {destination}",
+    "workPlot": "Open {destination}",
+    "interact": "Interact",
+    "mountainLocked": "Advance the main story to open Back Mountain.",
+    "partyField": {
+      "startConfirm": "Once the expedition starts, two members take the West and East Wards to unlock the cache.",
+      "retreatConfirm": "Withdraw the party and give up progress at both wards?",
+      "retreat": "Retreat",
+      "retry": "Open a new room",
+      "secure": "Secure ward",
+      "secured": "{name} secured this ward.",
+      "otherMember": "You are holding one ward. Ask a teammate to hold the other.",
+      "needReady": "Meet the steward, join the formation and ready up before starting.",
+      "waitLeader": "Waiting for the party leader to open a room.",
+      "coordinate": "Two members must hold separate wards to unlock the cache.",
+      "toDesk": "Go to the steward",
+      "toCache": "Go to the Valley Cache",
+      "cacheEmpty": "You have no rewards here yet.",
+      "resumeLegacy": "Resume your room on the Party Dungeon page",
+      "errors": {
+        "FIELD_NOT_ACTIVE": "This ward is unavailable. Check the expedition with the steward.",
+        "FIELD_STATION_TAKEN": "A teammate has already secured this ward.",
+        "FIELD_ALREADY_ASSIGNED": "You already hold the other ward."
+      }
+    },
+    "coopArena": {
+      "create": "Assemble the party",
+      "retryRun": "Assemble a new run",
+      "needParty": "Visit the party steward",
+      "waitLeader": "Waiting for your leader to open the run.",
+      "legacy": "Resume the existing run on the co-op boss page",
+      "pending": "View remaining rewards ({count})",
+      "current": "View current run",
+      "members": "{count} assembled. At least {min} are needed.",
+      "join": "Join formation",
+      "start": "Begin battle",
+      "leave": "Leave formation",
+      "retreat": "Retreat",
+      "retreatConfirm": "End this run for the whole party?",
+      "yourTurn": "Your turn.",
+      "waitTurn": "{name}'s turn.",
+      "warning": "The Demon King is preparing a heavy blow. Guard to reduce damage.",
+      "bossHp": "Boss HP {hp} / {max}",
+      "fighterHp": "{hp} / {max} HP",
+      "lastTurn": "Party dealt {damage} damage · Boss countered for {retaliation}",
+      "strike": "Strike",
+      "guard": "Guard",
+      "contribution": "{points} / {min} reward points · {seconds} / {survival} battle seconds",
+      "rewardCurrency": "{amount} Spirit Stones",
+      "claim": "Claim reward",
+      "claimed": "Reward claimed.",
+      "noReward": "Your contribution fell below the reward requirements.",
+      "errors": {
+        "UNKNOWN": "Could not connect to this run. Try again.",
+        "LOW_HP": "A member needs to recover HP before beginning.",
+        "NOT_YOUR_TURN": "It is not your turn.",
+        "NOT_ENOUGH_MEMBERS": "At least two members must enter formation.",
+        "NOT_PARTY_LEADER": "Only the party leader can do this.",
+        "RUN_ALREADY_EXISTS": "Your party already has a run. Open the current run.",
+        "RUN_NOT_FOUND": "This run is no longer available.",
+        "REWARD_ALREADY_CLAIMED": "This reward has already been claimed.",
+        "DAILY_CAP_REACHED": "You have reached your daily reward cap.",
+        "WEEKLY_CAP_REACHED": "You have reached your weekly reward cap."
+      }
+    },
+    "expedition": {
+      "dungeon": "Party dungeon",
+      "coopBoss": "Co-op boss",
+      "hp": "HP {hp}",
+      "open": "Inspect encounter",
+      "openBoss": "Inspect {name}",
+      "bossUnavailable": "Could not load the boss list.",
+      "bossEnded": "The selected boss encounter has ended. Select another encounter if one is active."
+    },
+    "sectHall": {
+      "dailyUnavailable": "Could not load check-in status."
+    },
+    "storyMap": {
+      "visit": "Explore on the map",
+      "journal": "Open quest journal",
+      "lockedHau": "Get Ling Yunsheng's instructions in the Nameless Seed quest to search Back Mountain.",
+      "lockedHac": "Reach Qi Refining and get Ling Yunsheng's instructions for the Blackwood Trial.",
+      "lockedMoc": "Reach Foundation Establishment and follow Mu Qingyi’s instructions in the Ancient Tree Memory quest.",
+      "lockedKim": "Reach Golden Core and complete the Azure Pill step in the Forge Token quest.",
+      "prepareMoc": "Bring MP pills. When the roots tighten, a basic attack preserves the displayed MP reserve.",
+      "prepareKim": "Review your sect’s direct-damage skills and save enough MP to interrupt the ambush.",
+      "skills": "View skills",
+      "rootWarning": "Save MP",
+      "streamCost": "Stream trail · {cost} MP",
+      "tracksCost": "Footprint trail · {cost} stamina",
+      "findSeed": "Search the stream trail or the footprint trail to find the seed.",
+      "goSeed": "Walk to the Nameless Seed",
+      "seedFound": "You found the Nameless Seed. Claim the reward and report to Ling Yunsheng.",
+      "claimed": "Dungeon reward claimed."
+    },
+    "loading": "Loading your character…",
+    "createCharacter": "Create a character",
+    "reload": "Reload character",
+    "combat": {
+      "ready": "Sơn Cốc Trial",
+      "wave": "Opponent {current}/{total}",
+      "WON": "Sơn Cốc Cleared",
+      "LOST": "Defeated in Sơn Cốc",
+      "ABANDONED": "Battle Abandoned",
+      "stamina": "Stamina",
+      "syncing": "Updating the battle…",
+      "loadError": "Could not read battle state. Reload before attacking.",
+      "refresh": "Reload battle",
+      "start": "Begin · {cost} stamina",
+      "retry": "Fight again · {cost} stamina",
+      "turnCost": "Each turn costs {cost} stamina.",
+      "moreSkills": "More skills",
+      "leave": "Leave and resume later",
+      "retreat": "Abandon battle",
+      "retreatNote": "Abandoning ends this cave attempt.",
+      "confirmRetreat": "Confirm abandonment",
+      "otherFight": "You have an active encounter elsewhere.",
+      "findFight": "Open active encounter",
+      "report": "Claim your sword in the journal if you've completed the Hoa Thiên admission quest.",
+      "recover": "Check your HP and recover before trying again.",
+      "payout": "Earned on the last turn · {exp} EXP · {linhThach} spirit stones",
+      "log": "Battle log"
     }
   },
   "shell": {
@@ -536,7 +840,8 @@
       "farm": "Spirit Farm",
       "artifact": "Artifacts",
       "events": "Events",
-      "pets": "Spirit Pets"
+      "pets": "Spirit Pets",
+      "notifications": "Notifications"
     },
     "group": {
       "core": "Core",
@@ -733,7 +1038,6 @@
       "cta": "Go",
       "breakthrough": "At peak — ready to break through to a new realm.",
       "bodyBreakthrough": "Body fully tempered — try a body breakthrough.",
-      "startCultivating": "Start cultivating to accumulate cultivation EXP.",
       "equipMethod": "Equip a cultivation method to speed up training.",
       "awakenRoot": "Awaken your spiritual root to reveal its elements.",
       "keepCultivating": "Keep cultivating steadily to accumulate EXP."
@@ -896,7 +1200,8 @@
     },
     "locale": {
       "title": "Language",
-      "changed": "Language changed."
+      "changed": "Language changed.",
+      "loadFailed": "Could not load the language. Try again."
     },
     "logoutAll": {
       "title": "Sign out everywhere",
@@ -965,7 +1270,8 @@
       "ALREADY_CLAIMED": "Mission already claimed.",
       "UNAUTHENTICATED": "Session expired. Please log in again.",
       "UNKNOWN": "Unknown error."
-    }
+    },
+    "dailyCapReached": "You've reached today's mission reward limit."
   },
   "mail": {
     "title": "Mailbox",
@@ -1002,7 +1308,8 @@
       "socialDesc": "Friends & Chat",
       "market": "Market",
       "marketDesc": "Trade items"
-    }
+    },
+    "subtitle": "Read messages and claim attachments."
   },
   "giftcode": {
     "title": "Redeem Gift Code",
@@ -1094,7 +1401,8 @@
       "TALENT_NOT_LEARNED": "Talent not learned yet.",
       "TALENT_NOT_ACTIVE": "Talent cannot be cast in combat.",
       "TALENT_ON_COOLDOWN": "Talent is on cooldown.",
-      "UNKNOWN": "Something went wrong, please retry."
+      "UNKNOWN": "Something went wrong, please retry.",
+      "COMBAT_STATE_CHANGED": "The encounter has changed. Refresh it and try again."
     },
     "talents": {
       "title": "Active Talents",
@@ -1181,7 +1489,8 @@
       "INVALID_INPUT": "Invalid input.",
       "UNKNOWN_ERROR": "Something went wrong, please retry.",
       "UNKNOWN": "Something went wrong, please retry."
-    }
+    },
+    "dailyCapReached": "You've reached today's dungeon reward limit."
   },
   "seasons": {
     "kicker": "Phase 39 · Server Seasons",
@@ -1386,6 +1695,59 @@
       "CLAIMED": "Claimed",
       "FAILED": "Failed"
     },
+    "trial": {
+      "turns": "Turns",
+      "pills": "Pills used",
+      "telegraph": "Shadow Slash lands this turn. Guard to reduce the hit and empower your next attack.",
+      "reserveMp": "Keep {mp} MP in reserve",
+      "rootDrain": "The roots are about to strike. Keep MP in reserve by using a basic attack or an MP pill.",
+      "rootDrainReserve": "The roots are about to strike. End your action with at least {mp} MP to reduce the hit. Use a basic attack or restore MP if needed.",
+      "assassinStrike": "Tịch Thiên Sát Thủ prepares an ambush. Use a skill that deals direct damage this turn to interrupt it and empower your next attack.",
+      "interrupt": "Interrupts the ambush",
+      "noInterrupt": "No interrupting skill is available with your current MP.",
+      "skillCostsUnavailable": "Could not load mastery-adjusted MP costs.",
+      "counter": "Your next attack is empowered. Strike now.",
+      "victory": "Tịch Linh Ảnh has fallen. The trace is recorded in your journal. Claim the trial reward before returning to Lăng Vân Sinh.",
+      "victoryRecorded": "Trial won. Your journal has been updated. Claim the reward to continue.",
+      "defeat": "You fell to Tịch Linh Ảnh. Review your gear and pills, then try again.",
+      "defeatRetry": "Trial lost. Review your skills, gear and pills, then try again.",
+      "abandoned": "You left the trial. Enter again when you are ready.",
+      "guard": "Guard",
+      "loadingPills": "Checking the pills in your inventory…",
+      "preparationHint": "Equip a weapon for a quick finish, or bring armor and a recovery pill to survive the heavy strike and counter.",
+      "prepare": "Check gear and pills"
+    },
+    "trialErrors": {
+      "COMBAT_STATE_CHANGED": "The fight has changed. Check your current turn before acting again.",
+      "INVALID_COMBAT_ACTION": "That action is unavailable on this turn.",
+      "PILL_NOT_AVAILABLE": "That pill is unavailable. Check your inventory.",
+      "PILL_NOT_NEEDED": "Your health or mana for this pill is already full.",
+      "MP_LOW": "You need more MP for this skill.",
+      "STAMINA_LOW": "You need more stamina to act.",
+      "CONTROLLED": "The enemy's control effect blocks this action."
+    },
+    "search": {
+      "choose": "Search the Back Mountain for the seed. Choose which resource to spend.",
+      "stream": "Follow the stream · {cost} MP",
+      "tracks": "Follow the tracks · {cost} stamina",
+      "resources": "Available · {mp} MP and {stamina} stamina"
+    },
+    "preparation": {
+      "compare": "Compare trial preparations",
+      "loadFailed": "Could not calculate the trial preparations.",
+      "metric": "Attribute",
+      "burst": "Burst damage",
+      "endurance": "Guard and counter",
+      "equipment": "Gear",
+      "missing": "Available at the shop",
+      "attackDefense": "Attack / defense",
+      "basic": "Basic attack damage",
+      "skill": "Skill damage",
+      "incoming": "Incoming heavy strike",
+      "guarded": "While guarding",
+      "counter": "Counter damage",
+      "pills": "Recovery pills"
+    },
     "dialogue": {
       "narratorFallback": "Narrator",
       "empty": "No dialogue content."
@@ -1396,7 +1758,9 @@
       "linhThach": "+{n} Linh Thạch",
       "tienNgoc": "+{n} Tiên Ngọc",
       "exp": "+{n} EXP",
-      "item": "{name} ×{qty}"
+      "item": "{name} ×{qty}",
+      "openItem": "Open {name} in inventory",
+      "rerollRoot": "Open Spiritual Roots to use Linh Căn Đan"
     },
     "errors": {
       "UNAUTHENTICATED": "Session expired, please sign in again.",
@@ -1405,7 +1769,9 @@
       "DUNGEON_LOCKED": "Dungeon locked — quest gate or realm not satisfied.",
       "DUNGEON_ALREADY_CLEARED": "This one-time dungeon was already cleared.",
       "ALREADY_IN_RUN": "You are already in another story dungeon — finish it first.",
+      "ALREADY_IN_FIGHT": "Finish your current fight before entering this trial.",
       "RUN_NOT_FOUND": "Story dungeon run not found.",
+      "SEARCH_RESOURCE_LOW": "You no longer have enough MP or stamina for that route. Choose the other route or recover before retrying.",
       "RUN_NOT_OWNED": "This run does not belong to you.",
       "RUN_NOT_ACTIVE": "Run is no longer active.",
       "RUN_STEP_INVALID": "Step is invalid — reload to sync state.",
@@ -1445,6 +1811,30 @@
     "learnToast": "Mastered the technique {skill}.",
     "emptyAll": "Inventory is empty — go to Sparring Hall to loot.",
     "loadFailToast": "Failed to load inventory.",
+    "focusedPill": {
+      "owned": "{n} in inventory",
+      "empty": "You do not have this item in your inventory.",
+      "cultivate": "Open cultivation"
+    },
+    "itemGuide": {
+      "source": "Sources",
+      "use": "Use",
+      "equipped": "Equipped",
+      "links": {
+        "shop": "NPC shop",
+        "herbSprout": "Spirit Herb Sprout in your homestead",
+        "brewBloodPill": "Brew Bloodstop Pill",
+        "blackwood": "Hắc Lâm Tâm Thử",
+        "backMountain": "Back Mountain trial reward",
+        "seedQuest": "Claim the Nameless Seed quest",
+        "admissionQuest": "Claim the Hoa Thiên admission quest",
+        "healInBlackwood": "Restore HP during Hắc Lâm Tâm Thử",
+        "restoreMpInBlackwood": "Restore MP during Hắc Lâm Tâm Thử",
+        "buildQi": "Use for cultivation EXP",
+        "blackwoodWeapon": "Equip to deal damage in Hắc Lâm Tâm Thử",
+        "blackwoodArmor": "Equip to withstand the heavy strike in Hắc Lâm Tâm Thử"
+      }
+    },
     "equipToast": "Equipped {name}.",
     "unequipToast": "Unequipped {slot}.",
     "useToast": "Used {name}.",
@@ -1581,6 +1971,7 @@
       "error": {
         "EQUIPMENT_NOT_FOUND": "Equipment not found (or not yours).",
         "INVALID_EQUIPMENT": "This item cannot be reforged / enchanted.",
+        "INVENTORY_ITEM_LOCKED": "Unlock this equipment before reforging or enchanting it.",
         "INSUFFICIENT_FUNDS": "Not enough linh thach.",
         "INSUFFICIENT_MATERIAL": "Not enough material.",
         "MAX_ENCHANT_REACHED": "Enchant already at max level.",
@@ -1858,6 +2249,7 @@
       "PRICE_TOO_LOW": "Listing price is below the minimum allowed.",
       "PRICE_TOO_HIGH": "Listing price is above the maximum allowed.",
       "ITEM_EQUIPPED": "Unequip the item before listing.",
+      "ITEM_NOT_TRADABLE": "This item cannot be listed while locked, upgraded, or restricted.",
       "INVENTORY_ITEM_NOT_FOUND": "Item no longer exists.",
       "LISTING_NOT_FOUND": "Listing not found.",
       "NOT_OWNER": "This is not your listing.",
@@ -1869,7 +2261,8 @@
       "marketV2Desc": "Auction House",
       "inventory": "Inventory",
       "inventoryDesc": "Manage items"
-    }
+    },
+    "subtitle": "List items or buy from other players."
   },
   "shop": {
     "title": "NPC Shop",
@@ -1881,6 +2274,14 @@
     "nonStackable": "1 per purchase",
     "dailyLimit": "Daily cap: {n}",
     "buyOk": "Bought {qty} × {name} for {price} linh thạch.",
+    "marketStalls": {
+      "label": "Foothill Market stalls",
+      "materials": "Materials",
+      "pills": "Pills",
+      "gear": "Equipment",
+      "gearRealm": "Equip from {realm}",
+      "openItem": "Open purchased item"
+    },
     "currency": {
       "linhThach": "linh thạch",
       "tienNgoc": "tiên ngọc"
@@ -2897,6 +3298,10 @@
     }
   },
   "alchemy": {
+    "focus": {
+      "unavailable": "You cannot access {name} yet. The recipe requires a level {level} furnace.",
+      "enterBlackwood": "Bring this pill to Hắc Lâm Tâm Thử"
+    },
     "title": "Alchemy Hall",
     "subtitle": "Craft pills from herbs + recipes — server rolls RNG, ingredients are not refunded on failure.",
     "roleHint": "Alchemy crafts pills from herbs — upgrade your furnace and skill level to unlock higher-tier recipes.",
@@ -4000,8 +4405,9 @@
     "currentRealm": "Current realm: {realm}",
     "action": {
       "title": "Begin breakthrough",
-      "peakHint": "Reached Cửu Trọng peak with full EXP — ready to break through.",
-      "notPeakHint": "Must reach Cửu Trọng peak with full EXP before advanced breakthrough.",
+      "peakHint": "You have reached your realm's peak and earned enough EXP to break through.",
+      "notPeakHint": "Reach your realm's peak and earn enough EXP to break through.",
+      "finalRealmHint": "You have reached the highest realm.",
       "chanceHint": "Success chance is computed at the moment of breakthrough from Spiritual Root / Cultivation Method / Item buffs.",
       "submit": "Advanced breakthrough (RNG)"
     },
@@ -4052,7 +4458,7 @@
     },
     "errors": {
       "NO_CHARACTER": "No character.",
-      "NOT_AT_PEAK": "Must reach Cửu Trọng peak with full EXP before breakthrough.",
+      "NOT_AT_PEAK": "Reach your realm's peak and earn enough EXP to break through.",
       "INVALID_RNG": "RNG system error, please retry.",
       "UNAUTHENTICATED": "Session expired.",
       "IN_FLIGHT": "Processing…",
@@ -4234,6 +4640,19 @@
     }
   },
   "quest": {
+    "stepActions": {
+      "talk": "Continue dialogue",
+      "explore": "Study and record the scene",
+      "choice": "Record decision",
+      "collect": "Verify items held",
+      "flag_set": "Record the result",
+      "travel": "Go to trial"
+    },
+    "progressErrors": {
+      "QUEST_STEP_OUT_OF_ORDER": "Complete the active step first.",
+      "QUEST_CHOICE_REQUIRED": "Select an answer in the journal.",
+      "QUEST_ITEMS_REQUIRED": "You do not have the required items."
+    },
     "title": "Story Quests",
     "subtitle": "Track and complete the main storyline chains of Hoa Thiên Lộ.",
     "roleHint": "Story Quests are one-time chains — complete them to unlock story chapters, realms, and new features.",
@@ -4262,6 +4681,8 @@
     "claimedHint": "Reward claimed",
     "lockedHint": "Complete prerequisite first",
     "storyDungeonCta": "Enter story dungeon",
+    "storyDungeonClaim": "Claim trial reward",
+    "useFirstPill": "Use Ancient Heaven Pill",
     "steps": "Steps",
     "rewards": "Rewards",
     "filter": {
@@ -4285,7 +4706,8 @@
       "choice": "Choose"
     },
     "stepHint": {
-      "foundIn": "Found in: {dungeons}"
+      "foundIn": "Found in {dungeons}",
+      "talkToNpc": "Open story dialogue"
     },
     "status": {
       "LOCKED": "Locked",
@@ -4431,6 +4853,18 @@
     }
   },
   "sectWar": {
+    "activitySummary": {
+      "title": "This week's Sect War",
+      "join": "Join a sect to contribute",
+      "points": "{mine} personal points · {sect} sect points",
+      "rank": "Rank {rank}",
+      "daily_login": "Claim daily reward",
+      "dungeon_clear": "Clear and claim a dungeon run",
+      "boss_participation": "Fight a world boss",
+      "quest_complete": "Claim a story quest",
+      "claimed": "claimed today",
+      "capped": "weekly limit reached"
+    },
     "title": "Sect War",
     "subtitle": "Weekly competition — earn points for your sect to win weekly rewards.",
     "loading": "Loading Sect War data…",
@@ -4933,9 +5367,9 @@
     }
   },
   "adminLiveOpsSchedule": {
-    "title": "Schedule Preview (read-only)",
+    "title": "LiveOps schedule",
     "tz": "TZ {tz}",
-    "now": "Now {now}",
+    "now": "Current time: {now}",
     "loading": "Loading LiveOps schedule…",
     "refreshBtn": "Refresh",
     "retryBtn": "Retry",
@@ -6552,7 +6986,20 @@
       "DAILY_CAP_REACHED": "Daily party-dungeon reward cap reached — resets at UTC+7 00:00.",
       "WEEKLY_CAP_REACHED": "Weekly party-dungeon reward cap reached — wait until next Monday.",
       "UNKNOWN": "Something went wrong — try again."
-    }
+    },
+    "noCharacter": "Create a character to join a party dungeon.",
+    "createCharacter": "Create Character",
+    "info": {
+      "title": "How to join",
+      "step1": "The party leader picks a dungeon and opens a room.",
+      "step2": "Party members join the room and mark themselves ready.",
+      "step3": "The leader starts once the party is ready.",
+      "step4": "The result appears in the room after the run is resolved.",
+      "step5": "Each member claims their own reward."
+    },
+    "backToParty": "Back to Party",
+    "goToSolo": "Solo Dungeon",
+    "goToCombat": "Combat"
   },
   "notification": {
     "title": "Notifications",
@@ -6721,7 +7168,20 @@
       "DAILY_CAP_REACHED": "Daily coop boss reward cap reached — resets at UTC+7 00:00.",
       "WEEKLY_CAP_REACHED": "Weekly coop boss reward cap reached — wait until next Monday.",
       "UNKNOWN": "Something went wrong — try again."
-    }
+    },
+    "noCharacter": "Create a character to join a co-op boss fight.",
+    "createCharacter": "Create Character",
+    "info": {
+      "title": "How to join",
+      "step1": "The party leader picks a boss and opens a fight.",
+      "step2": "Members join and attack to register their contribution.",
+      "step3": "The leader finishes the fight once the boss is defeated.",
+      "step4": "Rewards depend on each member's contribution.",
+      "step5": "Each eligible member can claim once."
+    },
+    "backToParty": "Back to Party",
+    "goToBoss": "World Boss",
+    "goToCombat": "Combat"
   },
   "coopRewardCap": {
     "title": "Co-op Weekly Rewards",
@@ -6795,7 +7255,7 @@
   },
   "dacQuyen": {
     "title": "Top-up / Convenience / Entitlements",
-    "subtitle": "Manage monthly cards, sweep tickets, extra attempts, Battle Pass, Growth Fund, Limited Shop and active entitlements. NO selling of top-tier items / cap bypass / realm skip.",
+    "subtitle": "View your character's perks, monthly cards, and utility packs.",
     "loading": "Loading data…",
     "error": "Error: {msg}",
     "tabs": {
@@ -6991,7 +7451,8 @@
       "shopDesc": "Buy items",
       "topup": "Top Up",
       "topupDesc": "Purchase Jade"
-    }
+    },
+    "subtitle": "See each pack's price, rewards, and remaining purchases."
   },
   "bodyCultivation": {
     "title": "Body Cultivation",
@@ -7744,9 +8205,11 @@
     "endsAt": "Ends at",
     "status": "Status",
     "noAuctions": "No active auctions.",
+    "auctionLoadError": "Auctions are currently unavailable. Check the Claim Box for items and currency ready to collect.",
     "claim": "Claim",
     "claimSuccess": "Claimed to inventory.",
     "noClaimEntries": "Claim box empty.",
+    "claimLoadError": "The Claim Box could not load. Try refreshing.",
     "roleHint": "Auction house — trade items with other players via bidding or fixed price.",
     "timeLeft": "{time} left",
     "timeExpired": "ended",
@@ -7770,7 +8233,13 @@
     "crossNav.market": "Fixed Market",
     "crossNav.marketDesc": "Buy/sell at fixed prices",
     "crossNav.inventory": "Inventory",
-    "crossNav.inventoryDesc": "View your items"
+    "crossNav.inventoryDesc": "View your items",
+    "crossNav": {
+      "market": "Market",
+      "marketDesc": "Fixed-price listings",
+      "inventory": "Inventory",
+      "inventoryDesc": "View your items"
+    }
   },
   "codex": {
     "title": "Cultivation Codex",
@@ -7794,7 +8263,8 @@
       "skillBookDesc": "Learned skills",
       "inventory": "Inventory",
       "inventoryDesc": "Manage items"
-    }
+    },
+    "subtitle": "Look up items, monsters, and areas."
   },
   "adminMarket": {
     "title": "Market V2 Admin",
@@ -8329,6 +8799,10 @@
     }
   },
   "storyV2": {
+    "readDialogue": "Read dialogue",
+    "recordReward": "A new entry in the chapter record",
+    "reflection": "Chapter aftermath",
+    "progressGate": "Complete the previous chapter’s main story and check the required realm.",
     "title": "Tu Tien Lo — Volume II–IV",
     "subtitle": "Journey through Immortal Realm → Holy Way → Eternal Origin (Chapters 9 to 27).",
     "roleHint": "Story Chapters are a chapter-based journey — accept quests, complete objectives, then claim rewards to progress.",
@@ -8384,6 +8858,7 @@
       "STORY_V2_QUEST_LOCKED_REALM": "Insufficient realm to unlock this quest.",
       "STORY_V2_QUEST_LOCKED_PREREQUISITE": "A prerequisite quest is incomplete.",
       "STORY_V2_QUEST_LOCKED_FLAGS": "Required story flags missing.",
+      "STORY_V2_QUEST_LOCKED_FLAG": "Complete the required scene first.",
       "STORY_V2_QUEST_LOCKED_AFFINITY": "Affinity with related NPC insufficient.",
       "STORY_V2_QUEST_NOT_AVAILABLE": "Quest not in an acceptable state.",
       "STORY_V2_QUEST_NOT_ACCEPTED": "Quest must be accepted first.",
@@ -8391,6 +8866,9 @@
       "STORY_V2_QUEST_NOT_COMPLETED": "Quest is not in Completed state.",
       "STORY_V2_QUEST_ALREADY_CLAIMED": "Reward already claimed.",
       "STORY_V2_QUEST_STEP_UNKNOWN": "Quest step not found.",
+      "STORY_V2_QUEST_STEP_OUT_OF_ORDER": "Complete the active step first.",
+      "STORY_V2_QUEST_ITEMS_REQUIRED": "You do not have the required items.",
+      "STORY_V2_QUEST_CHOICE_REQUIRED": "Select an answer in the journal.",
       "STORY_V2_QUEST_STEP_KIND_NOT_SUPPORTED": "This quest step kind cannot be progressed via UI."
     }
   },
@@ -8662,6 +9140,9 @@
     "warning": {
       "title": "Cannot apply — missing items:",
       "EQUIPMENT_MISSING": "Equipment slot {slot} not in inventory.",
+      "EQUIPMENT_SLOT_MISMATCH": "The saved item cannot go in the {slot} slot.",
+      "EQUIPMENT_REALM_LOCKED": "Your current realm is too low for the item saved in {slot}.",
+      "ARTIFACT_INCOMPATIBLE": "The saved artifact cannot go in {slot} at your current realm.",
       "SKILL_NOT_LEARNED": "Skill {ref} not learned.",
       "ARTIFACT_MISSING": "Artifact slot {slot} missing."
     },
@@ -8866,6 +9347,17 @@
   },
   "homestead": {
     "title": "Homestead",
+    "map": {
+      "open": "Homestead map",
+      "inventory": "Open inventory",
+      "loadFailed": "Could not load the homestead."
+    },
+    "plotState": {
+      "EMPTY": "Empty",
+      "GROWING": "Growing",
+      "PROCESSING": "Processing",
+      "READY": "Ready"
+    },
     "subtitle": "Spiritual Fields, Alchemy Garden, and capped resource production.",
     "loading": "Opening homestead…",
     "empty": "No homestead data yet.",
@@ -8885,7 +9377,7 @@
     },
     "selectCrop": "Select crop",
     "selectProduction": "Select production",
-    "costLine": "Costs {energy} energy · cap {cap}/day · outputs {item}",
+    "costLine": "Costs {energy} energy · limit {cap}/day · yields {item}",
     "locked": "locked",
     "rare": "rare",
     "slot": "Slot {n}",

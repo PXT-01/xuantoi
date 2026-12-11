@@ -7,12 +7,13 @@ import { useToastStore } from '@/stores/toast';
 import { getCharacter, onboard, type OnboardInput } from '@/api/character';
 import MButton from '@/components/ui/MButton.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
+import { setLocale } from '@/i18n';
 import { extractApiErrorCode } from '@/lib/apiError';
 
 const router = useRouter();
 const auth = useAuthStore();
 const toast = useToastStore();
-const { t, tm, rt } = useI18n();
+const { t, tm, rt, locale } = useI18n();
 
 function lines(key: string): string[] {
   const arr = tm(key) as unknown;
@@ -24,6 +25,7 @@ const step = ref<1 | 2 | 3 | 4>(1);
 const name = ref('');
 const sectKey = ref<OnboardInput['sectKey']>('thanh_van');
 const submitting = ref(false);
+const changingLocale = ref(false);
 
 const NAME_RE = /^[A-Za-zÀ-ỹ0-9._]+$/;
 
@@ -56,7 +58,23 @@ function prevStep(): void {
   if (step.value > 1) step.value = (step.value - 1) as typeof step.value;
 }
 
+async function changeLocale(event: Event): Promise<void> {
+  const select = event.target as HTMLSelectElement;
+  const value = select.value;
+  if (changingLocale.value || (value !== 'vi' && value !== 'en')) return;
+  changingLocale.value = true;
+  try {
+    await setLocale(value);
+  } catch {
+    select.value = locale.value;
+    toast.push({ type: 'error', text: t('settings.locale.loadFailed') });
+  } finally {
+    changingLocale.value = false;
+  }
+}
+
 async function finish(): Promise<void> {
+  if (submitting.value) return;
   submitting.value = true;
   try {
     await onboard({ name: name.value.trim(), sectKey: sectKey.value });
@@ -79,12 +97,26 @@ async function finish(): Promise<void> {
 <template>
   <div
     class="min-h-screen w-full flex items-center justify-center p-4"
-    style="background: radial-gradient(ellipse at top, #2a1f10 0%, #1b150a 60%, #0e0a04 100%)"
+    style="background: linear-gradient(rgb(9 21 24 / 61%), rgb(7 16 21 / 96%)), var(--xt-cave-art) center / cover, #101e24"
   >
     <div
       class="w-full max-w-xl border-2 border-ink-300/60 rounded-md bg-ink-700/40 backdrop-blur-md p-6 shadow-2xl"
     >
-      <XTPageEyebrow caps="CỬU THIÊN MỘNG CẢNH" label="Cửu Thiên Mộng Cảnh" />
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <XTPageEyebrow :label="t('onboarding.scene')" />
+        <select
+          :value="locale"
+          :disabled="changingLocale || submitting"
+          :aria-busy="changingLocale"
+          :aria-label="t('settings.locale.title')"
+          class="rounded border border-ink-300/40 bg-ink-900 px-2 py-1.5 text-sm text-ink-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300 disabled:opacity-50"
+          data-testid="onboarding-locale"
+          @change="changeLocale"
+        >
+          <option value="vi" lang="vi">Tiếng Việt</option>
+          <option value="en" lang="en">English</option>
+        </select>
+      </div>
       <header class="flex items-center gap-3 border-b border-ink-300/40 pb-3 mb-4 mt-2">
         <div
           class="w-12 h-12 rounded-full bg-ink-300/20 border-2 border-ink-300 flex items-center justify-center text-2xl"
@@ -125,17 +157,22 @@ async function finish(): Promise<void> {
 
       <section v-else-if="step === 2">
         <h2 class="text-xl text-ink-50 mb-3">{{ t('onboarding.step2.title') }}</h2>
+        <p id="onboarding-name-hint" class="mb-3 text-ink-100">
+          {{ t('onboarding.step2.hint') }}
+        </p>
         <label class="block">
           <span class="text-ink-300 text-sm">{{ t('onboarding.step2.label') }}</span>
           <input
             v-model="name"
             type="text"
             :placeholder="t('onboarding.step2.placeholder')"
+            :aria-invalid="!!nameError"
+            :aria-describedby="nameError ? 'onboarding-name-hint onboarding-name-error' : 'onboarding-name-hint'"
             class="mt-1 w-full bg-ink-900/60 border border-ink-300/40 rounded px-3 py-2 text-ink-50"
             required
           />
         </label>
-        <p v-if="nameError" class="text-xs mt-1 text-red-300">{{ nameError }}</p>
+        <p v-if="nameError" id="onboarding-name-error" class="text-xs mt-1 text-red-300">{{ nameError }}</p>
       </section>
 
       <section v-else-if="step === 3">
@@ -146,6 +183,7 @@ async function finish(): Promise<void> {
             v-for="k in SECTS"
             :key="k"
             type="button"
+            :aria-pressed="sectKey === k"
             class="text-left p-3 rounded border-2 transition"
             :class="
               sectKey === k
@@ -179,10 +217,10 @@ async function finish(): Promise<void> {
       </section>
 
       <footer class="mt-6 flex items-center justify-between">
-        <MButton :disabled="step === 1" @click="prevStep">{{ t('common.prev') }}</MButton>
+        <MButton :disabled="step === 1 || submitting" @click="prevStep">{{ t('common.prev') }}</MButton>
         <MButton
           v-if="step < 4"
-          :disabled="step === 2 && !!nameError"
+          :disabled="step === 2 && (!!nameError || !name.trim())"
           @click="nextStep"
         >
           {{ t('common.next') }}

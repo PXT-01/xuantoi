@@ -36,8 +36,9 @@ import { PrismaService } from '../../common/prisma.service';
 import { AdminPermissionGuard } from '../admin-control-center/admin-permission.guard';
 import { RequireAdminPermission } from '../admin-control-center/admin-permission.decorator';
 import { AdminAuditWriter } from '../admin-control-center/admin-audit-writer.service';
-import { AuctionService } from './auction.service';
+import { AuctionService, readLockedAuction } from './auction.service';
 import { ClaimBoxService } from './claim-box.service';
+import { auctionView, claimEntryView } from './market-v2.views';
 
 interface AdminReq extends Request {
   userId: string;
@@ -100,14 +101,12 @@ export class MarketV2AdminController {
   @RequireAdminPermission('ADMIN_MANAGE_MARKET')
   async listAuctions(@Query('status') status?: string, @Query('limit') limit?: string) {
     const lim = Math.min(parseInt(limit ?? '50', 10) || 50, 200);
-    return {
-      ok: true,
-      data: await this.prisma.marketAuction.findMany({
-        where: status ? { status } : {},
-        orderBy: { createdAt: 'desc' },
-        take: lim,
-      }),
-    };
+    const auctions = await this.prisma.marketAuction.findMany({
+      where: status ? { status } : {},
+      orderBy: { createdAt: 'desc' },
+      take: lim,
+    });
+    return { ok: true, data: auctions.map(auctionView) };
   }
 
   @Post('auctions/:id/lock')
@@ -117,14 +116,15 @@ export class MarketV2AdminController {
     if (!parsed.success) fail('INVALID_INPUT');
     const a = await this.prisma.marketAuction.findUnique({ where: { id } });
     if (!a) fail('AUCTION_NOT_FOUND', HttpStatus.NOT_FOUND);
-    await this.prisma.marketAuction.update({
-      where: { id },
+    const locked = await this.prisma.marketAuction.updateMany({
+      where: { id, status: 'ACTIVE' },
       data: {
         status: 'LOCKED',
         lockedBy: req.userId,
         lockedReason: parsed.data.reason,
       },
     });
+    if (locked.count === 0) fail('MARKET_AUCTION_NOT_ACTIVE', HttpStatus.CONFLICT);
     await this.audit.write({
       adminUserId: req.userId,
       adminRole: req.adminRole,
@@ -141,15 +141,19 @@ export class MarketV2AdminController {
   async cancelAuction(@Req() req: AdminReq, @Param('id') id: string, @Body() body: unknown) {
     const parsed = CancelZ.safeParse(body);
     if (!parsed.success) fail('INVALID_INPUT');
-    const a = await this.prisma.marketAuction.findUnique({ where: { id } });
-    if (!a) fail('AUCTION_NOT_FOUND', HttpStatus.NOT_FOUND);
-    await this.prisma.$transaction(async (tx) => {
+    const cancelled = await this.prisma.$transaction(async (tx) => {
+      const a = await readLockedAuction(tx, id);
+      if (!a) fail('AUCTION_NOT_FOUND', HttpStatus.NOT_FOUND);
+      if (a.status === 'CANCELLED') return false;
+      if (a.status !== 'ACTIVE' && a.status !== 'LOCKED') {
+        fail('MARKET_AUCTION_NOT_ACTIVE', HttpStatus.CONFLICT);
+      }
       await tx.marketAuction.update({
         where: { id },
         data: { status: 'CANCELLED', finalizedAt: new Date() },
       });
       if (parsed.data.refundToSeller) {
-        await this.claimBox.deposit({
+        await this.claimBox.depositTx(tx, {
           characterId: a!.sellerCharacterId,
           source: 'ADMIN_REFUND',
           sourceRefId: a!.id,
@@ -160,7 +164,7 @@ export class MarketV2AdminController {
       }
       // Refund any current high bid into bidder claim box.
       if (a!.currentBidderId && a!.currentBid) {
-        await this.claimBox.deposit({
+        await this.claimBox.depositTx(tx, {
           characterId: a!.currentBidderId,
           source: 'ADMIN_REFUND',
           sourceRefId: a!.id,
@@ -171,8 +175,14 @@ export class MarketV2AdminController {
           amount: a!.currentBid,
           metadata: { adminReason: parsed.data.reason },
         });
+        await tx.marketBid.updateMany({
+          where: { auctionId: a.id, status: 'ACTIVE' },
+          data: { status: 'REFUNDED', refundedAt: new Date() },
+        });
       }
+      return true;
     });
+    if (!cancelled) return { ok: true };
     await this.audit.write({
       adminUserId: req.userId,
       adminRole: req.adminRole,
@@ -188,12 +198,18 @@ export class MarketV2AdminController {
   @RequireAdminPermission('ADMIN_MANAGE_MARKET')
   async listPolicy(@Query('limit') limit?: string) {
     const lim = Math.min(parseInt(limit ?? '100', 10) || 100, 500);
+    const policies = await this.prisma.marketItemPolicy.findMany({
+      orderBy: { updatedAt: 'desc' },
+      take: lim,
+    });
     return {
       ok: true,
-      data: await this.prisma.marketItemPolicy.findMany({
-        orderBy: { updatedAt: 'desc' },
-        take: lim,
-      }),
+      data: policies.map((policy) => ({
+        ...policy,
+        minPrice: policy.minPrice?.toString() ?? null,
+        maxPrice: policy.maxPrice?.toString() ?? null,
+        listingFeeFlatOverride: policy.listingFeeFlatOverride?.toString() ?? null,
+      })),
     };
   }
 
@@ -268,13 +284,17 @@ export class MarketV2AdminController {
   @RequireAdminPermission('ADMIN_MANAGE_MARKET')
   async listAnomalies(@Query('limit') limit?: string) {
     const lim = Math.min(parseInt(limit ?? '50', 10) || 50, 200);
+    const anomalies = await this.prisma.marketAnomaly.findMany({
+      where: { resolvedAt: null },
+      orderBy: { createdAt: 'desc' },
+      take: lim,
+    });
     return {
       ok: true,
-      data: await this.prisma.marketAnomaly.findMany({
-        where: { resolvedAt: null },
-        orderBy: { createdAt: 'desc' },
-        take: lim,
-      }),
+      data: anomalies.map((anomaly) => ({
+        ...anomaly,
+        totalValue: anomaly.totalValue?.toString() ?? null,
+      })),
     };
   }
 
@@ -343,6 +363,6 @@ export class MarketV2AdminController {
       targetId: entry.id,
       reason: parsed.data.reason,
     });
-    return { ok: true, data: entry };
+    return { ok: true, data: claimEntryView(entry) };
   }
 }

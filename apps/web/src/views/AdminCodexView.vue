@@ -44,7 +44,7 @@ async function refresh() {
   try {
     issues.value = await adminListCodexIssues({ resolved: false });
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   } finally {
     loading.value = false;
   }
@@ -61,7 +61,7 @@ async function doReindex() {
     reindexReason.value = '';
     await refresh();
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 
@@ -71,7 +71,7 @@ async function doHide() {
     toast.push({ type: 'success', text: t('adminCodex.hideSuccess') });
     hideForm.value = { entryKey: '', reason: '' };
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 
@@ -81,7 +81,7 @@ async function doShow() {
     toast.push({ type: 'success', text: t('adminCodex.showSuccess') });
     showForm.value = { entryKey: '', reason: '' };
   } catch (e) {
-    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error')) });
+    toast.push({ type: 'error', text: extractApiErrorCodeOrDefault(e, t('common.error.UNKNOWN')) });
   }
 }
 

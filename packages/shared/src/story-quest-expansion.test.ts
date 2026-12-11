@@ -24,6 +24,7 @@ import {
   PHASE33_VOLUMES,
   STORY_CHAPTERS_V2,
   phase33ChapterByKey,
+  phase33ChapterStory,
   phase33ChaptersByRealmOrder,
   phase33ChaptersByVolume,
   phase33VolumeByKey,
@@ -177,8 +178,8 @@ describe('Phase 33 — Story chapters V2 catalog', () => {
 });
 
 describe('Phase 33 — Story Quest Expansion catalog', () => {
-  // Phase 33.0B: density target = 16 main / 11 side / 6 branch / 3 hidden / 1 daily / 1 weekly
-  // = 38 quest/chapter, 19 chapters → 722 total.
+  // Each chapter has five canonical quests, eleven retrospective quests,
+  // twelve side quests, six branches, three hidden quests and two repeatables.
   it('has ≥ 15 and ≤ 20 main quests per chapter (Phase 33.0B target 16, total 304)', () => {
     const mains = phase33QuestsByKind('main');
     expect(mains).toHaveLength(19 * 16);
@@ -189,13 +190,12 @@ describe('Phase 33 — Story Quest Expansion catalog', () => {
     }
   });
 
-  it('has ≥ 10 and ≤ 15 side quests per chapter (Phase 33.0B target 11, total 209)', () => {
+  it('has twelve side quests per chapter, including an authored epilogue', () => {
     const sides = phase33QuestsByKind('side');
-    expect(sides).toHaveLength(19 * 11);
+    expect(sides).toHaveLength(19 * 12);
     for (const chapter of STORY_CHAPTERS_V2) {
       const list = sides.filter((q) => q.chapKey === chapter.chapKey);
-      expect(list.length, `${chapter.chapKey} side count`).toBeGreaterThanOrEqual(10);
-      expect(list.length, `${chapter.chapKey} side count≤`).toBeLessThanOrEqual(15);
+      expect(list, chapter.chapKey).toHaveLength(12);
     }
   });
 
@@ -277,12 +277,73 @@ describe('Phase 33 — Story Quest Expansion catalog', () => {
     }
   });
 
-  it('main quest 01 is the only quest with no prerequisite per chapter', () => {
+  it('connects each chapter opener to the previous climax while preserving the first five main quests', () => {
+    expect(STORY_QUEST_EXPANSION.filter((q) => q.prerequisiteQuestKey === null).map((q) => q.questKey))
+      .toEqual(['q_ch09_main_01']);
     for (const chapter of STORY_CHAPTERS_V2) {
-      const noPrereq = phase33QuestsByChapter(chapter.chapKey).filter((q) => q.prerequisiteQuestKey === null);
-      expect(noPrereq.map((q) => q.questKey), chapter.chapKey).toEqual([
-        `q_${chapter.chapKey}_main_01`,
-      ]);
+      const main = phase33QuestsByChapter(chapter.chapKey).filter((q) => q.kind === 'main');
+      expect(main[0]?.prerequisiteQuestKey, chapter.chapKey)
+        .toBe(chapter.previousChapKey ? `q_${chapter.previousChapKey}_main_05` : null);
+      expect(main.filter((q) => !q.optionalChapterReflection).map((q) => q.questKey))
+        .toEqual(chapter.mainQuestKeys);
+      for (const [index, q] of main.slice(1).entries()) {
+        expect(q.prerequisiteQuestKey, q.questKey).toBe(main[index]?.questKey);
+      }
+    }
+  });
+
+  it('epilogues follow the climax, use reachable chapter NPCs and grant only a story flag', () => {
+    const npcs = new Map(NPCS.map((npc) => [npc.key, npc]));
+    for (const chapter of STORY_CHAPTERS_V2) {
+      const epilogue = phase33QuestByKey(`q_${chapter.chapKey}_side_12`)!;
+      const climax = phase33QuestByKey(`q_${chapter.chapKey}_main_05`)!;
+      const story = phase33ChapterStory(chapter.chapKey);
+      expect(chapter.sideQuestKeys).toContain(epilogue.questKey);
+      expect(epilogue.prerequisiteQuestKey).toBe(climax.questKey);
+      expect(epilogue.requiredStoryFlags).toEqual(climax.rewards.storyFlags);
+      expect(epilogue.steps.map((step) => step.kind)).toEqual(['talk', 'explore', 'talk']);
+      for (const step of epilogue.steps.filter((s) => s.kind === 'talk')) {
+        expect(npcs.get(step.targetId)?.realmGateOrder).toBeLessThanOrEqual(chapter.requiredRealmOrder);
+      }
+      expect(epilogue.steps[1]?.descriptionVi).toBe(story.side.visit[0]);
+      expect(epilogue.rewards).toEqual({ storyFlags: [`flag_${chapter.chapKey}_side_resolution`] });
+      expect(epilogue.loreSummaryVi).toBe(story.side.resolution[0]);
+    }
+  });
+
+  it('offers two distinct, bilingual story approaches in the original third quest step of each chapter', () => {
+    const keys = new Set<string>();
+    for (const chapter of STORY_CHAPTERS_V2) {
+      const quest = phase33QuestByKey(`q_${chapter.chapKey}_main_03`)!;
+      const choice = quest.steps.find((step) => step.kind === 'choice')!;
+      expect(choice.id).toBe('step_2');
+      expect(choice.targetId).toBe(`choice_${chapter.chapKey}_main_03_approach`);
+      expect(choice.choiceOptions).toHaveLength(2);
+      for (const option of choice.choiceOptions ?? []) {
+        expect(option.key).toMatch(/^[a-z][a-z_]+$/);
+        expect(keys.has(option.key)).toBe(false);
+        keys.add(option.key);
+        for (const line of [option.labelVi, option.labelEn, option.consequenceVi, option.consequenceEn]) {
+          expect(line.trim().length).toBeGreaterThan(8);
+        }
+      }
+      expect(choice.choiceOptions?.[0]?.labelVi).not.toBe(choice.choiceOptions?.[1]?.labelVi);
+      expect(choice.choiceOptions?.[0]?.consequenceVi).not.toBe(choice.choiceOptions?.[1]?.consequenceVi);
+    }
+    expect(keys.size).toBe(38);
+  });
+
+  it('keeps internal target IDs and development labels out of bilingual quest text', () => {
+    for (const q of STORY_QUEST_EXPANSION) {
+      const copy = [
+        q.titleVi, q.titleEn, q.descriptionVi, q.descriptionEn, q.loreSummaryVi, q.loreSummaryEn,
+        q.hiddenTriggerHintVi, q.hiddenTriggerHintEn,
+        ...q.steps.flatMap((step) => [step.descriptionVi, step.descriptionEn]),
+      ];
+      for (const line of copy) {
+        expect(line ?? '', q.questKey)
+          .not.toMatch(/\b(?:npc_|monster_|region_|item_|boss_|flag_|route_|choice_|q_ch|UNWIRED|placeholder|Phase 33|Chap \d|đóng cờ|set the .*flag)/iu);
+      }
     }
   });
 
@@ -410,10 +471,9 @@ describe('Phase 33 — Story Quest Expansion catalog', () => {
     expect(phase33QuestByKey('q_ch16_main_05')?.chapKey).toBe('ch16');
     expect(phase33QuestByKey('q_ch09_branch_01')?.kind).toBe('branch');
     expect(phase33QuestByKey('q_ch27_main_16')?.kind).toBe('main');
-    // Phase 33.0B density = 38/chapter (16 main + 11 side + 6 branch + 3 hidden + 1 daily + 1 weekly).
-    expect(phase33QuestsByVolume('quyen_ii_tien_gioi').length).toBe(8 * 38);
-    expect(phase33QuestsByVolume('quyen_iii_thanh_dao').length).toBe(5 * 38);
-    expect(phase33QuestsByVolume('quyen_iv_ban_nguyen').length).toBe(6 * 38);
+    expect(phase33QuestsByVolume('quyen_ii_tien_gioi').length).toBe(8 * 39);
+    expect(phase33QuestsByVolume('quyen_iii_thanh_dao').length).toBe(5 * 39);
+    expect(phase33QuestsByVolume('quyen_iv_ban_nguyen').length).toBe(6 * 39);
   });
 
   it('referenced NPC keys all resolve', () => {

@@ -4,9 +4,18 @@
 >
 > **Trạng thái**: design source duy nhất cho cốt truyện / NPC / quest. AI/dev mới làm Phase 12 Story/NPC/Quest **đọc file này + [`PHASE12_STORY_PROGRESS.md`](./PHASE12_STORY_PROGRESS.md)**, KHÔNG cần mở DOCX gốc mỗi session. DOCX chỉ là archive/source reference.
 >
-> **Runtime**: chưa có gì được code. File này thuần lore/design. Không phải nguồn sự thật runtime — `prisma/schema.prisma` + code trên `main` mới là nguồn sự thật khi đã build.
+> **Runtime**: đọc [tiến độ triển khai cốt truyện](./PHASE12_STORY_PROGRESS.md) và catalog trong `packages/shared/src` để đối chiếu điều kiện mở, chứng cứ và phần thưởng hiện hành.
 
 ---
+
+## Mạch truyện đang triển khai
+
+1. **Nhân Giới.** Nhân vật bắt đầu ở Phàm Nhân và đi theo tuyến thuốc của Hoa Thiên. Hạt Giống Hậu Sơn dẫn đến vết rạn ở Hắc Lâm. Dấu khí chảy ngược, lời khai của người bị giữ và chứng cứ về Tịch Thiên nối các chương sau tới hồi kết Nhân Giới.
+2. **Tiên Giới.** Biên bản Nhân Giới đi qua Thiên Kiếp. Các triệu chứng của tiên mạch dẫn từ trạm tiếp nhận đến hồ sơ của người bị gạt khỏi sử sách. Người chơi sửa từ hành trình của một đoàn người đến cách cả hệ thống kiểm chứng hồ sơ.
+3. **Thánh Đạo.** Những sai lệch của hồ sơ khiến người tu phải xem lại chính ký ức của mình. Các chương theo dõi hệ quả khi lời thề cá nhân trở thành luật áp lên người khác, rồi dùng lời khai và thực địa để sửa luật.
+4. **Bản Nguyên.** Người chơi đem cách kiểm chứng ấy vào Bản Nguyên Hải và các vòng lặp của Vô Thủy, Vô Chung. Hồi kết lưu cách giữ đường đi, khoảng lùi và quyền làm chứng cho người đến sau.
+
+Mỗi chương có một tình tiết phụ gắn với người chịu ảnh hưởng từ tuyến chính. Các lựa chọn ghi lại cách hành động và phản hồi vào nhật ký. Quyển II–IV khép tuyến bắt buộc ở nhiệm vụ thứ năm. Các cảnh dư âm giữ lại những việc chưa giải quyết trong chương.
 
 ## 1. Tầm nhìn cốt truyện
 
@@ -228,22 +237,9 @@ Mỗi chuỗi 3-7 bước (`nhận tin → điều tra → lựa chọn → chi�
 | **Bản Nguyên Hải** | Nguồn gốc đại đạo. | Bản Nguyên → Vô Chung. | Hoa nở trong Bản Nguyên Hải; Không có khởi đầu / kết thúc. |
 | **Hư Không Chiến Trường** | Chiến trường server endgame. | Hư Không Chí Tôn. | Hoa Thiên nở trong hư không. |
 
-## 13. Gợi ý chuyển thành gameplay (design → code mapping)
+## 13. Triển khai trong game
 
-> Đây là gợi ý cho AI/dev khi triển khai Phase 12 runtime. **Không phải spec runtime ràng buộc.** Khi code thật, đối chiếu `prisma/schema.prisma` + [`../GAME_DESIGN_BIBLE.md`](../GAME_DESIGN_BIBLE.md) §K (module dependency rule) + [`../LONG_TERM_ROADMAP.md`](../LONG_TERM_ROADMAP.md) §0 (DO-NOT-BUILD-YET list).
-
-| Lore element | Gameplay map | Ghi chú |
-|---|---|---|
-| Quest catalog | `packages/shared/src/quests.ts` (static catalog), `QuestDef` model | Naming: `<realm>_<type>_<seq>`. i18n vi/en parity. |
-| Quest step | `QuestStep[]` on `QuestDef` | `objective: kill / collect / talk / explore / choice`. |
-| Quest progress | `QuestProgress` table — unique `(characterId, questId)` | Trạng thái: `locked / available / accepted / completed / claimed`. |
-| NPC catalog | `packages/shared/src/npcs.ts` (static), `NpcDef` model | Trường: `id`, `name`, `faction`, `realmGate`, `dialogueId`. |
-| Dialogue | `DialogueDef` + `DialogueLine[]` | Chia branch theo karma / faction / quest flag. |
-| Karma / faction | Đã có `Character.karma` (nếu có) hoặc thêm `CharacterFlag` table | Cần audit `prisma/schema.prisma` trước khi thêm. |
-| Reward | `CurrencyService` / `ItemService` + `RewardLedger` row | Idempotency `(characterId, sourceType=QUEST_CLAIM, sourceKey=questId)`. |
-| Quest UI | `apps/web` view `QuestView.vue` + Pinia store + filter (chính / phụ / tông môn / NPC / cày) + i18n | Tuân UI MODULE RULE (xem [`../AI_WORKFLOW_RULES.md`](../AI_WORKFLOW_RULES.md)). |
-| Cơ duyên (kỳ ngộ) | `EncounterDef` (đã có) + cooldown / log | Đã có `Encounter` runtime trong Phase 12.1; cần extend cho quest-driven flavor. |
-| Boss đặc trưng cảnh giới | `DungeonDef` / `BossDef` | Reuse Phase 12.2 dungeon runtime đang in-flight. |
+Dùng [tiến độ cốt truyện](./PHASE12_STORY_PROGRESS.md) để kiểm tra chương đang chơi được và [quy trình nội dung](../CONTENT_PIPELINE.md) để nối catalog, mục tiêu, hội thoại và phần thưởng.
 
 ## 14. Phần CHỈ là lore (chưa code, đừng build vội)
 
@@ -256,21 +252,6 @@ Theo [`../LONG_TERM_ROADMAP.md`](../LONG_TERM_ROADMAP.md) DO-NOT-BUILD-YET list 
 - **Vũ trụ mới / cosmic endgame**.
 
 → Các phần này lưu trong story bible làm long-term vision; runtime sẽ build sau khi Phase 12-15 stable.
-
-## 15. Phần CÓ THỂ code ở Phase 12
-
-Theo Phase 12 entry/exit criteria + roadmap §11 trong DOCX gốc:
-
-- **Quest catalog Phàm Nhân + Luyện Khí + Trúc Cơ** (3 cảnh giới đầu) — static catalog ở `packages/shared`.
-- **NPC catalog + Dialogue catalog** (Lăng Vân Sinh, Mộc Thanh Y, Hàn Dạ, Tô Nguyệt Ly cơ bản).
-- **Quest API**: accept / progress / complete / claim. Server-authoritative. Validate điều kiện realm/level/precondition.
-- **Reward qua ledger** — `RewardLedger` row, idempotency key.
-- **Quest UI** — list / filter / accept / claim với loading/empty/error theo UI MODULE RULE.
-- **Cơ duyên MVP** — kỳ ngộ theo map / linh căn / karma; cooldown + log.
-- **Realm quest & breakthrough wiring** — liên kết quest cảnh giới với đột phá hiện có.
-- **Story chapter tracking** — `Character.storyChapter` hoặc `CharacterFlag` để track tiến độ.
-
-→ Roadmap PR cụ thể xem [`PHASE12_STORY_PROGRESS.md`](./PHASE12_STORY_PROGRESS.md).
 
 ## 16. Checklist chống rối cốt truyện
 
@@ -303,7 +284,7 @@ Theo Phase 12 entry/exit criteria + roadmap §11 trong DOCX gốc:
 - [`PHASE12_STORY_PROGRESS.md`](./PHASE12_STORY_PROGRESS.md) — progress source of truth cho Phase 12 story implementation.
 - [`../AI_HANDOFF_REPORT.md`](../AI_HANDOFF_REPORT.md) — snapshot trạng thái thật mỗi PR.
 - [`../GAME_DESIGN_BIBLE.md`](../GAME_DESIGN_BIBLE.md) — vision + 13 system + module dependency rule.
-- [`../LONG_TERM_ROADMAP.md`](../LONG_TERM_ROADMAP.md) — Phase 9 → 17 + DO-NOT-BUILD-YET list.
+- [`../LONG_TERM_ROADMAP.md`](../LONG_TERM_ROADMAP.md) — phạm vi theo giai đoạn và các tính năng hoãn.
 - [`../ECONOMY_MODEL.md`](../ECONOMY_MODEL.md) — currency invariants + ledger contract (mọi quest reward bắt buộc qua ledger).
 - [`../CONTENT_PIPELINE.md`](../CONTENT_PIPELINE.md) — process thêm content (item / skill / quest / monster) + naming + i18n parity.
 - [`../BALANCE_MODEL.md`](../BALANCE_MODEL.md) — band reward / curve EXP để không phá balance.

@@ -85,8 +85,8 @@ const MIN_DUNGEONS = 9;
 /** @type {Map<string, string>} */
 const cookieJar = new Map();
 
-/** @param {Response} res */
-function storeSetCookie(res) {
+/** @param {Response} res @param {Map<string, string>} jar */
+function storeSetCookie(res, jar) {
   /** @type {string[]} */
   const raw =
     typeof res.headers.getSetCookie === 'function'
@@ -100,16 +100,17 @@ function storeSetCookie(res) {
     const name = line.slice(0, eq).trim();
     const value = line.slice(eq + 1, semi < 0 ? undefined : semi).trim();
     if (value === '' || value === 'deleted') {
-      cookieJar.delete(name);
+      jar.delete(name);
     } else {
-      cookieJar.set(name, value);
+      jar.set(name, value);
     }
   }
 }
 
-function cookieHeader() {
-  if (cookieJar.size === 0) return undefined;
-  return Array.from(cookieJar, ([k, v]) => `${k}=${v}`).join('; ');
+/** @param {Map<string, string>} jar */
+function cookieHeader(jar) {
+  if (jar.size === 0) return undefined;
+  return Array.from(jar, ([k, v]) => `${k}=${v}`).join('; ');
 }
 
 // -----------------------------------------------------------------------------
@@ -118,18 +119,19 @@ function cookieHeader() {
 
 /**
  * @param {string} path
- * @param {{ method?: string; body?: unknown }} [opts]
+ * @param {{ method?: string; body?: unknown; jar?: Map<string, string> }} [opts]
  * @returns {Promise<{ status: number; body: any }>}
  */
 async function http(path, opts = {}) {
   const url = `${BASE}${path}`;
   const method = opts.method ?? 'GET';
+  const jar = opts.jar ?? cookieJar;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   /** @type {Record<string,string>} */
   const headers = { Accept: 'application/json' };
-  const cookieH = cookieHeader();
+  const cookieH = cookieHeader(jar);
   if (cookieH) headers.Cookie = cookieH;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -144,7 +146,7 @@ async function http(path, opts = {}) {
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       signal: controller.signal,
     });
-    storeSetCookie(res);
+    storeSetCookie(res, jar);
     let body;
     const ctype = res.headers.get('content-type') ?? '';
     if (ctype.includes('application/json')) {
@@ -479,13 +481,25 @@ async function main() {
   // ───────────────────────────────────────────────────────────────────────
   // Phase 12.2.A — DungeonDef.dailyLimit enforcement smoke
   //
-  // Verify server-authoritative daily limit gate. Use `cuu_la_dien` (limit=1,
-  // staminaEntry=60) — chỉ cần 1 entry để fill slot. Char default stamina=100,
-  // sau son_coc flow còn ~80+, đủ cho 1 cuu_la_dien entry. Slot duy nhất sau
-  // entry 1 (kể cả khi abandon) — entry 2 phải reject 409
-  // DUNGEON_DAILY_LIMIT_REACHED (BEFORE stamina check, ngay cả khi stamina
-  // còn dưới 60).
+  // A fresh character keeps the daily-limit check independent of the turns
+  // and stamina spent on the combat and reward assertions above.
   // ───────────────────────────────────────────────────────────────────────
+
+  const limitJar = new Map();
+  await step('register and onboard the daily-limit character', async () => {
+    const registration = await http('/api/_auth/register', {
+      method: 'POST',
+      body: { email: randomEmail(), password: randomPassword() },
+      jar: limitJar,
+    });
+    assertStatus(registration, [200, 201], 'register daily-limit character');
+    const onboarding = await http('/api/character/onboard', {
+      method: 'POST',
+      body: { name: randomCharName(), sectKey: SECT_KEY },
+      jar: limitJar,
+    });
+    assertStatus(onboarding, 200, 'onboard daily-limit character');
+  });
 
   // 12a. Start cuu_la_dien lần 1 → tiêu slot daily 1/1.
   let dailyLimitEnc = null;
@@ -493,6 +507,7 @@ async function main() {
     const r = await http('/api/combat/encounter/start', {
       method: 'POST',
       body: { dungeonKey: 'cuu_la_dien' },
+      jar: limitJar,
     });
     assertStatus(r, 200, 'combat/encounter/start cuu_la_dien');
     const enc = r.body?.data?.encounter;
@@ -507,6 +522,7 @@ async function main() {
     const r = await http(`/api/combat/encounter/${dailyLimitEnc}/abandon`, {
       method: 'POST',
       body: {},
+      jar: limitJar,
     });
     assertStatus(r, 200, 'abandon cuu_la_dien');
     const enc = r.body?.data?.encounter;
@@ -518,6 +534,7 @@ async function main() {
     const r = await http('/api/combat/encounter/start', {
       method: 'POST',
       body: { dungeonKey: 'cuu_la_dien' },
+      jar: limitJar,
     });
     assertStatus(r, 409, 'cuu_la_dien lần 2 daily-limit');
     const code = r.body?.error?.code ?? r.body?.error;

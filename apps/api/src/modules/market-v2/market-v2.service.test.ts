@@ -10,7 +10,7 @@
  *     self-bid block, insufficient funds, TIEN_NGOC currency policy.
  */
 import { CurrencyKind } from '@prisma/client';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrismaService } from '../../common/prisma.service';
 import { CurrencyService } from '../character/currency.service';
 import { ClaimBoxService, ClaimBoxError } from './claim-box.service';
@@ -216,7 +216,10 @@ describe('AuctionService', () => {
     const inv = await prisma.inventoryItem.findFirst({
       where: { characterId: a.characterId, itemKey: 'so_kiem' },
     });
-    expect(inv?.qty).toBe(0);
+    expect(inv).toBeNull();
+    expect(await prisma.itemLedger.findFirst({
+      where: { characterId: a.characterId, reason: 'MARKET_AUCTION_LIST' },
+    })).toMatchObject({ qtyDelta: -1, refId: auction.id });
   });
 
   it('create rejects inventory insufficient', async () => {
@@ -232,6 +235,50 @@ describe('AuctionService', () => {
         durationMinutes: 60,
       }),
     ).rejects.toBeInstanceOf(AuctionError);
+  });
+
+  it('enforces item restrictions, prices and the daily listing limit before moving inventory', async () => {
+    const seller = await makeUserChar(prisma);
+    await giveItem(seller.characterId, 'so_kiem', 2);
+    await prisma.marketItemPolicy.create({
+      data: {
+        itemKey: 'so_kiem', tradability: 'ADMIN_LOCKED', minPrice: 150n, maxListingsPerDay: 1, updatedAt: new Date(),
+      },
+    });
+    const input = {
+      sellerCharacterId: seller.characterId, itemKey: 'so_kiem', quantity: 1,
+      currency: 'LINH_THACH' as const, startPrice: 100n, minBidStep: 10n, durationMinutes: 60,
+    };
+    await expect(auctions.create(input)).rejects.toMatchObject({ code: 'MARKET_ITEM_ADMIN_LOCKED' });
+    await prisma.marketItemPolicy.update({ where: { itemKey: 'so_kiem' }, data: { tradability: 'TRADEABLE' } });
+    await expect(auctions.create(input)).rejects.toMatchObject({ code: 'MARKET_PRICE_BELOW_MIN' });
+    await auctions.create({ ...input, startPrice: 150n });
+    await expect(auctions.create({ ...input, startPrice: 150n }))
+      .rejects.toMatchObject({ code: 'MARKET_LISTING_LIMIT_REACHED' });
+    expect(await prisma.inventoryItem.findFirst({ where: { characterId: seller.characterId, itemKey: 'so_kiem' } }))
+      .toMatchObject({ qty: 1 });
+  });
+
+  it('rolls back both the auction state and the claim box write if cancellation fails', async () => {
+    const seller = await makeUserChar(prisma);
+    await giveItem(seller.characterId, 'so_kiem', 1);
+    const auction = await auctions.create({
+      sellerCharacterId: seller.characterId, itemKey: 'so_kiem', quantity: 1,
+      currency: 'LINH_THACH', startPrice: 100n, minBidStep: 10n, durationMinutes: 60,
+    });
+    const depositTx = claimBox.depositTx.bind(claimBox);
+    const injected = vi.spyOn(claimBox, 'depositTx').mockImplementationOnce(async (tx, input) => {
+      await depositTx(tx, input);
+      throw new Error('test rollback');
+    });
+    try {
+      await expect(auctions.cancelBySeller(auction.id, seller.characterId)).rejects.toThrow('test rollback');
+      expect(await prisma.marketAuction.findUnique({ where: { id: auction.id } }))
+        .toMatchObject({ status: 'ACTIVE' });
+      expect(await prisma.marketClaimBoxEntry.count({ where: { sourceRefId: auction.id } })).toBe(0);
+    } finally {
+      injected.mockRestore();
+    }
   });
 
   it('create rejects duration out of range', async () => {
@@ -307,6 +354,63 @@ describe('AuctionService', () => {
       where: { characterId: b1.characterId, source: 'AUCTION_REFUND' },
     });
     expect(refund?.amount).toBe(150n);
+  });
+
+  it('pays every displaced bid once and rejects the second concurrent bid at the same price', async () => {
+    const seller = await makeUserChar(prisma);
+    const first = await makeUserChar(prisma, { linhThach: 5000n });
+    const second = await makeUserChar(prisma, { linhThach: 5000n });
+    await giveItem(seller.characterId, 'so_kiem', 1);
+    const auction = await auctions.create({
+      sellerCharacterId: seller.characterId, itemKey: 'so_kiem', quantity: 1,
+      currency: 'LINH_THACH', startPrice: 100n, minBidStep: 10n, durationMinutes: 60,
+    });
+    const offer = (bidderCharacterId: string, bidAmount: bigint) =>
+      auctions.placeBid({ auctionId: auction.id, bidderCharacterId, bidAmount });
+    const one = await offer(first.characterId, 150n);
+    await offer(second.characterId, 200n);
+    const two = await offer(first.characterId, 250n);
+    const samePrice = await Promise.allSettled([
+      offer(second.characterId, 300n),
+      offer(second.characterId, 300n),
+    ]);
+    expect(samePrice.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+    const refunds = await prisma.marketClaimBoxEntry.findMany({
+      where: { characterId: first.characterId, source: 'AUCTION_REFUND' },
+    });
+    expect(refunds).toHaveLength(2);
+    expect(refunds).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceRefId: one.id, amount: 150n }),
+      expect.objectContaining({ sourceRefId: two.id, amount: 250n }),
+    ]));
+    for (const refund of refunds) await claimBox.claim(first.characterId, refund.id);
+    expect(await prisma.character.findUnique({ where: { id: first.characterId } }))
+      .toMatchObject({ linhThach: 5000n });
+    expect(await prisma.character.findUnique({ where: { id: second.characterId } }))
+      .toMatchObject({ linhThach: 4500n });
+    expect(await prisma.marketBid.count({ where: { auctionId: auction.id, status: 'ACTIVE' } })).toBe(1);
+  });
+
+  it('keeps upgraded gear in its original inventory row when a plain copy is auctioned and returned', async () => {
+    const seller = await makeUserChar(prisma);
+    const upgraded = await prisma.inventoryItem.create({
+      data: { characterId: seller.characterId, itemKey: 'so_kiem', refineLevel: 2 },
+    });
+    const input = {
+      sellerCharacterId: seller.characterId, itemKey: 'so_kiem', quantity: 1,
+      currency: 'LINH_THACH' as const, startPrice: 100n, minBidStep: 10n, durationMinutes: 60,
+    };
+    await expect(auctions.create(input)).rejects.toMatchObject({ code: 'AUCTION_INVENTORY_INSUFFICIENT' });
+    await giveItem(seller.characterId, 'so_kiem', 1);
+    const auction = await auctions.create(input);
+    await auctions.cancelBySeller(auction.id, seller.characterId);
+    const entry = await prisma.marketClaimBoxEntry.findFirstOrThrow({ where: { sourceRefId: auction.id } });
+    await claimBox.claim(seller.characterId, entry.id);
+    expect(await prisma.inventoryItem.findMany({ where: { characterId: seller.characterId, itemKey: 'so_kiem' } }))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: upgraded.id, refineLevel: 2, qty: 1 }),
+        expect.objectContaining({ refineLevel: 0, qty: 1 }),
+      ]));
   });
 
   it('placeBid blocks self-bid (seller bidding own auction)', async () => {
@@ -556,11 +660,11 @@ describe('AuctionService', () => {
 describe('Market V2 — Anomaly detection', () => {
   it('create logs PRICE_TOO_LOW when pricePerUnit < 10', async () => {
     const seller = await makeUserChar(prisma);
-    await giveItem(seller.characterId, 'test_item', 5);
+    await giveItem(seller.characterId, 'tinh_thiet', 5);
 
     await auctions.create({
       sellerCharacterId: seller.characterId,
-      itemKey: 'test_item',
+      itemKey: 'tinh_thiet',
       quantity: 5,
       currency: 'LINH_THACH',
       startPrice: 10n, // 2 LT/unit → triggers PRICE_TOO_LOW
@@ -578,11 +682,11 @@ describe('Market V2 — Anomaly detection', () => {
 
   it('create logs PRICE_TOO_HIGH when pricePerUnit > 5_000_000', async () => {
     const seller = await makeUserChar(prisma);
-    await giveItem(seller.characterId, 'rare_item', 1);
+    await giveItem(seller.characterId, 'so_kiem', 1);
 
     await auctions.create({
       sellerCharacterId: seller.characterId,
-      itemKey: 'rare_item',
+      itemKey: 'so_kiem',
       quantity: 1,
       currency: 'LINH_THACH',
       startPrice: 6_000_000n,
@@ -600,11 +704,11 @@ describe('Market V2 — Anomaly detection', () => {
   it('placeBid logs LARGE_VALUE_TRANSFER when bid > 10M', async () => {
     const seller = await makeUserChar(prisma);
     const bidder = await makeUserChar(prisma, { linhThach: 20_000_000n });
-    await giveItem(seller.characterId, 'big_item', 1);
+    await giveItem(seller.characterId, 'so_kiem', 1);
 
     const auction = await auctions.create({
       sellerCharacterId: seller.characterId,
-      itemKey: 'big_item',
+      itemKey: 'so_kiem',
       quantity: 1,
       currency: 'LINH_THACH',
       startPrice: 12_000_000n,
@@ -631,10 +735,10 @@ describe('Market V2 — Anomaly detection', () => {
 
     // Create and cancel 5 auctions.
     for (let i = 0; i < 5; i++) {
-      await giveItem(seller.characterId, `cancel_item_${i}`, 1);
+      await giveItem(seller.characterId, 'so_kiem', 1);
       const a = await auctions.create({
         sellerCharacterId: seller.characterId,
-        itemKey: `cancel_item_${i}`,
+        itemKey: 'so_kiem',
         quantity: 1,
         currency: 'LINH_THACH',
         startPrice: 100n,

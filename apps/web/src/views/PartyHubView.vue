@@ -27,6 +27,7 @@ import XTLuxHero from '@/components/xianxia/XTLuxHero.vue';
 import XTPageEyebrow from '@/components/xianxia/XTPageEyebrow.vue';
 import XTGlyphBadge from '@/components/xianxia/XTGlyphBadge.vue';
 import MButton from '@/components/ui/MButton.vue';
+import { EXPEDITION_PARTY_ROUTE } from '@/lib/explorationWorld';
 
 const auth = useAuthStore();
 const game = useGameStore();
@@ -139,6 +140,11 @@ function goToCoopBoss(): void {
         <span class="text-ink-500">·</span>
         <router-link to="/party/coop-boss" class="text-amber-300 hover:text-amber-100 underline" data-testid="party-cross-nav-coop-boss">
           {{ t('party.crossNav.coopBoss') }}
+        </router-link>
+        <span class="text-ink-500">·</span>
+        <router-link :to="EXPEDITION_PARTY_ROUTE" class="text-amber-300 hover:text-amber-100 underline"
+                     data-testid="party-back-to-expedition">
+          {{ t('exploration.landmarks.expedition-party') }}
         </router-link>
       </nav>
     </div>

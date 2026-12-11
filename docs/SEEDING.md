@@ -87,7 +87,7 @@ Thêm mission:
 
 28 đại cảnh giới (phamnhan → hu_khong_chi_ton), mỗi realm có 9 trọng (trừ phamnhan và hu_khong_chi_ton = 1 trọng).
 
-Chi tiết balance EXP cost + tốc độ tu luyện: xem [`BALANCE.md`](./BALANCE.md).
+Xem chi phí EXP và tốc độ tu luyện trong [`BALANCE_MODEL.md`](./BALANCE_MODEL.md#2-cultivation-curve).
 
 ## Seeding DB khi deploy
 

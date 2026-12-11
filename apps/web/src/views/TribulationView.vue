@@ -40,6 +40,7 @@ import {
   realmByKey,
   type TribulationDef,
 } from '@xuantoi/shared';
+import { isBreakthroughReady } from '@/utils/realmProgress';
 import { useAuthStore } from '@/stores/auth';
 import { useGameStore } from '@/stores/game';
 import { useTribulationStore } from '@/stores/tribulation';
@@ -64,12 +65,7 @@ const { t } = useI18n();
 const nowMs = ref<number>(Date.now());
 let tickerHandle: ReturnType<typeof setInterval> | null = null;
 
-/** Current peak detection: stage 9 + character exists. */
-const atPeak = computed<boolean>(() => {
-  const c = game.character;
-  if (!c) return false;
-  return c.realmStage >= 9;
-});
+const atPeak = computed(() => isBreakthroughReady(game.character));
 
 /** Phase 11.6.E — cooldown active flag (server-side persisted timestamp). */
 const cooldownActive = computed<boolean>(() => {

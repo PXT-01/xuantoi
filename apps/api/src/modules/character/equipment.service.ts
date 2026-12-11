@@ -20,6 +20,7 @@ import {
   type Quality,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
 import { CurrencyService } from './currency.service';
 
 /**
@@ -85,12 +86,14 @@ export class EquipmentService {
     rng: () => number = Math.random,
   ): Promise<EquipmentReforgeOutcome> {
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const equipment = await tx.inventoryItem.findUnique({
         where: { id: inventoryItemId },
       });
       if (!equipment || equipment.characterId !== characterId) {
         throw new EquipmentError('EQUIPMENT_NOT_FOUND');
       }
+      if (equipment.locked) throw new EquipmentError('INVENTORY_ITEM_LOCKED');
       const def = itemByKey(equipment.itemKey);
       if (!def) throw new EquipmentError('EQUIPMENT_NOT_FOUND');
       if (!isUpgradableItemKind(def.kind) || !def.slot) {
@@ -100,67 +103,7 @@ export class EquipmentService {
       const quality = def.quality as Quality;
       const cost = getReforgeCost(quality);
 
-      // Verify material qty (race-safe atomic decrement bên dưới qua updateMany).
-      const materialRow = await tx.inventoryItem.findFirst({
-        where: {
-          characterId,
-          itemKey: cost.materialKey,
-          equippedSlot: null,
-          qty: { gte: cost.materialQty },
-        },
-      });
-      if (!materialRow) {
-        throw new EquipmentError('INSUFFICIENT_MATERIAL');
-      }
-
-      // Atomic decrement material via updateMany (gte guard chống race).
-      const decResult = await tx.inventoryItem.updateMany({
-        where: { id: materialRow.id, qty: { gte: cost.materialQty } },
-        data: { qty: { decrement: cost.materialQty } },
-      });
-      if (decResult.count === 0) {
-        throw new EquipmentError('INSUFFICIENT_MATERIAL');
-      }
-      // Cleanup: nếu qty về 0 thì xoá row.
-      const post = await tx.inventoryItem.findUnique({
-        where: { id: materialRow.id },
-        select: { qty: true },
-      });
-      if (post && post.qty === 0) {
-        await tx.inventoryItem.delete({ where: { id: materialRow.id } });
-      }
-      await tx.itemLedger.create({
-        data: {
-          characterId,
-          itemKey: cost.materialKey,
-          qtyDelta: -cost.materialQty,
-          reason: 'EQUIPMENT_REFORGE_COST',
-          refType: 'InventoryItem',
-          refId: equipment.id,
-        },
-      });
-
-      // Spend linhThach (atomic gte guard inside applyTx → throws INSUFFICIENT_FUNDS).
-      try {
-        await this.currency.applyTx(tx, {
-          characterId,
-          currency: CurrencyKind.LINH_THACH,
-          delta: BigInt(-cost.linhThachCost),
-          reason: 'EQUIPMENT_REFORGE',
-          refType: 'InventoryItem',
-          refId: equipment.id,
-        });
-      } catch (err: unknown) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          'message' in err &&
-          (err as { message: string }).message === 'INSUFFICIENT_FUNDS'
-        ) {
-          throw new EquipmentError('INSUFFICIENT_FUNDS');
-        }
-        throw err;
-      }
+      await this.chargeUpgradeCost(tx, characterId, equipment.id, cost, 'EQUIPMENT_REFORGE');
 
       // Roll substats.
       const before = parseSubstatsJson(equipment.substatsJson);
@@ -214,12 +157,14 @@ export class EquipmentService {
       throw new EquipmentError('INVALID_ELEMENT');
     }
     return this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, characterId);
       const equipment = await tx.inventoryItem.findUnique({
         where: { id: inventoryItemId },
       });
       if (!equipment || equipment.characterId !== characterId) {
         throw new EquipmentError('EQUIPMENT_NOT_FOUND');
       }
+      if (equipment.locked) throw new EquipmentError('INVENTORY_ITEM_LOCKED');
       const def = itemByKey(equipment.itemKey);
       if (!def) throw new EquipmentError('EQUIPMENT_NOT_FOUND');
       if (!isUpgradableItemKind(def.kind) || !def.slot) {
@@ -239,64 +184,7 @@ export class EquipmentService {
       const quality = def.quality as Quality;
       const cost = getEnchantCost(quality, currentLevel);
 
-      // Verify material.
-      const materialRow = await tx.inventoryItem.findFirst({
-        where: {
-          characterId,
-          itemKey: cost.materialKey,
-          equippedSlot: null,
-          qty: { gte: cost.materialQty },
-        },
-      });
-      if (!materialRow) {
-        throw new EquipmentError('INSUFFICIENT_MATERIAL');
-      }
-      const decResult = await tx.inventoryItem.updateMany({
-        where: { id: materialRow.id, qty: { gte: cost.materialQty } },
-        data: { qty: { decrement: cost.materialQty } },
-      });
-      if (decResult.count === 0) {
-        throw new EquipmentError('INSUFFICIENT_MATERIAL');
-      }
-      const post = await tx.inventoryItem.findUnique({
-        where: { id: materialRow.id },
-        select: { qty: true },
-      });
-      if (post && post.qty === 0) {
-        await tx.inventoryItem.delete({ where: { id: materialRow.id } });
-      }
-      await tx.itemLedger.create({
-        data: {
-          characterId,
-          itemKey: cost.materialKey,
-          qtyDelta: -cost.materialQty,
-          reason: 'EQUIPMENT_ENCHANT_COST',
-          refType: 'InventoryItem',
-          refId: equipment.id,
-        },
-      });
-
-      // Spend linhThach.
-      try {
-        await this.currency.applyTx(tx, {
-          characterId,
-          currency: CurrencyKind.LINH_THACH,
-          delta: BigInt(-cost.linhThachCost),
-          reason: 'EQUIPMENT_ENCHANT',
-          refType: 'InventoryItem',
-          refId: equipment.id,
-        });
-      } catch (err: unknown) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          'message' in err &&
-          (err as { message: string }).message === 'INSUFFICIENT_FUNDS'
-        ) {
-          throw new EquipmentError('INSUFFICIENT_FUNDS');
-        }
-        throw err;
-      }
+      await this.chargeUpgradeCost(tx, characterId, equipment.id, cost, 'EQUIPMENT_ENCHANT');
 
       const newLevel = currentLevel + 1;
       await tx.inventoryItem.update({
@@ -333,6 +221,78 @@ export class EquipmentService {
         cost,
       };
     });
+  }
+
+  private async chargeUpgradeCost(
+    tx: Prisma.TransactionClient,
+    characterId: string,
+    inventoryItemId: string,
+    cost: { materialKey: string; materialQty: number; linhThachCost: number },
+    currencyReason: 'EQUIPMENT_REFORGE' | 'EQUIPMENT_ENCHANT',
+  ): Promise<void> {
+    // Verify material qty (race-safe atomic decrement bên dưới qua updateMany).
+    const materialRow = await tx.inventoryItem.findFirst({
+      where: {
+        characterId,
+        itemKey: cost.materialKey,
+        equippedSlot: null,
+        locked: false,
+        qty: { gte: cost.materialQty },
+      },
+      select: { id: true },
+    });
+    if (!materialRow) {
+      throw new EquipmentError('INSUFFICIENT_MATERIAL');
+    }
+
+    // Atomic decrement material via updateMany (gte guard chống race).
+    const decResult = await tx.inventoryItem.updateMany({
+      where: { id: materialRow.id, qty: { gte: cost.materialQty }, locked: false, equippedSlot: null },
+      data: { qty: { decrement: cost.materialQty } },
+    });
+    if (decResult.count === 0) {
+      throw new EquipmentError('INSUFFICIENT_MATERIAL');
+    }
+    // Cleanup: nếu qty về 0 thì xoá row.
+    const post = await tx.inventoryItem.findUnique({
+      where: { id: materialRow.id },
+      select: { qty: true },
+    });
+    if (post?.qty === 0) {
+      await tx.inventoryItem.delete({ where: { id: materialRow.id } });
+    }
+    await tx.itemLedger.create({
+      data: {
+        characterId,
+        itemKey: cost.materialKey,
+        qtyDelta: -cost.materialQty,
+        reason: `${currencyReason}_COST`,
+        refType: 'InventoryItem',
+        refId: inventoryItemId,
+      },
+    });
+
+    // Spend linhThach (atomic gte guard inside applyTx → throws INSUFFICIENT_FUNDS).
+    try {
+      await this.currency.applyTx(tx, {
+        characterId,
+        currency: CurrencyKind.LINH_THACH,
+        delta: BigInt(-cost.linhThachCost),
+        reason: currencyReason,
+        refType: 'InventoryItem',
+        refId: inventoryItemId,
+      });
+    } catch (err: unknown) {
+      if (
+        err &&
+        typeof err === 'object' &&
+        'message' in err &&
+        err.message === 'INSUFFICIENT_FUNDS'
+      ) {
+        throw new EquipmentError('INSUFFICIENT_FUNDS');
+      }
+      throw err;
+    }
   }
 
   /**
@@ -473,6 +433,7 @@ export class EquipmentError extends Error {
   constructor(
     public code:
       | 'EQUIPMENT_NOT_FOUND'
+      | 'INVENTORY_ITEM_LOCKED'
       | 'INVALID_EQUIPMENT'
       | 'INSUFFICIENT_FUNDS'
       | 'INSUFFICIENT_MATERIAL'

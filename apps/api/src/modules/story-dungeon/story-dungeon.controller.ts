@@ -106,6 +106,20 @@ export class StoryDungeonController {
     }
   }
 
+  @Get(':key/preparation')
+  async preparation(@Req() req: Request, @Param('key') key: string) {
+    const userId = await this.auth.userIdFromAccess(req.cookies?.[ACCESS_COOKIE]);
+    if (!userId) fail('UNAUTHENTICATED', HttpStatus.UNAUTHORIZED);
+    const parsed = DungeonKeyParam.safeParse(key);
+    if (!parsed.success) fail('INVALID_INPUT');
+    try {
+      const preparations = await this.service.getPreparation(userId, parsed.data);
+      return { ok: true, data: { preparations } };
+    } catch (error) {
+      this.handleErr(error);
+    }
+  }
+
   @Get(':key')
   async getByKey(
     @Req() req: Request,
@@ -180,6 +194,22 @@ export class StoryDungeonController {
     }
   }
 
+  @Post(':runId/search')
+  @HttpCode(200)
+  async search(@Req() req: Request, @Param('runId') runId: string, @Body() body: unknown) {
+    const userId = await this.auth.userIdFromAccess(req.cookies?.[ACCESS_COOKIE]);
+    if (!userId) fail('UNAUTHENTICATED', HttpStatus.UNAUTHORIZED);
+    const id = RunIdParam.safeParse(runId);
+    const input = z.object({ path: z.enum(['stream', 'tracks']) }).safeParse(body);
+    if (!id.success || !input.success) fail('INVALID_INPUT');
+    try {
+      const run = await this.service.searchBackMountain(userId, id.data, input.data.path);
+      return { ok: true, data: { run } };
+    } catch (error) {
+      this.handleErr(error);
+    }
+  }
+
   @Post(':runId/claim')
   @HttpCode(200)
   async claim(
@@ -234,8 +264,12 @@ export class StoryDungeonController {
         // eslint-disable-next-line no-fallthrough
         case 'DUNGEON_ALREADY_CLEARED':
         case 'ALREADY_IN_RUN':
+        case 'ALREADY_IN_FIGHT':
         case 'RUN_NOT_ACTIVE':
         case 'RUN_STEP_INVALID':
+        case 'RUN_COMBAT_REQUIRED':
+        case 'RUN_SEARCH_UNAVAILABLE':
+        case 'SEARCH_RESOURCE_LOW':
         case 'RUN_NOT_CLEARED':
         case 'RUN_ALREADY_CLAIMED':
         case 'RUN_NO_REWARD':

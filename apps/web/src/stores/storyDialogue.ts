@@ -17,27 +17,34 @@ export const useStoryDialogueStore = defineStore('storyDialogue', () => {
   const submitting = ref(false);
   const error = ref<string | null>(null);
   const lastResult = ref<api.StoryDialogueChoiceResult | null>(null);
+  let dialogueRequest = 0;
 
   async function open(npcKey: string): Promise<void> {
+    const request = ++dialogueRequest;
     activeNpcKey.value = npcKey;
+    node.value = null;
     error.value = null;
     lastResult.value = null;
     loading.value = true;
+    submitting.value = false;
     try {
-      node.value = await api.fetchStoryDialogue(npcKey);
+      const next = await api.fetchStoryDialogue(npcKey);
+      if (request === dialogueRequest) node.value = next;
     } catch (e) {
+      if (request !== dialogueRequest) return;
       node.value = null;
       error.value =
         (e as { code?: string }).code ??
         (e as { error?: { code?: string } }).error?.code ??
         'UNKNOWN';
     } finally {
-      loading.value = false;
+      if (request === dialogueRequest) loading.value = false;
     }
   }
 
   async function pickChoice(choiceKey: string): Promise<api.StoryDialogueChoiceResult | null> {
-    if (!activeNpcKey.value || !node.value) return null;
+    if (!activeNpcKey.value || !node.value || submitting.value) return null;
+    const request = dialogueRequest;
     submitting.value = true;
     error.value = null;
     try {
@@ -46,6 +53,7 @@ export const useStoryDialogueStore = defineStore('storyDialogue', () => {
         node.value.nodeId,
         choiceKey,
       );
+      if (request !== dialogueRequest) return null;
       lastResult.value = result;
       if (result.nextNode) {
         node.value = result.nextNode;
@@ -55,17 +63,19 @@ export const useStoryDialogueStore = defineStore('storyDialogue', () => {
       }
       return result;
     } catch (e) {
+      if (request !== dialogueRequest) return null;
       error.value =
         (e as { code?: string }).code ??
         (e as { error?: { code?: string } }).error?.code ??
         'UNKNOWN';
       return null;
     } finally {
-      submitting.value = false;
+      if (request === dialogueRequest) submitting.value = false;
     }
   }
 
   function close(): void {
+    dialogueRequest++;
     activeNpcKey.value = null;
     node.value = null;
     loading.value = false;

@@ -9,6 +9,8 @@ import {
   type SectShopEntryDef,
 } from '@xuantoi/shared';
 import { PrismaService } from '../../common/prisma.service';
+import { lockCharacter } from '../../common/character-lock';
+import { floorDecimalProduct } from '../../common/decimal-multiplier';
 import { InventoryService } from '../inventory/inventory.service';
 import {
   InMemorySlidingWindowRateLimiter,
@@ -221,7 +223,7 @@ export class SectShopService {
 
     const char = await this.prisma.character.findUnique({
       where: { userId },
-      select: { id: true, sectId: true, sectContribBalance: true },
+      select: { id: true, sectId: true },
     });
     if (!char) throw new SectShopError('NO_CHARACTER');
     if (!char.sectId) throw new SectShopError('SECT_REQUIRED');
@@ -257,56 +259,46 @@ export class SectShopService {
       liveOpsDiscount = null;
     }
 
-    const discountAmount =
-      discountMultiplier > 0
-        ? Math.floor(originalCost * discountMultiplier)
-        : 0;
-    const finalCost = Math.max(0, originalCost - discountAmount);
-
-    if (char.sectContribBalance < finalCost) {
-      throw new SectShopError('INSUFFICIENT_CONTRIBUTION');
-    }
+    const finalCost = originalCost - Number(floorDecimalProduct(BigInt(originalCost), discountMultiplier));
 
     const dailyPeriodKey = sectMissionPeriodKey('DAILY', now);
     const weeklyPeriodKey = sectMissionPeriodKey('WEEKLY', now);
-
-    // Pre-check daily/weekly limit. Race window có thể slip 1-2 req nhưng
-    // rate limit chặn 30/min nên overshoot bounded. Discount KHÔNG bypass
-    // limit — limit theo qty, không theo cost.
-    if (typeof entry.dailyLimit === 'number' && entry.dailyLimit > 0) {
-      const agg = await this.prisma.sectShopPurchase.aggregate({
-        where: {
-          characterId: char.id,
-          entryKey,
-          dailyPeriodKey,
-        },
-        _sum: { qty: true },
-      });
-      const todayQty = agg._sum.qty ?? 0;
-      if (todayQty + qty > entry.dailyLimit) {
-        throw new SectShopError('DAILY_LIMIT');
-      }
-    }
-    if (typeof entry.weeklyLimit === 'number' && entry.weeklyLimit > 0) {
-      const agg = await this.prisma.sectShopPurchase.aggregate({
-        where: {
-          characterId: char.id,
-          entryKey,
-          weeklyPeriodKey,
-        },
-        _sum: { qty: true },
-      });
-      const weekQty = agg._sum.qty ?? 0;
-      if (weekQty + qty > entry.weeklyLimit) {
-        throw new SectShopError('WEEKLY_LIMIT');
-      }
-    }
 
     let balance = 0;
     let lifetime = 0;
     let purchaseId = '';
 
     await this.prisma.$transaction(async (tx) => {
+      await lockCharacter(tx, char.id);
+      const current = await tx.character.findUnique({
+        where: { id: char.id },
+        select: { sectId: true, sectContribBalance: true },
+      });
+      if (!current) throw new SectShopError('NO_CHARACTER');
+      if (!current.sectId) throw new SectShopError('SECT_REQUIRED');
+      if (current.sectContribBalance < finalCost) {
+        throw new SectShopError('INSUFFICIENT_CONTRIBUTION');
+      }
+
+      if (typeof entry.dailyLimit === 'number' && entry.dailyLimit > 0) {
+        const agg = await tx.sectShopPurchase.aggregate({
+          where: { characterId: char.id, entryKey, dailyPeriodKey },
+          _sum: { qty: true },
+        });
+        if ((agg._sum.qty ?? 0) + qty > entry.dailyLimit) {
+          throw new SectShopError('DAILY_LIMIT');
+        }
+      }
+      if (typeof entry.weeklyLimit === 'number' && entry.weeklyLimit > 0) {
+        const agg = await tx.sectShopPurchase.aggregate({
+          where: { characterId: char.id, entryKey, weeklyPeriodKey },
+          _sum: { qty: true },
+        });
+        if ((agg._sum.qty ?? 0) + qty > entry.weeklyLimit) {
+          throw new SectShopError('WEEKLY_LIMIT');
+        }
+      }
+
       // 1. CAS spend balance — guard `sectContribBalance >= finalCost`.
       // finalCost = 0 case (100% discount theoretical, cap 0.5 chặn)
       // skip update; vẫn ghi audit + grant item.

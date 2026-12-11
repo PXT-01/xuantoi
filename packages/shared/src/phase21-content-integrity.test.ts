@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ACHIEVEMENTS } from './achievements';
+import { monsterByKey } from './combat';
+import { itemByKey } from './items';
+import { MAP_REGIONS, type MapRegionDef } from './map-regions';
 import { missionsByPeriod } from './missions';
 import { NPCS } from './npcs';
+import { phase21SpecialRegions } from './phase21-quest-story';
 import { QUESTS } from './quests';
+import { realmByKey } from './realms';
 import { STORY_CHAPTERS } from './story-chapters';
 import { STORY_DIALOGUES } from './story-dialogues';
 import { TITLES } from './titles';
@@ -41,7 +46,59 @@ describe('Phase 21 mega content integrity', () => {
       expect(chapter.unlockGate.requiredBattlePower ?? 0).toBeGreaterThanOrEqual(0);
       const main = phase21Quests.filter((q) => q.kind === 'main' && q.chapterKey === chapter.chapterKey);
       expect(main, chapter.chapterKey).toHaveLength(15);
-      for (const key of chapter.mainQuestKeys) expect(questKeys.has(key), key).toBe(true);
+      expect(main.map((quest) => quest.key)).toEqual(chapter.mainQuestKeys);
+      expect(chapter.unlockGate.requiredMainQuestKey).toBe(main[0].prerequisiteQuestKey);
+      expect(chapter.unlockGate.requiredRealmOrder).toBe(main[0].requiredRealmOrder);
+      expect(new Set(main.flatMap((quest) => quest.steps.map((step) => step.kind)))).toEqual(
+        new Set(['explore', 'talk', 'kill', 'choice', 'collect']),
+      );
+    }
+  });
+
+  it('connects the starter trial through all eight chapters without an optional quest dependency', () => {
+    const main = phase21Quests.filter((quest) => quest.kind === 'main');
+    expect(main[0].prerequisiteQuestKey).toBe('luyenkhi_main_01');
+    expect(main[0].steps[0]).toMatchObject({ id: 'step_01', targetId: 'hoa_thien_hau_son' });
+    for (const [index, quest] of main.entries()) {
+      if (index > 0) {
+        expect(quest.prerequisiteQuestKey, quest.key).toBe(main[index - 1].key);
+        expect(main[index - 1].nextQuestKey, quest.key).toBe(quest.key);
+      }
+    }
+    expect(main.at(-1)?.key).toBe('phase21_ch08_main_15');
+  });
+
+  it('uses reachable map objectives and concrete player-facing instructions across the catalog', () => {
+    const regions = new Map<string, MapRegionDef>(MAP_REGIONS.map((region) => [region.key, region]));
+    for (const quest of phase21Quests) {
+      const realmOrder = Math.max(1, quest.requiredRealmOrder);
+      expect(quest.nameEn?.length ?? 0, quest.key).toBeGreaterThan(0);
+      expect(quest.descriptionEn?.length ?? 0, quest.key).toBeGreaterThan(0);
+      expect(quest.objectiveEn?.length ?? 0, quest.key).toBeGreaterThan(0);
+      expect(quest.requirementEn?.length ?? 0, quest.key).toBeGreaterThan(0);
+      expect(quest.steps.map((step) => step.id), quest.key).toEqual(['step_01', 'step_02']);
+      for (const step of quest.steps) {
+        expect(step.descriptionEn?.length ?? 0, quest.key).toBeGreaterThan(0);
+        if (step.kind === 'kill' || step.kind === 'explore') {
+          if (step.kind === 'explore' && phase21SpecialRegions[step.targetId]) continue;
+          const regionKey = step.kind === 'kill' ? monsterByKey(step.targetId)?.regionKey : step.targetId;
+          const region = regionKey && regions.get(regionKey);
+          expect(region, `${quest.key} ${step.targetId}`).toBeTruthy();
+          if (region) {
+            expect(realmByKey(region.unlockRealmKey)?.order ?? Infinity, quest.key).toBeLessThanOrEqual(realmOrder);
+          }
+        }
+        if (step.kind === 'collect') expect(itemByKey(step.targetId), quest.key).toBeDefined();
+        if (step.kind === 'talk') expect(npcKeys.has(step.targetId), quest.key).toBe(true);
+        if (step.kind === 'choice') {
+          expect(step.choiceOptions, quest.key).toHaveLength(2);
+          expect(new Set(step.choiceOptions?.map(({ key }) => key)).size, quest.key).toBe(2);
+          expect(step.choiceOptions?.[0].consequenceVi, quest.key).not.toBe(step.choiceOptions?.[1].consequenceVi);
+        }
+      }
+      for (const item of quest.rewards.items ?? []) {
+        expect(itemByKey(item.itemKey), quest.key).toBeDefined();
+      }
     }
   });
 

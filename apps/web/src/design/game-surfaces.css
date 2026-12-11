@@ -1,0 +1,333 @@
+/* Jade, antique brass and paper share the original shell, controls and data. */
+:root {
+  --xt-court-art: url('/textures/immortal-court.webp');
+  --xt-cave-art: url('/textures/meditation-cave.webp');
+  --xt-edge: #a78350;
+  --xt-edge-soft: rgb(172 142 91 / 30%);
+  --xt-material: #111e21;
+  --xt-material-deep: #0c161a;
+  --xt-brass-light: #e7cc95;
+  --xt-inlay: #133d37;
+  --xt-paper-ink: #2d2c23;
+  --xt-paper: #e6d7b5;
+  --xt-game-rounding: 9px;
+}
+@media (max-width: 700px) {
+  :root { --xt-court-art: url('/textures/immortal-court-small.webp'); }
+}
+
+:root[data-theme='night'] {
+  --xt-ink-deep: #0b151a;
+  --xt-ink-base: #101d21;
+  --xt-ink-mid: #142528;
+  --xt-text-primary: #f3ebd7;
+  --xt-text-muted: #bfcbc3;
+  --xt-jade-bright: #a3e3cd;
+  --xt-gold-bright: #efd8a5;
+  --xt-border-gold: var(--xt-edge-soft);
+}
+:root[data-theme='day'] {
+  --xt-material: #eae6d5;
+  --xt-material-deep: #d9decf;
+  --xt-edge-soft: rgb(100 81 47 / 28%);
+  --xt-inlay: #b1cec0;
+}
+body.xt-scene[data-scene] { --xt-scene-opacity: 0.3; }
+
+.xt-game-shell {
+  --screen-art: var(--xt-court-art);
+  --screen-seal: #d1b47d;
+  --screen-tint: #112426;
+  --game-rail-width: clamp(12rem, 15vw, 14rem);
+  --xt-desktop-sidebar-w: var(--game-rail-width);
+}
+.xt-game-shell[data-game-screen='cultivation'] {
+  --screen-art: var(--xt-cave-art);
+  --screen-seal: #9bd5bc;
+  --screen-tint: #142c2b;
+}
+.xt-game-shell[data-game-screen='workshop'] {
+  --screen-art: url('/textures/scene-market.svg');
+  --screen-seal: #e3ba81;
+  --screen-tint: #2c251a;
+}
+.xt-game-shell[data-game-screen='expedition'] {
+  --screen-art: url('/textures/cloud-gate.webp');
+  --screen-seal: #d4a890;
+  --screen-tint: #25252d;
+}
+.xt-game-shell[data-game-screen='journal'] {
+  --screen-art: var(--xt-court-art);
+  --screen-seal: #e5c78e;
+  --screen-tint: #2d281e;
+}
+.xt-game-shell[data-game-screen='sect'] {
+  --screen-art: var(--xt-court-art);
+  --screen-seal: #c7c99b;
+  --screen-tint: #222c24;
+}
+
+.xt-game-main { font-variant-numeric: tabular-nums; }
+.xt-game-rail {
+  background:
+    linear-gradient(165deg, color-mix(in srgb, var(--xt-inlay) 40%, transparent), transparent 13rem),
+    linear-gradient(180deg, var(--xt-material), var(--xt-material-deep));
+}
+.xt-game-rail nav { scrollbar-width: thin; scrollbar-color: var(--xt-edge-soft) transparent; }
+.xt-game-rail [aria-current='page'] {
+  background: linear-gradient(90deg, var(--xt-inlay), transparent);
+  border-inline-start: 2px solid var(--xt-edge);
+  border-radius: 4px;
+}
+
+.xt-game-shell .xt-game-main .xt-lux-hero {
+  padding: clamp(1.1rem, 3vw, 2.2rem);
+  border: 1px solid color-mix(in srgb, var(--screen-seal) 46%, transparent);
+  border-radius: var(--xt-game-rounding);
+  min-height: clamp(8.4rem, 14vw, 12rem);
+  box-shadow: 0 12px 24px rgb(0 0 0 / 22%);
+  align-items: flex-end;
+}
+.xt-game-shell .xt-game-main .xt-lux-hero__backdrop {
+  background:
+    linear-gradient(90deg, rgb(10 21 25 / 98%) 0%, rgb(15 25 28 / 88%) 40%, rgb(15 25 28 / 40%) 100%),
+    var(--screen-art) center 42% / cover,
+    var(--screen-tint);
+}
+.xt-game-shell .xt-game-main .xt-lux-hero__watermark,
+.xt-game-shell .xt-game-main .xt-lux-hero__eyebrow,
+.xt-game-shell .xt-game-main .xt-lux-hero__breadcrumb,
+.xt-game-shell .xt-game-main .xt-lux-hero__subtitle {
+  display: none;
+}
+.xt-game-shell .xt-game-main .xt-lux-hero--summary .xt-lux-hero__subtitle {
+  display: block;
+  color: #c7e0d5;
+}
+.xt-lux-hero__art {
+  position: absolute;
+  z-index: 1;
+  right: clamp(0.3rem, 5vw, 4rem);
+  top: 50%;
+  translate: 0 -50%;
+  --sigil-size: clamp(5rem, 13vw, 9rem);
+  opacity: 0.62;
+  pointer-events: none;
+}
+.xt-game-shell .xt-game-main .xt-lux-hero__border { border-radius: 5px; }
+.xt-game-shell .xt-game-main .xt-lux-hero__title {
+  font-family: var(--xt-font-display);
+  color: #fff0ce;
+  font-size: clamp(1.95rem, 4vw, 3.6rem);
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.06;
+  text-shadow: 0 2px 13px #081319;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.xt-game-shell .xt-game-main .xt-lux-hero__body {
+  align-self: stretch;
+  justify-content: center;
+}
+.xt-game-shell .xt-game-main .xt-lux-hero--align-start .xt-lux-hero__actions { align-self: flex-start; }
+.xt-game-shell .xt-game-main .xt-lux-hero__actions,
+.xt-game-shell .xt-game-main .xt-lux-hero__meta { color: #eee5d0; }
+.xt-game-shell .xt-game-main .xt-lux-hero .xt-heading-co { color: #fff0ce; }
+.xt-game-shell .xt-game-main .xt-lux-hero button:focus-visible { outline-color: #c5efdf; }
+
+.xt-game-main .xt-lux-section,
+.xt-material-panel,
+.xt-game-dialog {
+  border-radius: var(--xt-game-rounding);
+  border-color: var(--xt-edge-soft);
+  box-shadow: 0 8px 22px rgb(1 8 10 / 16%), inset 0 1px 0 rgb(240 218 179 / 8%);
+}
+.xt-material-panel {
+  position: relative;
+  background-color: var(--xt-material);
+  background-image: linear-gradient(145deg, var(--screen-tint, var(--xt-material)), transparent 72%);
+}
+[data-theme='day'] .xt-material-panel { background-image: none; }
+
+.xt-quest-guide {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1rem;
+  row-gap: 0.65rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.92rem 1.1rem;
+  color: var(--xt-paper-ink);
+  background:
+    linear-gradient(110deg, rgb(255 247 223 / 52%), transparent),
+    url('/textures/rice-paper.svg') center / 160px,
+    var(--xt-paper);
+  border: 1px solid var(--xt-edge);
+  border-inline-start: 4px solid #8a5438;
+  border-radius: 3px 9px 9px 3px;
+}
+.xt-quest-guide small { color: #615138; font-weight: 600; }
+.xt-quest-guide h2 { font-family: var(--xt-font-display); font-size: 1.55rem; font-weight: 700; line-height: 1.12; }
+.xt-quest-guide p { margin-top: 0.22rem; max-inline-size: 64ch; font-size: 0.8rem; }
+.xt-quest-guide a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2.75rem;
+  background: #194338;
+  color: #fff2d3;
+  padding-inline: 1rem;
+  border-radius: 5px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.xt-quest-guide a:hover { background: #255d4e; }
+
+.xt-game-main :is(button, a, input, select, textarea, summary):focus-visible,
+.xt-game-rail :is(button, a, input):focus-visible,
+.xt-game-dialog :is(button, a, input, select):focus-visible {
+  outline: 2px solid var(--xt-accent-jade);
+  outline-offset: 3px;
+}
+.xt-game-main :is(.xt-button, .xt-ornate-btn):not(:disabled):active,
+.xt-game-dialog button:not(:disabled):active {
+  translate: 0 1px;
+}
+.xt-game-dialog {
+  background: linear-gradient(155deg, var(--xt-material), var(--xt-material-deep));
+  color: var(--xt-text-primary);
+  box-shadow: 0 20px 80px rgb(0 0 0 / 52%), inset 0 1px 0 var(--xt-edge-soft);
+}
+.xt-game-dialog h3 {
+  color: var(--xt-text-gold);
+  font-family: var(--xt-font-display);
+  font-size: 1.65rem;
+  font-weight: 700;
+  line-height: 1.13;
+}
+.xt-game-dialog button { min-block-size: 2.5rem; }
+.xt-dialog-leave-active { transition: opacity 160ms ease-out; }
+.xt-dialog-leave-to { opacity: 0; }
+
+.xt-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(0.75rem, 2vw, 1.3rem);
+}
+.xt-workbench > * { min-inline-size: 0; }
+.xt-workbench__rack h3 {
+  font-family: var(--xt-font-display);
+  font-size: 1.55rem;
+  color: var(--xt-text-gold);
+}
+.xt-equipment-rack > * {
+  border-color: var(--xt-edge-soft);
+  border-radius: var(--xt-game-rounding);
+  box-shadow: inset 0 1px 0 rgb(246 220 169 / 9%);
+}
+.xt-action-strip :is(button, select, input, a) { min-block-size: 2.5rem; }
+.xt-shop-shelves > li { min-inline-size: 0; display: flex; flex-direction: column; }
+.xt-shop-shelves .xt-action-strip {
+  margin-block-start: auto;
+  padding-block-start: 0.7rem;
+  border-block-start: 1px solid var(--xt-edge-soft);
+}
+.xt-price { color: var(--xt-text-gold); font-weight: 700; }
+
+.xt-journal-entry {
+  border-inline-start: 3px solid var(--xt-edge-soft);
+  padding-inline-start: clamp(0.8rem, 2vw, 1.25rem);
+}
+.xt-journal-entry[data-quest-status='ACCEPTED'] { border-inline-start-color: #77c4aa; }
+.xt-journal-entry[data-quest-status='COMPLETED'] { border-inline-start-color: #d0ae70; }
+.xt-journal-entry h3 { font: 700 clamp(1.28rem, 2.5vw, 1.75rem)/1.12 var(--xt-font-display); }
+.xt-journal-entry > p { max-inline-size: 76ch; }
+.xt-journal-entry :is(button, a) { min-block-size: 2.25rem; }
+.xt-scroll-card {
+  border-inline-start: 3px solid color-mix(in srgb, var(--screen-seal) 66%, var(--xt-edge));
+  min-inline-size: 0;
+}
+.xt-scroll-card :is(h3, h4) {
+  font-family: var(--xt-font-display);
+  font-size: 1.35rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.xt-root-plaque, .xt-sect-hall {
+  background-image:
+    linear-gradient(90deg, var(--xt-material) 0%, color-mix(in srgb, var(--xt-material) 90%, transparent) 65%),
+    var(--screen-art) right center / cover;
+}
+[data-theme='day'] :is(.xt-root-plaque, .xt-sect-hall) { background-image: none; }
+.xt-expedition-card {
+  border-block-start: 2px solid color-mix(in srgb, var(--screen-seal) 60%, transparent);
+}
+
+.xt-cultivation-ledger {
+  display: grid;
+  align-items: center;
+  gap: 0.8rem;
+}
+.xt-cultivation-ledger__seal {
+  display: grid;
+  place-items: center;
+  --sigil-size: 5rem;
+}
+.xt-combat-target {
+  padding: 0.75rem 0.9rem;
+  border-inline-start: 2px solid #c18c78;
+  background: linear-gradient(90deg, rgb(144 74 54 / 18%), transparent);
+}
+.xt-combat-stage h3, .xt-combat-stage h2 {
+  font-family: var(--xt-font-display);
+  color: var(--xt-text-gold);
+  letter-spacing: 0;
+}
+.xt-combat-log {
+  background: #0b171b;
+  border: 1px solid rgb(174 145 99 / 25%);
+  font-family: var(--xt-font-body);
+  line-height: 1.55;
+  scrollbar-width: thin;
+}
+
+@media (min-width: 870px) {
+  .xt-workbench { grid-template-columns: minmax(13rem, 0.68fr) minmax(0, 1.32fr); }
+  .xt-cultivation-ledger { grid-template-columns: 5rem minmax(0, 1fr); }
+}
+@media (max-width: 719px) {
+  .xt-lux-hero__art { opacity: 0.3; }
+  .xt-cultivation-ledger__seal { display: none; }
+}
+
+.xt-breakthrough-stage { isolation: isolate; overflow: hidden; }
+.xt-breakthrough-stage > :not(.xt-breakthrough-stage__sigil) { position: relative; z-index: 1; }
+.xt-breakthrough-stage__sigil {
+  position: absolute !important;
+  inset-block-start: 50%;
+  inset-inline-end: clamp(0.4rem, 4vw, 3rem);
+  translate: 0 -50%;
+  --sigil-size: clamp(6rem, 17vw, 10rem);
+  opacity: 0.5;
+  z-index: 0;
+}
+.xt-breakthrough-stage--result .xt-breakthrough-stage__sigil { inset-block-start: 4rem; opacity: 0.32; }
+
+@media (max-width: 720px) {
+  .xt-game-shell .xt-game-main .xt-lux-hero { min-height: 7.9rem; align-items: flex-start; }
+  .xt-game-shell .xt-game-main .xt-lux-hero__backdrop {
+    background:
+      linear-gradient(90deg, rgb(10 21 25 / 98%), rgb(15 25 28 / 58%)),
+      var(--screen-art) 71% 40% / cover,
+      var(--screen-tint);
+  }
+  .xt-game-shell .xt-game-main .xt-lux-hero__body { flex: 0 1 auto; }
+  .xt-breakthrough-stage__sigil { opacity: 0.22; }
+  .xt-game-shell .xt-game-main .xt-lux-hero__actions { max-inline-size: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xt-game-main :is(.xt-button, .xt-ornate-btn), .xt-game-dialog button { transition: none; }
+  .xt-dialog-leave-active { transition: none; }
+}
+.xt-game-main .ve-section-enter { animation: none; opacity: 1; }

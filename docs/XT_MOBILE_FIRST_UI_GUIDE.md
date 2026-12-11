@@ -1,9 +1,6 @@
-# XT Mobile-First UI Guide (UI-2.0)
+# Giao diện Vue trên mobile
 
-UI-2.0 đổi định hướng từ "admin dashboard nhiều cột chật chữ" sang **mobile-first
-fantasy app** — gọn, dễ bấm trên điện thoại nhưng vẫn rộng rãi, cao cấp khi mở
-trên desktop. Tài liệu này mô tả layout, navigation, theme, route mapping và
-test coverage của UI-2.0.
+Hướng dẫn bố cục, điều hướng và các thành phần dùng chung của giao diện Vue. Xem [hướng mỹ thuật pixel](./story/ART_DIRECTION_PIXEL_XUAN_TOI.md) cho bản đồ Phaser.
 
 ## Quick reference
 
@@ -111,73 +108,19 @@ Test ids đã ổn định: `dashboard-modern`, `dashboard-character`,
 gold/event`), `route`. Empty state hiển thị khi mảng items rỗng. Button
 "Tham Gia" disabled khi `route = null`.
 
-## Theme tokens (mobile shell additions)
+## Giao diện và điều hướng
 
-`apps/web/src/design/tokens.css` được mở rộng:
+- Dùng các biến màu, bố cục và chuyển động trong [`tokens.css`](../apps/web/src/design/tokens.css) cho các component giao diện.
+- Kiểm tra địa chỉ và redirect trong [`router/index.ts`](../apps/web/src/router/index.ts). Cập nhật [`xtNav.ts`](../apps/web/src/lib/xtNav.ts) cho mục menu. Các đường dẫn `/character`, `/cultivation` và `/notifications` dẫn tới các màn hình đang hoạt động.
+- Dùng `formatRealmName`, `formatFeatureLabel` và `formatNumberCompact` trong [`xianxiaFormat.ts`](../apps/web/src/lib/xianxiaFormat.ts) cho nhãn hiển thị.
 
-- Shell heights: `--xt-mobile-topbar-h: 60px`, `--xt-mobile-bottomnav-h: 66px`,
-  `--xt-desktop-sidebar-w: 232px`, `--xt-desktop-max-w: 1280px`.
-- Z-index: content(1) / topbar(30) / bottom-nav(40) / drawer(60) / modal(70)
-  / toast(80).
-- Motion: `--xt-motion-fast/base/slow` (140/220/360ms); tự thay 0 khi
-  `prefers-reduced-motion: reduce`.
-- Per-group accents: `--xt-accent-jade/cultivation/combat/secret/inventory/
-  alchemy/pet/sect/market/admin`. Component chọn class tone theo group.
+## Giảm chuyển động
 
-## Route audit & wiring
-
-Tất cả menu/quick-action/bottom-nav đều route tới view thực hoặc
-`XianxiaPlaceholderView`. Mapping chính:
-
-| Item | Route | Trạng thái |
-| --- | --- | --- |
-| Trang Chủ | `/home` | View thực (`HomeView`) |
-| Dashboard | `/dashboard` | View thực |
-| Tu Luyện | `/cultivation` | Placeholder |
-| Đột Phá | `/breakthrough` | View thực |
-| Luyện Thể | `/body-cultivation` | View thực |
-| Công Pháp | `/cultivation-method` | View thực |
-| Linh Căn | `/spiritual-root` | View thực |
-| Luyện Đan | `/alchemy` | View thực |
-| Farm | `/world/farm-maps` | View thực |
-| Boss | `/boss` | View thực |
-| Bí Cảnh | `/secret-realm` | View thực |
-| Tháp | `/tower` | View thực |
-| Roguelike | `/roguelike` | View thực |
-| Túi Đồ | `/inventory` | View thực |
-| Trang Bị | `/equipment` | View thực |
-| Pháp Bảo | `/artifact-v2` | View thực |
-| Linh Thú | `/pets` | View thực |
-| Tông Môn | `/sect` | View thực |
-| Mentor | `/mentor` | View thực |
-| Thư | `/mail` | View thực |
-| Thông Báo | `/notification-settings` | View thực |
-| Chợ | `/market` | View thực |
-| Đấu Giá | `/auction` | View thực |
-| Linh Bảo Các | `/shop` | View thực |
-| Nạp | `/topup` | View thực |
-| Thành Tựu | `/achievements` | View thực |
-| Danh Hiệu | `/titles` | View thực |
-| Uy Danh | `/reputation` | View thực |
-| Mùa Giải | `/seasons` | View thực |
-| BXH | `/leaderboard` | View thực |
-| Cài Đặt | `/settings` | View thực |
-| Hỗ Trợ | `/support/feedback` | View thực |
-| Tố Cáo | `/support/report-player` | View thực |
-
-Không có nút "chết" — placeholder nào chưa có UI vẫn render
-`XianxiaPlaceholderView` với back button và CTA Dashboard.
-
-## Reduced motion / visualEffectLevel
-
-Tokens motion tự về 0ms khi `prefers-reduced-motion: reduce`. Body class
-`.reduced-motion` (đặt bởi settings store) cũng triggers cùng quy tắc. Hiệu
-ứng linh khí / rune / shimmer trong `SpiritualAmbientLayer` và lớp ambient
-khác đã honor flag — tham khảo `MODERN_XIANXIA_UI_GUIDE.md`.
+`tokens.css` tôn trọng `prefers-reduced-motion` và class `.reduced-motion` từ cài đặt người chơi. `SpiritualAmbientLayer` ẩn hiệu ứng khi bật giảm chuyển động hoặc khi `visualEffectLevel` là `OFF`.
 
 ## Tests
 
-Web suite hiện 212 test files / 2256 tests xanh. UI-2.0 thêm:
+Các test của shell và danh sách hoạt động:
 
 - `XTShell.test.ts` (17): bottom nav, menu drawer, back button, page header,
   XTIcon, xtNav config.
@@ -189,12 +132,3 @@ Test ids ổn định cho future tests:
 `xt-back-button`, `xt-page-header`, `xt-icon`,
 `dashboard-featured`, `dashboard-featured-empty`, `featured-*`,
 `featured-*-go`.
-
-## Open follow-up
-
-- Có thể mở rộng `XTMobileTopBar` để hiển thị stamina/spirit bar (hiện chỉ
-  resource chips).
-- Empty state cho các page chức năng phụ (Sect, Mentor, ...) còn dùng UI cũ
-  — sẽ chuẩn hoá dần khi rảnh.
-- Recipe pattern cho function page chuẩn: `AppShell` + `XTPageHeader` +
-  content list. Áp dụng dần cho mọi `XianxiaPlaceholderView` đã có view thực.
